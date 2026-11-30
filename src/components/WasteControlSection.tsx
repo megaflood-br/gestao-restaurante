@@ -56,9 +56,8 @@ const REASON_OPTIONS: WasteReason[] = [
   'outros',
 ];
 
-const COOK_PRESETS = [
-  'Dona Maria (Cozinheira)',
-  'Chef Carlos',
+const GENERIC_COOK_PRESETS = [
+  'Cozinheira',
   'Auxiliar de Cozinha',
   'Expedição / Balcão',
 ];
@@ -81,7 +80,7 @@ export function WasteControlSection({
   );
   const [reason, setReason] = useState<WasteReason>('vencimento');
   const [employeeName, setEmployeeName] = useState<string>(
-    'Dona Maria (Cozinheira)',
+    () => state.employees?.[0]?.name ?? '',
   );
   const [notes, setNotes] = useState<string>('');
   const [confirmingSubmit, setConfirmingSubmit] = useState(false);
@@ -547,7 +546,10 @@ export function WasteControlSection({
               className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
             />
             <div className="flex flex-wrap gap-1.5 mt-1.5">
-              {COOK_PRESETS.map((preset) => (
+              {(state.employees && state.employees.length > 0
+                ? state.employees.slice(0, 4).map((e) => e.name)
+                : GENERIC_COOK_PRESETS
+              ).map((preset) => (
                 <button
                   key={preset}
                   type="button"

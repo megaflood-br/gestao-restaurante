@@ -65,6 +65,7 @@ type CourierTab =
   | 'pagamentos';
 
 function hydrateDeliveryState(parsed: DeliveryStoreState): DeliveryStoreState {
+  const isClean = Boolean(parsed.cleanResetAt);
   return {
     ...INITIAL_DELIVERY_STATE,
     ...parsed,
@@ -80,22 +81,33 @@ function hydrateDeliveryState(parsed: DeliveryStoreState): DeliveryStoreState {
         },
       },
     },
-    couriers:
-      Array.isArray(parsed.couriers) && parsed.couriers.length > 0
+    couriers: isClean
+      ? Array.isArray(parsed.couriers)
+        ? parsed.couriers
+        : []
+      : Array.isArray(parsed.couriers) && parsed.couriers.length > 0
         ? parsed.couriers
         : INITIAL_DELIVERY_STATE.couriers,
     orders: Array.isArray(parsed.orders)
       ? parsed.orders
-      : INITIAL_DELIVERY_STATE.orders,
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.orders,
     courierSettlements: Array.isArray(parsed.courierSettlements)
       ? parsed.courierSettlements
-      : INITIAL_DELIVERY_STATE.courierSettlements,
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.courierSettlements,
     employees: Array.isArray(parsed.employees)
       ? parsed.employees
-      : INITIAL_DELIVERY_STATE.employees,
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.employees,
     employeeLedger: Array.isArray(parsed.employeeLedger)
       ? parsed.employeeLedger
-      : INITIAL_DELIVERY_STATE.employeeLedger,
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.employeeLedger,
   };
 }
 
@@ -183,6 +195,17 @@ export function CourierAppPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'login_by_phone', phone }),
       });
+      if (res.status === 404 || res.status === 403) {
+        setCourierFallback(null);
+        setSelectedCourierId('');
+        try {
+          localStorage.removeItem(COURIER_SESSION_KEY);
+          localStorage.removeItem(COURIER_PHONE_KEY);
+        } catch {
+          // ignore
+        }
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as {
         ok?: boolean;
@@ -216,23 +239,34 @@ export function CourierAppPage() {
 
   const syncFromStorageOrServer = useCallback(
     async (forceServer = false) => {
-      let loadedLocal = false;
+      let localParsed: DeliveryStoreState | null = null;
       try {
         if (!forceServer) {
           const localRaw = localStorage.getItem(STORAGE_KEY);
           if (localRaw) {
             const parsed = JSON.parse(localRaw) as DeliveryStoreState;
             if (parsed.store && parsed.orders && parsed.couriers) {
-              setState(hydrateDeliveryState(parsed));
-              loadedLocal = true;
+              localParsed = hydrateDeliveryState(parsed);
+              setState(localParsed);
             }
           }
         }
-        if (!loadedLocal) {
-          const res = await fetch('/api/delivery');
-          if (res.ok) {
-            const serverData = (await res.json()) as DeliveryStoreState;
-            setState(hydrateDeliveryState(serverData));
+        const res = await fetch('/api/delivery');
+        if (res.ok) {
+          const serverData = hydrateDeliveryState(
+            (await res.json()) as DeliveryStoreState,
+          );
+          const serverWasReset =
+            Boolean(serverData.cleanResetAt) &&
+            (!localParsed?.cleanResetAt ||
+              serverData.cleanResetAt! > localParsed.cleanResetAt);
+          if (forceServer || !localParsed || serverWasReset) {
+            setState(serverData);
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));
+            } catch {
+              // ignore
+            }
           }
         }
         const savedPhone = localStorage.getItem(COURIER_PHONE_KEY);

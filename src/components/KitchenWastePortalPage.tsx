@@ -131,14 +131,17 @@ export function KitchenWastePortalPage() {
   );
 
   const loadFromSources = useCallback(async (forceServer = false) => {
+    let localCleanResetAt: string | undefined;
+    let loadedFromLocal = false;
     if (!forceServer) {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw) as DeliveryStoreState;
           if (parsed.store) {
+            localCleanResetAt = parsed.cleanResetAt;
+            loadedFromLocal = true;
             setState(hydrateState(parsed));
-            return;
           }
         }
       } catch {
@@ -146,15 +149,22 @@ export function KitchenWastePortalPage() {
       }
     }
     try {
-      const res = await fetch('/api/delivery');
+      const res = await fetch('/api/delivery', { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json()) as DeliveryStoreState;
-        const hydrated = hydrateState(data);
-        setState(hydrated);
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(hydrated));
-        } catch {
-          // ignore
+        const serverWasReset = Boolean(data.cleanResetAt);
+        const serverResetIsNewer =
+          serverWasReset &&
+          (!localCleanResetAt ||
+            String(data.cleanResetAt) > String(localCleanResetAt));
+        if (forceServer || !loadedFromLocal || serverResetIsNewer) {
+          const hydrated = hydrateState(data);
+          setState(hydrated);
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(hydrated));
+          } catch {
+            // ignore
+          }
         }
       }
     } catch {

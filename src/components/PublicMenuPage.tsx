@@ -26,11 +26,16 @@ export function PublicMenuPage() {
 
     let cancelled = false;
     async function load() {
+      let localCleanResetAt: string | undefined;
+      let loadedFromLocal = false;
       try {
         const localRaw = localStorage.getItem(STORAGE_KEY);
         if (localRaw) {
           const parsed = JSON.parse(localRaw) as DeliveryStoreState;
           if (!cancelled && parsed.store && parsed.menuItems && parsed.orders) {
+            localCleanResetAt = parsed.cleanResetAt;
+            loadedFromLocal = true;
+            const isClean = Boolean(parsed.cleanResetAt);
             setState({
               ...INITIAL_DELIVERY_STATE,
               ...parsed,
@@ -38,8 +43,17 @@ export function PublicMenuPage() {
                 ...INITIAL_DELIVERY_STATE.store,
                 ...parsed.store,
               },
+              categories: isClean
+                ? Array.isArray(parsed.categories)
+                  ? parsed.categories
+                  : []
+                : parsed.categories,
+              menuItems: isClean
+                ? Array.isArray(parsed.menuItems)
+                  ? parsed.menuItems
+                  : []
+                : parsed.menuItems,
             });
-            return;
           }
         }
       } catch {
@@ -47,10 +61,22 @@ export function PublicMenuPage() {
       }
 
       try {
-        const res = await fetch('/api/delivery');
+        const res = await fetch('/api/delivery', { cache: 'no-store' });
         if (res.ok) {
           const serverData = (await res.json()) as DeliveryStoreState;
-          if (!cancelled) setState(serverData);
+          const serverWasReset = Boolean(serverData.cleanResetAt);
+          const serverResetIsNewer =
+            serverWasReset &&
+            (!localCleanResetAt ||
+              String(serverData.cleanResetAt) > String(localCleanResetAt));
+          if (!cancelled && (!loadedFromLocal || serverResetIsNewer)) {
+            setState(serverData);
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));
+            } catch {
+              // ignore
+            }
+          }
         }
       } catch {
         // Keep seeded initial state

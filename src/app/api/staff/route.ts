@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDeliveryStore } from '@/lib/server-store';
+import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import { normalizePhoneDigits, phonesMatch } from '@/lib/crm-engine';
 import {
   getEvolutionEnvConfig,
@@ -129,6 +129,7 @@ export async function POST(request: NextRequest) {
           : t,
       );
 
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         employee: nextEmployee,
@@ -141,6 +142,7 @@ export async function POST(request: NextRequest) {
       db.staffTasks = exists
         ? db.staffTasks.map((t) => (t.id === body.task!.id ? body.task! : t))
         : [body.task, ...db.staffTasks];
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         task: body.task,
@@ -163,6 +165,7 @@ export async function POST(request: NextRequest) {
             }
           : t,
       );
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         staffTasks: db.staffTasks,
@@ -189,6 +192,7 @@ export async function POST(request: NextRequest) {
           updatedAt: now,
         };
       });
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         checklistTemplates: db.checklistTemplates,
@@ -239,6 +243,7 @@ export async function POST(request: NextRequest) {
       }
 
       db.employeeLedger = [nextEntry, ...db.employeeLedger];
+      persistDeliveryStore();
 
       return NextResponse.json(
         {
@@ -362,6 +367,7 @@ export async function DELETE(request: NextRequest) {
           (empId) => empId !== id,
         ),
       }));
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         employees: db.employees,
@@ -372,11 +378,13 @@ export async function DELETE(request: NextRequest) {
 
     if (entity === 'task') {
       db.staffTasks = db.staffTasks.filter((t) => t.id !== id);
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, staffTasks: db.staffTasks });
     }
 
     if (entity === 'ledger') {
       db.employeeLedger = db.employeeLedger.filter((e) => e.id !== id);
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         employeeLedger: db.employeeLedger,

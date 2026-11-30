@@ -1,5 +1,40 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { INITIAL_DELIVERY_STATE } from '@/lib/delivery-seed';
 import type { DeliveryStoreState } from '@/types/delivery';
+
+const STORE_DATA_DIR = path.join(process.cwd(), '.data');
+const STORE_DATA_FILE = path.join(STORE_DATA_DIR, 'delivery-store.json');
+
+function loadDeliveryStoreFromDisk(): DeliveryStoreState | null {
+  try {
+    if (!fs.existsSync(STORE_DATA_FILE)) return null;
+    const raw = fs.readFileSync(STORE_DATA_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as DeliveryStoreState;
+    if (parsed && parsed.store && Array.isArray(parsed.orders)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore disk read errors and fall back to seed
+  }
+  return null;
+}
+
+export function persistDeliveryStore(): void {
+  if (!globalThis.__deliveryPlatformStore) return;
+  try {
+    if (!fs.existsSync(STORE_DATA_DIR)) {
+      fs.mkdirSync(STORE_DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(
+      STORE_DATA_FILE,
+      JSON.stringify(globalThis.__deliveryPlatformStore),
+      'utf8',
+    );
+  } catch {
+    // Ignore read-only filesystem errors
+  }
+}
 
 export interface RuntimeApiCredentials {
   evolutionApiUrl: string;
@@ -105,13 +140,15 @@ export function maskSecret(secret: string): string {
 
 export function getDeliveryStore(): DeliveryStoreState {
   if (!globalThis.__deliveryPlatformStore) {
-    globalThis.__deliveryPlatformStore = structuredClone(INITIAL_DELIVERY_STATE);
+    globalThis.__deliveryPlatformStore =
+      loadDeliveryStoreFromDisk() ?? structuredClone(INITIAL_DELIVERY_STATE);
   }
   return globalThis.__deliveryPlatformStore;
 }
 
 export function resetDeliveryStore(): DeliveryStoreState {
   globalThis.__deliveryPlatformStore = structuredClone(INITIAL_DELIVERY_STATE);
+  persistDeliveryStore();
   return globalThis.__deliveryPlatformStore;
 }
 
@@ -185,5 +222,6 @@ export function clearDeliveryStore(
   const current = getDeliveryStore();
   const clean = createCleanDeliveryState(current, options);
   globalThis.__deliveryPlatformStore = clean;
+  persistDeliveryStore();
   return clean;
 }

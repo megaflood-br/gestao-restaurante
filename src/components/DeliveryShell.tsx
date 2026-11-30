@@ -266,11 +266,15 @@ export function DeliveryShell() {
 
     let cancelled = false;
     async function load() {
+      let localCleanResetAt: string | undefined;
+      let loadedFromLocal = false;
       try {
         const localRaw = localStorage.getItem(STORAGE_KEY);
         if (localRaw) {
           const parsed = JSON.parse(localRaw) as DeliveryStoreState;
           if (!cancelled && parsed.store && parsed.menuItems && parsed.orders) {
+            localCleanResetAt = parsed.cleanResetAt;
+            loadedFromLocal = true;
             const isCleanWorkspace = Boolean(parsed.cleanResetAt);
             const existingOrderIds = new Set(parsed.orders.map((o) => o.id));
             const missingSeedOrders = isCleanWorkspace
@@ -318,7 +322,9 @@ export function DeliveryShell() {
                     : INITIAL_DELIVERY_STATE.ingredients,
               stockMovements: Array.isArray(parsed.stockMovements)
                 ? parsed.stockMovements
-                : INITIAL_DELIVERY_STATE.stockMovements,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.stockMovements,
               financialEntries: Array.isArray(parsed.financialEntries)
                 ? isCleanWorkspace
                   ? parsed.financialEntries
@@ -331,13 +337,19 @@ export function DeliveryShell() {
                         ? [...parsed.financialEntries, ...missingSeedEntries]
                         : parsed.financialEntries;
                     })()
-                : INITIAL_DELIVERY_STATE.financialEntries,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.financialEntries,
               recurringExpenses: Array.isArray(parsed.recurringExpenses)
                 ? parsed.recurringExpenses
-                : INITIAL_DELIVERY_STATE.recurringExpenses,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.recurringExpenses,
               courierSettlements: Array.isArray(parsed.courierSettlements)
                 ? parsed.courierSettlements
-                : INITIAL_DELIVERY_STATE.courierSettlements,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.courierSettlements,
               checklistTemplates: isCleanWorkspace
                 ? Array.isArray(parsed.checklistTemplates)
                   ? parsed.checklistTemplates
@@ -348,13 +360,19 @@ export function DeliveryShell() {
                   : INITIAL_DELIVERY_STATE.checklistTemplates,
               checklistRuns: Array.isArray(parsed.checklistRuns)
                 ? parsed.checklistRuns
-                : INITIAL_DELIVERY_STATE.checklistRuns,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.checklistRuns,
               wasteLogs: Array.isArray(parsed.wasteLogs)
                 ? parsed.wasteLogs
-                : INITIAL_DELIVERY_STATE.wasteLogs,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.wasteLogs,
               customers: Array.isArray(parsed.customers)
                 ? parsed.customers
-                : INITIAL_DELIVERY_STATE.customers,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.customers,
               loyaltyConfig:
                 parsed.loyaltyConfig && typeof parsed.loyaltyConfig === 'object'
                   ? {
@@ -364,33 +382,68 @@ export function DeliveryShell() {
                   : INITIAL_DELIVERY_STATE.loyaltyConfig,
               loyaltyPromotions: Array.isArray(parsed.loyaltyPromotions)
                 ? parsed.loyaltyPromotions
-                : INITIAL_DELIVERY_STATE.loyaltyPromotions,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.loyaltyPromotions,
               loyaltyRewards: Array.isArray(parsed.loyaltyRewards)
                 ? parsed.loyaltyRewards
-                : INITIAL_DELIVERY_STATE.loyaltyRewards,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.loyaltyRewards,
               loyaltyTransactions: Array.isArray(parsed.loyaltyTransactions)
                 ? parsed.loyaltyTransactions
-                : INITIAL_DELIVERY_STATE.loyaltyTransactions,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.loyaltyTransactions,
               employees: Array.isArray(parsed.employees)
                 ? parsed.employees
-                : INITIAL_DELIVERY_STATE.employees,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.employees,
               staffTasks: Array.isArray(parsed.staffTasks)
                 ? parsed.staffTasks
-                : INITIAL_DELIVERY_STATE.staffTasks,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.staffTasks,
               employeeLedger: Array.isArray(parsed.employeeLedger)
                 ? parsed.employeeLedger
-                : INITIAL_DELIVERY_STATE.employeeLedger,
+                : isCleanWorkspace
+                  ? []
+                  : INITIAL_DELIVERY_STATE.employeeLedger,
             });
-            return;
           }
         }
-        const res = await fetch('/api/delivery');
+      } catch {
+        // Fallback to server API
+      }
+
+      try {
+        const res = await fetch('/api/delivery', { cache: 'no-store' });
         if (res.ok) {
           const serverData = (await res.json()) as DeliveryStoreState;
-          if (!cancelled) setState(serverData);
+          const serverWasReset = Boolean(serverData.cleanResetAt);
+          const serverResetIsNewer =
+            serverWasReset &&
+            (!localCleanResetAt ||
+              String(serverData.cleanResetAt) > String(localCleanResetAt));
+          if (!cancelled && (!loadedFromLocal || serverResetIsNewer)) {
+            setState(serverData);
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));
+              if (serverResetIsNewer) {
+                localStorage.removeItem('casa-tempero-staff-id');
+                localStorage.removeItem('casa-tempero-staff-phone');
+                localStorage.removeItem('casa-tempero-courier-session');
+                localStorage.removeItem('casa-tempero-courier-phone');
+                localStorage.removeItem('casa-tempero-cook-name');
+              }
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
         }
       } catch {
-        // Keep seeded initial state
+        // Keep hydrated state
       }
     }
     load();
@@ -400,23 +453,33 @@ export function DeliveryShell() {
       try {
         const parsed = JSON.parse(event.newValue) as DeliveryStoreState;
         if (parsed.store && parsed.orders) {
+          const isCleanWorkspace = Boolean(parsed.cleanResetAt);
           setState({
             ...INITIAL_DELIVERY_STATE,
             ...parsed,
-            checklistTemplates:
-              Array.isArray(parsed.checklistTemplates) &&
-              parsed.checklistTemplates.length > 0
+            checklistTemplates: isCleanWorkspace
+              ? Array.isArray(parsed.checklistTemplates)
+                ? parsed.checklistTemplates
+                : []
+              : Array.isArray(parsed.checklistTemplates) &&
+                  parsed.checklistTemplates.length > 0
                 ? parsed.checklistTemplates
                 : INITIAL_DELIVERY_STATE.checklistTemplates,
             checklistRuns: Array.isArray(parsed.checklistRuns)
               ? parsed.checklistRuns
-              : INITIAL_DELIVERY_STATE.checklistRuns,
+              : isCleanWorkspace
+                ? []
+                : INITIAL_DELIVERY_STATE.checklistRuns,
             wasteLogs: Array.isArray(parsed.wasteLogs)
               ? parsed.wasteLogs
-              : INITIAL_DELIVERY_STATE.wasteLogs,
+              : isCleanWorkspace
+                ? []
+                : INITIAL_DELIVERY_STATE.wasteLogs,
             customers: Array.isArray(parsed.customers)
               ? parsed.customers
-              : INITIAL_DELIVERY_STATE.customers,
+              : isCleanWorkspace
+                ? []
+                : INITIAL_DELIVERY_STATE.customers,
             loyaltyConfig:
               parsed.loyaltyConfig && typeof parsed.loyaltyConfig === 'object'
                 ? {
@@ -426,22 +489,34 @@ export function DeliveryShell() {
                 : INITIAL_DELIVERY_STATE.loyaltyConfig,
             loyaltyPromotions: Array.isArray(parsed.loyaltyPromotions)
               ? parsed.loyaltyPromotions
-              : INITIAL_DELIVERY_STATE.loyaltyPromotions,
+              : isCleanWorkspace
+                ? []
+                : INITIAL_DELIVERY_STATE.loyaltyPromotions,
             loyaltyRewards: Array.isArray(parsed.loyaltyRewards)
               ? parsed.loyaltyRewards
-              : INITIAL_DELIVERY_STATE.loyaltyRewards,
+              : isCleanWorkspace
+                ? []
+                : INITIAL_DELIVERY_STATE.loyaltyRewards,
             loyaltyTransactions: Array.isArray(parsed.loyaltyTransactions)
               ? parsed.loyaltyTransactions
-              : INITIAL_DELIVERY_STATE.loyaltyTransactions,
+              : isCleanWorkspace
+                ? []
+                : INITIAL_DELIVERY_STATE.loyaltyTransactions,
             employees: Array.isArray(parsed.employees)
               ? parsed.employees
-              : INITIAL_DELIVERY_STATE.employees,
+              : isCleanWorkspace
+                ? []
+                : INITIAL_DELIVERY_STATE.employees,
             staffTasks: Array.isArray(parsed.staffTasks)
               ? parsed.staffTasks
-              : INITIAL_DELIVERY_STATE.staffTasks,
+              : isCleanWorkspace
+                ? []
+                : INITIAL_DELIVERY_STATE.staffTasks,
             employeeLedger: Array.isArray(parsed.employeeLedger)
               ? parsed.employeeLedger
-              : INITIAL_DELIVERY_STATE.employeeLedger,
+              : isCleanWorkspace
+                ? []
+                : INITIAL_DELIVERY_STATE.employeeLedger,
           });
         }
       } catch {
@@ -563,6 +638,11 @@ export function DeliveryShell() {
       setPreselectedOrderCustomer(null);
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(freshState));
+        localStorage.removeItem('casa-tempero-staff-id');
+        localStorage.removeItem('casa-tempero-staff-phone');
+        localStorage.removeItem('casa-tempero-courier-session');
+        localStorage.removeItem('casa-tempero-courier-phone');
+        localStorage.removeItem('casa-tempero-cook-name');
       } catch {
         // Ignore storage quota errors
       }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   clearDeliveryStore,
   getDeliveryStore,
+  persistDeliveryStore,
   resetDeliveryStore,
 } from '@/lib/server-store';
 import { getRolePolicy, requireAuth } from '@/lib/auth-server';
@@ -56,6 +57,7 @@ export async function PATCH(request: NextRequest) {
 
     if (body.action === 'toggle_store') {
       db.store.isOpen = !db.store.isOpen;
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, store: db.store });
     }
 
@@ -67,6 +69,7 @@ export async function PATCH(request: NextRequest) {
           ? { ...db.store.evolution, ...body.updates.evolution }
           : db.store.evolution,
       };
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, store: db.store });
     }
 

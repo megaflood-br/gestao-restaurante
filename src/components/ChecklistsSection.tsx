@@ -111,7 +111,7 @@ export function ChecklistsSection({
     () => state.employees?.[0]?.id ?? 'outro',
   );
   const [employeeName, setEmployeeName] = useState(
-    () => state.employees?.[0]?.name ?? 'Dona Maria Silva',
+    () => state.employees?.[0]?.name ?? '',
   );
   const [activeRun, setActiveRun] = useState<ChecklistRun | null>(null);
   const [runFeedback, setRunFeedback] = useState<string | null>(null);

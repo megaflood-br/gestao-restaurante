@@ -77,11 +77,16 @@ const STAFF_ID_KEY = 'casa-tempero-staff-id';
 const STAFF_PHONE_KEY = 'casa-tempero-staff-phone';
 
 function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
+  const isClean = Boolean(parsed.cleanResetAt);
   const parsedWaste = Array.isArray(parsed.wasteLogs)
     ? parsed.wasteLogs
-    : INITIAL_DELIVERY_STATE.wasteLogs;
+    : isClean
+      ? []
+      : INITIAL_DELIVERY_STATE.wasteLogs;
   const shouldUpgradeSeedWaste =
-    parsedWaste.length === 1 && parsedWaste[0]?.id === 'waste-seed-1';
+    !isClean &&
+    parsedWaste.length === 1 &&
+    parsedWaste[0]?.id === 'waste-seed-1';
 
   return {
     ...INITIAL_DELIVERY_STATE,
@@ -90,44 +95,68 @@ function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
       ...INITIAL_DELIVERY_STATE.store,
       ...parsed.store,
     },
-    categories:
-      Array.isArray(parsed.categories) && parsed.categories.length > 0
+    categories: isClean
+      ? Array.isArray(parsed.categories)
+        ? parsed.categories
+        : []
+      : Array.isArray(parsed.categories) && parsed.categories.length > 0
         ? parsed.categories
         : INITIAL_DELIVERY_STATE.categories,
-    checklistTemplates:
-      Array.isArray(parsed.checklistTemplates) &&
-      parsed.checklistTemplates.length > 0
+    checklistTemplates: isClean
+      ? Array.isArray(parsed.checklistTemplates)
+        ? parsed.checklistTemplates
+        : []
+      : Array.isArray(parsed.checklistTemplates) &&
+          parsed.checklistTemplates.length > 0
         ? parsed.checklistTemplates
         : INITIAL_DELIVERY_STATE.checklistTemplates,
     checklistRuns: Array.isArray(parsed.checklistRuns)
       ? parsed.checklistRuns
-      : INITIAL_DELIVERY_STATE.checklistRuns,
-    ingredients:
-      Array.isArray(parsed.ingredients) && parsed.ingredients.length > 0
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.checklistRuns,
+    ingredients: isClean
+      ? Array.isArray(parsed.ingredients)
+        ? parsed.ingredients
+        : []
+      : Array.isArray(parsed.ingredients) && parsed.ingredients.length > 0
         ? parsed.ingredients
         : INITIAL_DELIVERY_STATE.ingredients,
-    menuItems:
-      Array.isArray(parsed.menuItems) && parsed.menuItems.length > 0
+    menuItems: isClean
+      ? Array.isArray(parsed.menuItems)
+        ? parsed.menuItems
+        : []
+      : Array.isArray(parsed.menuItems) && parsed.menuItems.length > 0
         ? parsed.menuItems
         : INITIAL_DELIVERY_STATE.menuItems,
     stockMovements: Array.isArray(parsed.stockMovements)
       ? parsed.stockMovements
-      : INITIAL_DELIVERY_STATE.stockMovements,
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.stockMovements,
     wasteLogs: shouldUpgradeSeedWaste
       ? INITIAL_DELIVERY_STATE.wasteLogs
       : parsedWaste,
     employees: Array.isArray(parsed.employees)
       ? parsed.employees
-      : INITIAL_DELIVERY_STATE.employees,
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.employees,
     staffTasks: Array.isArray(parsed.staffTasks)
       ? parsed.staffTasks
-      : INITIAL_DELIVERY_STATE.staffTasks,
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.staffTasks,
     employeeLedger: Array.isArray(parsed.employeeLedger)
       ? parsed.employeeLedger
-      : INITIAL_DELIVERY_STATE.employeeLedger,
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.employeeLedger,
     orders: Array.isArray(parsed.orders)
       ? parsed.orders
-      : INITIAL_DELIVERY_STATE.orders,
+      : isClean
+        ? []
+        : INITIAL_DELIVERY_STATE.orders,
   };
 }
 
@@ -184,79 +213,118 @@ export function StaffPortalPage() {
   const [wasteConfirming, setWasteConfirming] = useState(false);
   const [submittingWaste, setSubmittingWaste] = useState(false);
 
-  const verifySavedSessionWithServer = useCallback(async (phone: string) => {
+  const clearStaleStaffSession = useCallback(() => {
+    setLoggedEmployeeId('');
+    setLoggedEmployeeFallback(null);
+    setPhoneInput('');
     try {
-      const res = await fetch('/api/staff', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'login_by_phone', phone }),
-      });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        ok?: boolean;
-        employee?: Employee;
-        staffTasks?: StaffTask[];
-        employeeLedger?: EmployeeLedgerEntry[];
-        checklistTemplates?: ChecklistTemplate[];
-        checklistRuns?: ChecklistRun[];
-        ingredients?: StockIngredient[];
-        menuItems?: MenuItem[];
-        categories?: MenuCategory[];
-        stockMovements?: StockMovement[];
-        wasteLogs?: WasteLog[];
-      };
-      if (data.ok && data.employee) {
-        setLoggedEmployeeFallback(data.employee);
-        setLoggedEmployeeId(data.employee.id);
-        setState((prev) => ({
-          ...prev,
-          employees: prev.employees.some((e) => e.id === data.employee!.id)
-            ? prev.employees.map((e) =>
-                e.id === data.employee!.id ? data.employee! : e,
-              )
-            : [data.employee!, ...prev.employees],
-          staffTasks: data.staffTasks ?? prev.staffTasks,
-          employeeLedger: data.employeeLedger ?? prev.employeeLedger,
-          checklistTemplates:
-            data.checklistTemplates ?? prev.checklistTemplates,
-          checklistRuns: data.checklistRuns ?? prev.checklistRuns,
-          ingredients: data.ingredients ?? prev.ingredients,
-          menuItems: data.menuItems ?? prev.menuItems,
-          categories: data.categories ?? prev.categories,
-          stockMovements: data.stockMovements ?? prev.stockMovements,
-          wasteLogs: data.wasteLogs ?? prev.wasteLogs,
-        }));
-      }
+      localStorage.removeItem(STAFF_ID_KEY);
+      localStorage.removeItem(STAFF_PHONE_KEY);
     } catch {
-      // keep existing state
+      // ignore
     }
   }, []);
 
+  const verifySavedSessionWithServer = useCallback(
+    async (phone: string) => {
+      try {
+        const res = await fetch('/api/staff', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'login_by_phone', phone }),
+        });
+        if (res.status === 404 || res.status === 403) {
+          clearStaleStaffSession();
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          employee?: Employee;
+          staffTasks?: StaffTask[];
+          employeeLedger?: EmployeeLedgerEntry[];
+          checklistTemplates?: ChecklistTemplate[];
+          checklistRuns?: ChecklistRun[];
+          ingredients?: StockIngredient[];
+          menuItems?: MenuItem[];
+          categories?: MenuCategory[];
+          stockMovements?: StockMovement[];
+          wasteLogs?: WasteLog[];
+        };
+        if (data.ok && data.employee) {
+          setLoggedEmployeeFallback(data.employee);
+          setLoggedEmployeeId(data.employee.id);
+          setState((prev) => ({
+            ...prev,
+            employees: prev.employees.some((e) => e.id === data.employee!.id)
+              ? prev.employees.map((e) =>
+                  e.id === data.employee!.id ? data.employee! : e,
+                )
+              : [data.employee!, ...prev.employees],
+            staffTasks: data.staffTasks ?? prev.staffTasks,
+            employeeLedger: data.employeeLedger ?? prev.employeeLedger,
+            checklistTemplates:
+              data.checklistTemplates ?? prev.checklistTemplates,
+            checklistRuns: data.checklistRuns ?? prev.checklistRuns,
+            ingredients: data.ingredients ?? prev.ingredients,
+            menuItems: data.menuItems ?? prev.menuItems,
+            categories: data.categories ?? prev.categories,
+            stockMovements: data.stockMovements ?? prev.stockMovements,
+            wasteLogs: data.wasteLogs ?? prev.wasteLogs,
+          }));
+        } else {
+          clearStaleStaffSession();
+        }
+      } catch {
+        // keep existing state on offline network error
+      }
+    },
+    [clearStaleStaffSession],
+  );
+
   const loadFromSources = useCallback(async () => {
-    let loadedLocal = false;
+    let localParsed: DeliveryStoreState | null = null;
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as DeliveryStoreState;
         if (parsed.store) {
-          setState(hydrateState(parsed));
-          loadedLocal = true;
+          localParsed = hydrateState(parsed);
+          setState(localParsed);
         }
       }
     } catch {
       // fallback to server
     }
 
-    if (!loadedLocal) {
-      try {
-        const res = await fetch('/api/delivery');
-        if (res.ok) {
-          const data = (await res.json()) as DeliveryStoreState;
-          setState(hydrateState(data));
+    try {
+      const res = await fetch('/api/delivery');
+      if (res.ok) {
+        const serverData = hydrateState((await res.json()) as DeliveryStoreState);
+        const serverWasReset =
+          Boolean(serverData.cleanResetAt) &&
+          (!localParsed?.cleanResetAt ||
+            serverData.cleanResetAt! > localParsed.cleanResetAt);
+        if (!localParsed || serverWasReset) {
+          setState(serverData);
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));
+          } catch {
+            // ignore
+          }
+          if (serverWasReset) {
+            const savedId = localStorage.getItem(STAFF_ID_KEY);
+            if (
+              savedId &&
+              !(serverData.employees ?? []).some((e) => e.id === savedId)
+            ) {
+              clearStaleStaffSession();
+            }
+          }
         }
-      } catch {
-        // keep initial
       }
+    } catch {
+      // keep existing
     }
 
     try {
@@ -267,7 +335,7 @@ export function StaffPortalPage() {
     } catch {
       // ignore
     }
-  }, [verifySavedSessionWithServer]);
+  }, [verifySavedSessionWithServer, clearStaleStaffSession]);
 
   useEffect(() => {
     setIsDark(document.documentElement.classList.contains('dark'));
