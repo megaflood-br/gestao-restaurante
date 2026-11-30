@@ -13,6 +13,7 @@ export type DeliveryModuleId =
   | 'desempenho'
   | 'custos'
   | 'relatorios_financeiros'
+  | 'usuarios'
   | 'configuracoes';
 
 export type OrderStatus =

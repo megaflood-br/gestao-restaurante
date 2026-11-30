@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
+import { requireAuth } from '@/lib/auth-server';
 import type { StoreSettings } from '@/types/delivery';
 
 export async function GET() {
@@ -12,6 +13,13 @@ export async function PATCH(request: NextRequest) {
       action: 'toggle_store' | 'update_store';
       updates?: Partial<StoreSettings>;
     };
+
+    const allowedRoles =
+      body.action === 'toggle_store'
+        ? (['admin', 'gerente'] as const)
+        : (['admin'] as const);
+    const auth = requireAuth(request, [...allowedRoles]);
+    if (!auth.ok) return auth.response;
 
     const db = getDeliveryStore();
 

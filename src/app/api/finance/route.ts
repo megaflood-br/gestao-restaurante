@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
 import { getCurrentMonthKey } from '@/lib/finance-engine';
+import { requireAuth } from '@/lib/auth-server';
 import type {
   FinancialCategory,
   FinancialEntry,
@@ -9,7 +10,10 @@ import type {
   RecurringFrequency,
 } from '@/types/delivery';
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = requireAuth(request, ['admin', 'gerente']);
+  if (!auth.ok) return auth.response;
+
   const db = getDeliveryStore();
   return NextResponse.json({
     ok: true,
@@ -19,6 +23,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const auth = requireAuth(request, ['admin']);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = (await request.json()) as {
       action: 'add_entry' | 'add_recurring' | 'launch_recurring';
@@ -149,6 +156,9 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const auth = requireAuth(request, ['admin']);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = (await request.json()) as {
       id: string;
@@ -171,6 +181,9 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const auth = requireAuth(request, ['admin']);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = (await request.json()) as {
       entity: 'entry' | 'recurring';

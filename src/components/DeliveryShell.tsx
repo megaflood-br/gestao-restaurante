@@ -11,11 +11,13 @@ import {
   ExternalLink,
   Image as ImageIcon,
   ListChecks,
+  LogOut,
   Menu,
   MessageSquare,
   Moon,
   PackageCheck,
   Settings,
+  ShieldCheck,
   Sun,
   Tags,
   Trash2,
@@ -34,6 +36,16 @@ import {
 import { upsertCustomerAndAwardOrderPoints } from '@/lib/crm-engine';
 import { getCurrentMonthKey } from '@/lib/finance-engine';
 import { getStoreAvailability } from '@/lib/store-hours';
+import {
+  authFetch,
+  clearMemoryAuthToken,
+  setMemoryAuthToken,
+} from '@/lib/auth-client';
+import {
+  canRoleAccessModule,
+  getDefaultModuleForRole,
+  getRoleDefinition,
+} from '@/lib/rbac';
 import { DigitalMenuSection } from '@/components/DigitalMenuSection';
 import { OrdersManagerSection } from '@/components/OrdersManagerSection';
 import { KitchenPriorityAlertBar } from '@/components/KitchenPriorityAlertBar';
@@ -45,6 +57,8 @@ import { StockTechnicalSheetSection } from '@/components/StockTechnicalSheetSect
 import { CouriersReportsSection } from '@/components/CouriersReportsSection';
 import { CostsFinanceSection } from '@/components/CostsFinanceSection';
 import { FinancialReportsSection } from '@/components/FinancialReportsSection';
+import { UsersRolesSection } from '@/components/UsersRolesSection';
+import { PanelLoginScreen } from '@/components/PanelLoginScreen';
 import { ChecklistsSection } from '@/components/ChecklistsSection';
 import {
   WasteControlSection,
@@ -59,6 +73,7 @@ import {
   type SettingsTabId,
 } from '@/components/SettingsSection';
 import type { OrderCreatedSideEffects } from '@/components/CartCheckoutDrawer';
+import type { AuthSessionResponse, AuthUserPublic } from '@/types/auth';
 import type {
   ChecklistRun,
   ChecklistTemplate,
@@ -130,12 +145,16 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'desempenho', label: 'Desempenho', icon: BarChart3 },
       { id: 'relatorios_financeiros', label: 'Relatórios Financeiros', icon: TrendingUp },
       { id: 'custos', label: 'Custos e Fluxo', icon: Wallet },
+      { id: 'usuarios', label: 'Acessos e Cargos', icon: ShieldCheck },
       { id: 'configuracoes', label: 'Configurações', icon: Settings },
     ],
   },
 ];
 
 export function DeliveryShell() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [currentUser, setCurrentUser] = useState<AuthUserPublic | null>(null);
+  const [setupRequired, setSetupRequired] = useState(false);
   const [state, setState] = useState<DeliveryStoreState>(INITIAL_DELIVERY_STATE);
   const [activeModule, setActiveModule] =
     useState<DeliveryModuleId>('pedidos');
@@ -147,6 +166,58 @@ export function DeliveryShell() {
   const [origin, setOrigin] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    let active = true;
+    async function loadSession() {
+      try {
+        const res = await authFetch('/api/auth/session');
+        const data = (await res.json()) as AuthSessionResponse;
+        if (!active) return;
+        setSetupRequired(Boolean(data.setupRequired));
+        if (data.authenticated && data.user) {
+          if (data.token) {
+            setMemoryAuthToken(data.token);
+          }
+          setCurrentUser(data.user);
+          setActiveModule((prev) =>
+            canRoleAccessModule(data.user!.role, prev)
+              ? prev
+              : getDefaultModuleForRole(data.user!.role),
+          );
+        } else {
+          setCurrentUser(null);
+        }
+      } catch {
+        if (active) setCurrentUser(null);
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    }
+    loadSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleAuthenticated = (session: AuthSessionResponse) => {
+    setSetupRequired(Boolean(session.setupRequired));
+    if (session.user) {
+      setCurrentUser(session.user);
+      setActiveModule(getDefaultModuleForRole(session.user.role));
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await authFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore network failures during logout
+    }
+    clearMemoryAuthToken();
+    setCurrentUser(null);
+    setMobileMenuOpen(false);
+  };
 
   useEffect(() => {
     const timer = setInterval(() => setNowTick(Date.now()), 30000);
@@ -365,11 +436,14 @@ export function DeliveryShell() {
   };
 
   const handleToggleStoreOpen = async () => {
+    if (!currentUser || !getRoleDefinition(currentUser.role).canToggleStoreOpen) {
+      return;
+    }
     persistState((prev) => ({
       ...prev,
       store: { ...prev.store, isOpen: !prev.store.isOpen },
     }));
-    await fetch('/api/delivery', {
+    await authFetch('/api/delivery', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'toggle_store' }),
@@ -377,11 +451,14 @@ export function DeliveryShell() {
   };
 
   const handleUpdateStore = async (updates: Partial<StoreSettings>) => {
+    if (!currentUser || !getRoleDefinition(currentUser.role).canEditSettings) {
+      return;
+    }
     persistState((prev) => ({
       ...prev,
       store: { ...prev.store, ...updates },
     }));
-    await fetch('/api/delivery', {
+    await authFetch('/api/delivery', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'update_store', updates }),
@@ -626,9 +703,9 @@ export function DeliveryShell() {
   };
 
   const realtime = useKitchenRealtime({
-    enabled: true,
+    enabled: Boolean(currentUser),
     ordersSnapshot: state.orders,
-    actorName: 'Gestão / Balcão',
+    actorName: currentUser?.name || 'Gestão / Balcão',
     onOrderEvent: (event) => {
       if (!event.order) return;
       const incoming = event.order;
@@ -882,7 +959,7 @@ export function DeliveryShell() {
       ...prev,
       financialEntries: prev.financialEntries.filter((e) => e.id !== id),
     }));
-    fetch('/api/finance', {
+    authFetch('/api/finance', {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ entity: 'entry', id }),
@@ -906,7 +983,7 @@ export function DeliveryShell() {
         r.id === id ? { ...r, ...updates } : r,
       ),
     }));
-    fetch('/api/finance', {
+    authFetch('/api/finance', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, updates }),
@@ -918,7 +995,7 @@ export function DeliveryShell() {
       ...prev,
       recurringExpenses: prev.recurringExpenses.filter((r) => r.id !== id),
     }));
-    fetch('/api/finance', {
+    authFetch('/api/finance', {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ entity: 'recurring', id }),
@@ -967,7 +1044,7 @@ export function DeliveryShell() {
       };
     });
 
-    await fetch('/api/finance', {
+    await authFetch('/api/finance', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1573,10 +1650,51 @@ export function DeliveryShell() {
   ).length;
   const handoffChatsCount = (state.store.evolution.humanHandoffPhones ?? []).length;
 
-  const activeGroup = NAV_GROUPS.find((g) =>
-    g.items.some((i) => i.id === activeModule),
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f7f7f9] dark:bg-[#0c0d11] text-slate-600 dark:text-slate-400">
+        <div className="text-center space-y-2">
+          <p className="text-sm font-semibold text-slate-900 dark:text-white">
+            Verificando sessão...
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Carregando permissões do painel
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <PanelLoginScreen
+        storeName={state.store.name}
+        logoImage={state.store.logoImage}
+        setupRequired={setupRequired}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  const roleDef = getRoleDefinition(currentUser.role);
+  const visibleNavGroups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) =>
+      canRoleAccessModule(currentUser.role, item.id),
+    ),
+  })).filter((group) => group.items.length > 0);
+
+  const effectiveModule: DeliveryModuleId = canRoleAccessModule(
+    currentUser.role,
+    activeModule,
+  )
+    ? activeModule
+    : roleDef.defaultModule;
+
+  const activeGroup = visibleNavGroups.find((g) =>
+    g.items.some((i) => i.id === effectiveModule),
   );
-  const activeNav = activeGroup?.items.find((i) => i.id === activeModule);
+  const activeNav = activeGroup?.items.find((i) => i.id === effectiveModule);
 
   const customerMenuUrl = origin ? `${origin}/cardapio` : '/cardapio';
 
@@ -1591,6 +1709,7 @@ export function DeliveryShell() {
   };
 
   const openSettingsAt = (tab: SettingsTabId = 'loja') => {
+    if (!canRoleAccessModule(currentUser.role, 'configuracoes')) return;
     setSettingsTab(tab);
     setActiveModule('configuracoes');
     setMobileMenuOpen(false);
@@ -1602,7 +1721,7 @@ export function DeliveryShell() {
         <button
           type="button"
           onClick={() => {
-            setActiveModule('pedidos');
+            setActiveModule(roleDef.defaultModule);
             setMobileMenuOpen(false);
           }}
           className="inline-flex items-center gap-2.5 text-base font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 min-w-0"
@@ -1632,7 +1751,7 @@ export function DeliveryShell() {
       </div>
 
       <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto" aria-label="Menu principal">
-        {NAV_GROUPS.map((group) => (
+        {visibleNavGroups.map((group) => (
           <div key={group.groupLabel}>
             <p className="px-3 mb-1.5 text-[11px] font-semibold tracking-wide text-slate-400 dark:text-slate-500">
               {group.groupLabel}
@@ -1640,7 +1759,7 @@ export function DeliveryShell() {
             <div className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
-                const isActive = activeModule === item.id;
+                const isActive = effectiveModule === item.id;
                 const counter =
                   item.id === 'pedidos' && pendingOrdersCount > 0
                     ? pendingOrdersCount
@@ -1687,23 +1806,44 @@ export function DeliveryShell() {
       </nav>
 
       <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-        <button
-          type="button"
-          onClick={handleToggleTheme}
-          className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
-        >
-          <span>{isDark ? 'Tema Escuro' : 'Tema Claro'}</span>
-          {isDark ? (
-            <Moon className="w-4 h-4 text-slate-400" aria-hidden="true" />
-          ) : (
-            <Sun className="w-4 h-4 text-slate-600" aria-hidden="true" />
-          )}
-        </button>
+        <div className="px-1 text-xs">
+          <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+            {currentUser.name}
+          </p>
+          <p className="text-slate-500 dark:text-slate-400 truncate">
+            {roleDef.label}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            className="flex-1 flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <span>{isDark ? 'Escuro' : 'Claro'}</span>
+            {isDark ? (
+              <Moon className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+            ) : (
+              <Sun className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-950/70 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Sair</span>
+          </button>
+        </div>
 
         <button
           type="button"
+          disabled={!canRoleAccessModule(currentUser.role, 'configuracoes')}
           onClick={() => openSettingsAt('loja')}
-          className="w-full text-left px-1 py-0.5 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors text-xs"
+          className="w-full text-left px-1 py-0.5 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800/40 disabled:hover:bg-transparent transition-colors text-xs"
         >
           <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
             {state.store.name}
@@ -1755,17 +1895,40 @@ export function DeliveryShell() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden md:inline text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              {currentUser.name} ·{' '}
+              <strong className="font-semibold text-slate-700 dark:text-slate-200">
+                {roleDef.shortLabel}
+              </strong>
+            </span>
             {(() => {
               const availability = getStoreAvailability(
                 state.store,
                 new Date(nowTick),
               );
+              const statusClasses = availability.isOpen
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+                : availability.statusMode === 'closed_schedule'
+                  ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+                  : 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800';
+
+              if (!roleDef.canToggleStoreOpen) {
+                return (
+                  <span
+                    className={`px-3.5 py-2 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${statusClasses}`}
+                  >
+                    {availability.adminBadgeLabel}
+                  </span>
+                );
+              }
+
               return (
                 <button
                   type="button"
                   onClick={
-                    availability.statusMode === 'closed_schedule'
+                    availability.statusMode === 'closed_schedule' &&
+                    roleDef.canEditSettings
                       ? () => openSettingsAt('loja')
                       : handleToggleStoreOpen
                   }
@@ -1774,13 +1937,7 @@ export function DeliveryShell() {
                       ? `Fora do horário (${state.store.openingHours}). Clique para configurar horários.`
                       : 'Alternar abertura manual da loja'
                   }
-                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                    availability.isOpen
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
-                      : availability.statusMode === 'closed_schedule'
-                        ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
-                        : 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800'
-                  }`}
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${statusClasses}`}
                 >
                   {availability.adminBadgeLabel}
                 </button>
@@ -1791,7 +1948,7 @@ export function DeliveryShell() {
 
         <main className="flex-1 p-5 sm:p-8 max-w-7xl w-full mx-auto space-y-5">
           {(realtime.activePriorityOrders.length > 0 ||
-            activeModule === 'pedidos') && (
+            effectiveModule === 'pedidos') && (
             <KitchenPriorityAlertBar
               connectionStatus={realtime.connectionStatus}
               activePriorityOrders={realtime.activePriorityOrders}
@@ -1799,7 +1956,7 @@ export function DeliveryShell() {
               soundEnabled={realtime.soundEnabled}
               notifPermission={realtime.notifPermission}
               actionLoadingId={realtime.actionLoadingId}
-              actorName="Gestão / Cozinha"
+              actorName={currentUser.name}
               onToggleSound={realtime.toggleSound}
               onTestSound={realtime.playUrgentChime}
               onRequestBrowserNotifications={realtime.requestBrowserNotifications}
@@ -1809,7 +1966,7 @@ export function DeliveryShell() {
             />
           )}
 
-          {activeModule === 'pedidos' ? (
+          {effectiveModule === 'pedidos' ? (
             <OrdersManagerSection
               state={state}
               preselectedCustomer={preselectedOrderCustomer}
@@ -1818,7 +1975,7 @@ export function DeliveryShell() {
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onUpdateOrderPriority={handleUpdateOrderPriority}
             />
-          ) : activeModule === 'atendimento' ? (
+          ) : effectiveModule === 'atendimento' ? (
             <WhatsappEvolutionSection
               state={state}
               onUpdateEvolution={handleUpdateEvolution}
@@ -1840,7 +1997,7 @@ export function DeliveryShell() {
               onOpenOrders={() => setActiveModule('pedidos')}
               onOpenSettings={openSettingsAt}
             />
-          ) : activeModule === 'clientes' ? (
+          ) : effectiveModule === 'clientes' ? (
             <CrmLoyaltySection
               state={state}
               onUpsertCustomer={handleUpsertCustomer}
@@ -1855,7 +2012,7 @@ export function DeliveryShell() {
               onUpdateLoyaltyConfig={handleUpdateLoyaltyConfig}
               onLaunchOrderForCustomer={handleLaunchOrderForCustomer}
             />
-          ) : activeModule === 'entregadores' ? (
+          ) : effectiveModule === 'entregadores' ? (
             <CouriersReportsSection
               mode="entregadores"
               state={state}
@@ -1868,7 +2025,7 @@ export function DeliveryShell() {
               onAddFinancialEntry={handleAddFinancialEntry}
               onAppendWhatsappLogs={handleAppendWhatsappLogs}
             />
-          ) : activeModule === 'funcionarios' ? (
+          ) : effectiveModule === 'funcionarios' ? (
             <FuncionariosSection
               state={state}
               onUpsertEmployee={handleUpsertEmployee}
@@ -1882,7 +2039,7 @@ export function DeliveryShell() {
               onSendReceiptWhatsapp={handleSendEmployeeReceiptWhatsapp}
               onOpenChecklistsModule={() => setActiveModule('checklists')}
             />
-          ) : activeModule === 'checklists' ? (
+          ) : effectiveModule === 'checklists' ? (
             <ChecklistsSection
               state={state}
               onSaveTemplate={handleSaveChecklistTemplate}
@@ -1890,13 +2047,13 @@ export function DeliveryShell() {
               onDeleteTemplate={handleDeleteChecklistTemplate}
               onSubmitRun={handleSubmitChecklistRun}
             />
-          ) : activeModule === 'desperdicios' ? (
+          ) : effectiveModule === 'desperdicios' ? (
             <WasteControlSection
               state={state}
               onRegisterWaste={handleRegisterWaste}
               onOpenStock={() => setActiveModule('estoque')}
             />
-          ) : activeModule === 'cardapio' ? (
+          ) : effectiveModule === 'cardapio' ? (
             <CatalogCouponsSection
               mode="cardapio"
               state={state}
@@ -1910,7 +2067,7 @@ export function DeliveryShell() {
               onDeleteCoupon={handleDeleteCoupon}
               onOpenTechnicalSheet={() => setActiveModule('estoque')}
             />
-          ) : activeModule === 'promocoes' ? (
+          ) : effectiveModule === 'promocoes' ? (
             <CatalogCouponsSection
               mode="promocoes"
               state={state}
@@ -1924,14 +2081,14 @@ export function DeliveryShell() {
               onDeleteCoupon={handleDeleteCoupon}
               onOpenTechnicalSheet={() => setActiveModule('estoque')}
             />
-          ) : activeModule === 'estoque' ? (
+          ) : effectiveModule === 'estoque' ? (
             <StockTechnicalSheetSection
               state={state}
               onUpdateTechnicalSheet={handleUpdateTechnicalSheet}
               onAddIngredient={handleAddIngredient}
               onAdjustStock={handleAdjustStock}
             />
-          ) : activeModule === 'vitrine' ? (
+          ) : effectiveModule === 'vitrine' ? (
             <div className="space-y-5">
               <div className="p-4 bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -2011,7 +2168,7 @@ export function DeliveryShell() {
                 onOrderCreated={handleOrderCreated}
               />
             </div>
-          ) : activeModule === 'desempenho' ? (
+          ) : effectiveModule === 'desempenho' ? (
             <CouriersReportsSection
               mode="desempenho"
               state={state}
@@ -2019,13 +2176,13 @@ export function DeliveryShell() {
               onUpdateCourier={handleUpdateCourier}
               onUpdateOrderStatus={handleUpdateOrderStatus}
             />
-          ) : activeModule === 'relatorios_financeiros' ? (
+          ) : effectiveModule === 'relatorios_financeiros' ? (
             <FinancialReportsSection
               state={state}
               onOpenCosts={() => setActiveModule('custos')}
               onOpenOrders={() => setActiveModule('pedidos')}
             />
-          ) : activeModule === 'custos' ? (
+          ) : effectiveModule === 'custos' ? (
             <CostsFinanceSection
               state={state}
               onAddEntry={handleAddFinancialEntry}
@@ -2036,7 +2193,13 @@ export function DeliveryShell() {
               onLaunchRecurring={handleLaunchRecurringExpenses}
               onOpenFinancialReports={() => setActiveModule('relatorios_financeiros')}
             />
-          ) : (
+          ) : effectiveModule === 'usuarios' && currentUser.role === 'admin' ? (
+            <UsersRolesSection
+              currentUser={currentUser}
+              employees={state.employees}
+            />
+          ) : effectiveModule === 'configuracoes' &&
+            currentUser.role === 'admin' ? (
             <SettingsSection
               state={state}
               initialTab={settingsTab}
@@ -2044,6 +2207,15 @@ export function DeliveryShell() {
               onToggleStoreOpen={handleToggleStoreOpen}
               onUpdateEvolution={handleUpdateEvolution}
               onOpenChatInbox={() => setActiveModule('atendimento')}
+            />
+          ) : (
+            <OrdersManagerSection
+              state={state}
+              preselectedCustomer={preselectedOrderCustomer}
+              onClearPreselectedCustomer={() => setPreselectedOrderCustomer(null)}
+              onOrderCreated={handleOrderCreated}
+              onUpdateOrderStatus={handleUpdateOrderStatus}
+              onUpdateOrderPriority={handleUpdateOrderPriority}
             />
           )}
         </main>

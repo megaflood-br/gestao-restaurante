@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -9,6 +10,7 @@ import {
   ChefHat,
   ClipboardCheck,
   History,
+  LogOut,
   Moon,
   Package,
   RefreshCw,
@@ -29,9 +31,20 @@ import {
   getCompatibleUnits,
   previewWasteDeduction,
 } from '@/lib/stock-engine';
+import {
+  authFetch,
+  clearMemoryAuthToken,
+  setMemoryAuthToken,
+} from '@/lib/auth-client';
+import {
+  canRoleAccessKitchenPortal,
+  getRoleDefinition,
+} from '@/lib/rbac';
 import { KitchenPriorityAlertBar } from '@/components/KitchenPriorityAlertBar';
 import { KitchenWasteAnalyticsSection } from '@/components/KitchenWasteAnalyticsSection';
+import { PanelLoginScreen } from '@/components/PanelLoginScreen';
 import { useKitchenRealtime } from '@/lib/use-kitchen-realtime';
+import type { AuthSessionResponse, AuthUserPublic } from '@/types/auth';
 import type {
   ChecklistRun,
   ChecklistTemplate,
@@ -102,6 +115,9 @@ function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
 }
 
 export function KitchenWastePortalPage() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [currentUser, setCurrentUser] = useState<AuthUserPublic | null>(null);
+  const [setupRequired, setSetupRequired] = useState(false);
   const [state, setState] = useState<DeliveryStoreState>(INITIAL_DELIVERY_STATE);
   const [activeTab, setActiveTab] = useState<KitchenTab>('desperdicio');
   const [isDark, setIsDark] = useState(false);
@@ -176,10 +192,47 @@ export function KitchenWastePortalPage() {
     return () => window.removeEventListener('storage', onStorage);
   }, [loadFromSources]);
 
+  useEffect(() => {
+    let active = true;
+    async function loadSession() {
+      try {
+        const res = await authFetch('/api/auth/session');
+        const data = (await res.json()) as AuthSessionResponse;
+        if (!active) return;
+        setSetupRequired(Boolean(data.setupRequired));
+        if (data.authenticated && data.user) {
+          if (data.token) setMemoryAuthToken(data.token);
+          setCurrentUser(data.user);
+          setCookName(data.user.name);
+        } else {
+          setCurrentUser(null);
+        }
+      } catch {
+        if (active) setCurrentUser(null);
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    }
+    loadSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleKitchenLogout = async () => {
+    try {
+      await authFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    clearMemoryAuthToken();
+    setCurrentUser(null);
+  };
+
   const realtime = useKitchenRealtime({
-    enabled: true,
+    enabled: Boolean(currentUser && canRoleAccessKitchenPortal(currentUser.role)),
     ordersSnapshot: state.orders,
-    actorName: cookName.trim() || 'Cozinheira',
+    actorName: currentUser?.name || cookName.trim() || 'Cozinheira',
     onOrderEvent: (event) => {
       if (!event.order) return;
       const incoming = event.order;
@@ -424,6 +477,69 @@ export function KitchenWastePortalPage() {
     [state.wasteLogs],
   );
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f7f7f9] dark:bg-[#0c0d11] text-slate-600 dark:text-slate-400">
+        <p className="text-sm font-semibold text-slate-900 dark:text-white">
+          Verificando acesso à cozinha...
+        </p>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <PanelLoginScreen
+        storeName={state.store.name}
+        logoImage={state.store.logoImage}
+        setupRequired={setupRequired}
+        contextTitle="Acesso ao Portal da Cozinha"
+        contextSubtitle="Entre com seu login de Cozinheira, Ajudante de Cozinha, Gerente ou Administrador Total para lançar desperdícios e checklists."
+        onAuthenticated={(session) => {
+          setSetupRequired(Boolean(session.setupRequired));
+          if (session.user) {
+            setCurrentUser(session.user);
+            setCookName(session.user.name);
+          }
+        }}
+      />
+    );
+  }
+
+  if (!canRoleAccessKitchenPortal(currentUser.role)) {
+    const roleDef = getRoleDefinition(currentUser.role);
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f7f7f9] dark:bg-[#0c0d11] p-6">
+        <div className="max-w-md w-full bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+          <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+            Acesso restrito ao setor de Cozinha
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+            Você está conectado como <strong>{currentUser.name}</strong> ({roleDef.label}). Este portal é exclusivo para Cozinheira, Ajudante de Cozinha, Gerente e Administrador Total.
+          </p>
+          <div className="flex flex-wrap items-center gap-2 pt-2">
+            <Link
+              href="/"
+              className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg whitespace-nowrap"
+            >
+              Ir para Meu Painel
+            </Link>
+            <button
+              type="button"
+              onClick={handleKitchenLogout}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Trocar de Conta</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const kitchenRoleDef = getRoleDefinition(currentUser.role);
+
   return (
     <div className="min-h-screen bg-[#f7f7f9] dark:bg-[#0c0d11] text-slate-900 dark:text-slate-100">
       <header className="sticky top-0 z-20 bg-white/95 dark:bg-[#13151c]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3">
@@ -444,10 +560,10 @@ export function KitchenWastePortalPage() {
             )}
             <div className="min-w-0">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-                {state.store.name}
+                {state.store.name} · {currentUser.name} ({kitchenRoleDef.shortLabel})
               </p>
               <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                Portal da Cozinheira · Desperdícios
+                Portal da Cozinha · Desperdícios
               </h1>
             </div>
           </div>
@@ -474,6 +590,15 @@ export function KitchenWastePortalPage() {
               ) : (
                 <Sun className="w-4 h-4" />
               )}
+            </button>
+            <button
+              type="button"
+              onClick={handleKitchenLogout}
+              aria-label="Sair do portal da cozinha"
+              className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-xs font-semibold text-red-700 dark:text-red-400 whitespace-nowrap"
+            >
+              <LogOut className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Sair</span>
             </button>
           </div>
         </div>

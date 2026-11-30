@@ -14,6 +14,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { formatCurrencyBRL } from '@/lib/formatters';
+import { authFetch } from '@/lib/auth-client';
 import {
   computeCashFlowSummary,
   FINANCIAL_CATEGORY_LABEL,
@@ -165,7 +166,7 @@ export function CostsFinanceSection({
     setSavingEntry(true);
     setFeedback(null);
     try {
-      const res = await fetch('/api/finance', {
+      const res = await authFetch('/api/finance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -223,7 +224,7 @@ export function CostsFinanceSection({
     setSavingRec(true);
     setFeedback(null);
     try {
-      const res = await fetch('/api/finance', {
+      const res = await authFetch('/api/finance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
