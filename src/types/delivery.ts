@@ -642,4 +642,6 @@ export interface DeliveryStoreState {
   employees: Employee[];
   staffTasks: StaffTask[];
   employeeLedger: EmployeeLedgerEntry[];
+  /** ISO timestamp indicando que os dados de demonstração foram zerados para uso limpo em produção. */
+  cleanResetAt?: string;
 }

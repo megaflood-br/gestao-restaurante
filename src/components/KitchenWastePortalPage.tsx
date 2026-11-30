@@ -69,11 +69,16 @@ const REASON_OPTIONS: WasteReason[] = [
 ];
 
 function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
+  const isClean = Boolean(parsed.cleanResetAt);
   const parsedWaste = Array.isArray(parsed.wasteLogs)
     ? parsed.wasteLogs
-    : INITIAL_DELIVERY_STATE.wasteLogs;
+    : isClean
+      ? []
+      : INITIAL_DELIVERY_STATE.wasteLogs;
   const shouldUpgradeSeedWaste =
-    parsedWaste.length === 1 && parsedWaste[0]?.id === 'waste-seed-1';
+    !isClean &&
+    parsedWaste.length === 1 &&
+    parsedWaste[0]?.id === 'waste-seed-1';
 
   return {
     ...INITIAL_DELIVERY_STATE,
@@ -82,16 +87,25 @@ function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
       ...INITIAL_DELIVERY_STATE.store,
       ...parsed.store,
     },
-    categories:
-      Array.isArray(parsed.categories) && parsed.categories.length > 0
+    categories: isClean
+      ? Array.isArray(parsed.categories)
+        ? parsed.categories
+        : []
+      : Array.isArray(parsed.categories) && parsed.categories.length > 0
         ? parsed.categories
         : INITIAL_DELIVERY_STATE.categories,
-    menuItems:
-      Array.isArray(parsed.menuItems) && parsed.menuItems.length > 0
+    menuItems: isClean
+      ? Array.isArray(parsed.menuItems)
+        ? parsed.menuItems
+        : []
+      : Array.isArray(parsed.menuItems) && parsed.menuItems.length > 0
         ? parsed.menuItems
         : INITIAL_DELIVERY_STATE.menuItems,
-    ingredients:
-      Array.isArray(parsed.ingredients) && parsed.ingredients.length > 0
+    ingredients: isClean
+      ? Array.isArray(parsed.ingredients)
+        ? parsed.ingredients
+        : []
+      : Array.isArray(parsed.ingredients) && parsed.ingredients.length > 0
         ? parsed.ingredients
         : INITIAL_DELIVERY_STATE.ingredients,
     stockMovements: Array.isArray(parsed.stockMovements)
@@ -117,6 +131,7 @@ function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
 export function KitchenWastePortalPage() {
   const [authLoading, setAuthLoading] = useState(true);
   const [currentUser, setCurrentUser] = useState<AuthUserPublic | null>(null);
+  const [sessionCanAccessKitchen, setSessionCanAccessKitchen] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
   const [state, setState] = useState<DeliveryStoreState>(INITIAL_DELIVERY_STATE);
   const [activeTab, setActiveTab] = useState<KitchenTab>('desperdicio');
@@ -203,12 +218,21 @@ export function KitchenWastePortalPage() {
         if (data.authenticated && data.user) {
           if (data.token) setMemoryAuthToken(data.token);
           setCurrentUser(data.user);
+          setSessionCanAccessKitchen(
+            typeof data.canAccessKitchenPortal === 'boolean'
+              ? data.canAccessKitchenPortal
+              : canRoleAccessKitchenPortal(data.user.role),
+          );
           setCookName(data.user.name);
         } else {
           setCurrentUser(null);
+          setSessionCanAccessKitchen(false);
         }
       } catch {
-        if (active) setCurrentUser(null);
+        if (active) {
+          setCurrentUser(null);
+          setSessionCanAccessKitchen(false);
+        }
       } finally {
         if (active) setAuthLoading(false);
       }
@@ -227,10 +251,11 @@ export function KitchenWastePortalPage() {
     }
     clearMemoryAuthToken();
     setCurrentUser(null);
+    setSessionCanAccessKitchen(false);
   };
 
   const realtime = useKitchenRealtime({
-    enabled: Boolean(currentUser && canRoleAccessKitchenPortal(currentUser.role)),
+    enabled: Boolean(currentUser && sessionCanAccessKitchen),
     ordersSnapshot: state.orders,
     actorName: currentUser?.name || cookName.trim() || 'Cozinheira',
     onOrderEvent: (event) => {
@@ -499,6 +524,11 @@ export function KitchenWastePortalPage() {
           setSetupRequired(Boolean(session.setupRequired));
           if (session.user) {
             setCurrentUser(session.user);
+            setSessionCanAccessKitchen(
+              typeof session.canAccessKitchenPortal === 'boolean'
+                ? session.canAccessKitchenPortal
+                : canRoleAccessKitchenPortal(session.user.role),
+            );
             setCookName(session.user.name);
           }
         }}
@@ -506,7 +536,7 @@ export function KitchenWastePortalPage() {
     );
   }
 
-  if (!canRoleAccessKitchenPortal(currentUser.role)) {
+  if (!sessionCanAccessKitchen) {
     const roleDef = getRoleDefinition(currentUser.role);
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#f7f7f9] dark:bg-[#0c0d11] p-6">
@@ -515,7 +545,7 @@ export function KitchenWastePortalPage() {
             Acesso restrito ao setor de Cozinha
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            Você está conectado como <strong>{currentUser.name}</strong> ({roleDef.label}). Este portal é exclusivo para Cozinheira, Ajudante de Cozinha, Gerente e Administrador Total.
+            Você está conectado como <strong>{currentUser.name}</strong> ({roleDef.label}). O seu cargo não tem permissão ativa para acessar o Portal da Cozinha — peça ao Administrador Total para liberar em Acessos e Cargos.
           </p>
           <div className="flex flex-wrap items-center gap-2 pt-2">
             <Link

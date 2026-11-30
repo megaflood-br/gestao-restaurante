@@ -21,12 +21,22 @@ export interface AuthUserPublic {
   lastLoginAt?: string;
 }
 
+export interface RolePermissionPolicy {
+  allowedModules: DeliveryModuleId[];
+  canToggleStoreOpen: boolean;
+  canAccessKitchenPortal: boolean;
+}
+
+export type RolePermissionsMap = Record<SystemRole, RolePermissionPolicy>;
+
 export interface AuthSessionResponse {
   authenticated: boolean;
   setupRequired: boolean;
   envAdminConfigured: boolean;
   user: AuthUserPublic | null;
   allowedModules: DeliveryModuleId[];
+  canToggleStoreOpen?: boolean;
+  canAccessKitchenPortal?: boolean;
   token?: string;
 }
 

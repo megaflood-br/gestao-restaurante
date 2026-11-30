@@ -1,7 +1,17 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import type { AuthUserPublic, SystemRole } from '@/types/auth';
-import { getAllowedModulesForRole, isValidSystemRole } from '@/lib/rbac';
+import type {
+  AuthUserPublic,
+  RolePermissionPolicy,
+  RolePermissionsMap,
+  SystemRole,
+} from '@/types/auth';
+import type { DeliveryModuleId } from '@/types/delivery';
+import {
+  getDefaultRolePermissionsMap,
+  isValidSystemRole,
+  sanitizeRolePolicy,
+} from '@/lib/rbac';
 
 export const SESSION_COOKIE_NAME = 'pf_panel_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours
@@ -26,6 +36,7 @@ interface AuthServerState {
   users: AuthUserRecord[];
   claimedAdminId: string | null;
   loginAttempts: Map<string, { count: number; resetAt: number }>;
+  rolePermissions: RolePermissionsMap;
 }
 
 interface SessionPayload {
@@ -60,9 +71,71 @@ function getAuthStore(): AuthServerState {
       users: [],
       claimedAdminId: null,
       loginAttempts: new Map(),
+      rolePermissions: getDefaultRolePermissionsMap(),
     };
+  } else if (!globalThis.__deliveryAuthStore.rolePermissions) {
+    globalThis.__deliveryAuthStore.rolePermissions =
+      getDefaultRolePermissionsMap();
   }
   return globalThis.__deliveryAuthStore;
+}
+
+export function getRolePermissionsMap(): RolePermissionsMap {
+  return structuredClone(getAuthStore().rolePermissions);
+}
+
+export function getRolePolicy(role: SystemRole): RolePermissionPolicy {
+  const map = getAuthStore().rolePermissions;
+  return structuredClone(map[role] ?? getDefaultRolePermissionsMap()[role]);
+}
+
+export function updateRolePolicy(
+  role: SystemRole,
+  input: Partial<RolePermissionPolicy>,
+):
+  | { ok: true; rolePermissions: RolePermissionsMap }
+  | { ok: false; error: string; status: number } {
+  if (!isValidSystemRole(role)) {
+    return { ok: false, error: 'Cargo inválido.', status: 400 };
+  }
+  if (role === 'admin') {
+    return {
+      ok: false,
+      error:
+        'O Administrador Total sempre mantém acesso completo para evitar bloqueio do painel.',
+      status: 400,
+    };
+  }
+
+  const sanitized = sanitizeRolePolicy(role, input);
+  if (sanitized.allowedModules.length === 0) {
+    return {
+      ok: false,
+      error: 'Selecione pelo menos 1 módulo para este cargo.',
+      status: 400,
+    };
+  }
+
+  const store = getAuthStore();
+  store.rolePermissions = {
+    ...store.rolePermissions,
+    [role]: sanitized,
+  };
+  return { ok: true, rolePermissions: getRolePermissionsMap() };
+}
+
+export function resetRolePermissions(role?: SystemRole): RolePermissionsMap {
+  const defaults = getDefaultRolePermissionsMap();
+  const store = getAuthStore();
+  if (role && isValidSystemRole(role)) {
+    store.rolePermissions = {
+      ...store.rolePermissions,
+      [role]: defaults[role],
+    };
+  } else {
+    store.rolePermissions = defaults;
+  }
+  return getRolePermissionsMap();
 }
 
 function sanitizeEnvSecret(val: string | undefined, placeholders: string[]): string {
@@ -753,17 +826,47 @@ export function deletePanelUser(
   return { ok: true };
 }
 
+export function requireModuleAccess(
+  req: NextRequest,
+  requiredModules: DeliveryModuleId[],
+):
+  | { ok: true; user: AuthUserPublic }
+  | { ok: false; response: NextResponse } {
+  const auth = requireAuth(req);
+  if (!auth.ok) return auth;
+  const policy = getRolePolicy(auth.user.role);
+  const hasAccess = requiredModules.some((m) =>
+    policy.allowedModules.includes(m),
+  );
+  if (!hasAccess) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          ok: false,
+          error: 'Seu cargo não tem permissão para acessar este módulo.',
+        },
+        { status: 403 },
+      ),
+    };
+  }
+  return auth;
+}
+
 export function buildSessionPayloadResponse(
   user: AuthUserPublic | null,
   token?: string,
 ) {
   const envAdmin = getEnvAdminConfig();
+  const policy = user ? getRolePolicy(user.role) : null;
   return {
     authenticated: Boolean(user),
     setupRequired: isSetupRequired(),
     envAdminConfigured: envAdmin.configured,
     user,
-    allowedModules: user ? getAllowedModulesForRole(user.role) : [],
+    allowedModules: policy ? policy.allowedModules : [],
+    canToggleStoreOpen: policy ? policy.canToggleStoreOpen : false,
+    canAccessKitchenPortal: policy ? policy.canAccessKitchenPortal : false,
     ...(user && token ? { token } : {}),
   };
 }

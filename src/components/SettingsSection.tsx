@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Bike,
   Bot,
   Check,
@@ -20,6 +21,7 @@ import {
   Plus,
   Power,
   QrCode,
+  RotateCcw,
   Save,
   Share2,
   ShieldCheck,
@@ -58,7 +60,8 @@ export type SettingsTabId =
   | 'links'
   | 'ia'
   | 'whatsapp'
-  | 'apis';
+  | 'apis'
+  | 'dados';
 
 interface SettingsSectionProps {
   state: DeliveryStoreState;
@@ -66,6 +69,13 @@ interface SettingsSectionProps {
   onUpdateStore: (updates: Partial<StoreSettings>) => Promise<void>;
   onToggleStoreOpen: () => Promise<void>;
   onUpdateEvolution: (evolution: EvolutionConfig) => void;
+  onResetWorkspace?: (options: {
+    mode: 'clean' | 'demo';
+    storeName?: string;
+    clearCatalogAndStock: boolean;
+    clearTeam: boolean;
+    confirmText: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onOpenChatInbox?: () => void;
 }
 
@@ -157,6 +167,17 @@ const SETTINGS_TAB_GROUPS: Array<{
       },
     ],
   },
+  {
+    groupLabel: 'Sistema e Dados',
+    tabs: [
+      {
+        id: 'dados',
+        label: 'Zerar / Novo Negócio',
+        description: 'Limpar dados de exemplo e começar do zero',
+        icon: RotateCcw,
+      },
+    ],
+  },
 ];
 
 const TONE_OPTIONS: Array<{
@@ -187,12 +208,19 @@ export function SettingsSection({
   onUpdateStore,
   onToggleStoreOpen,
   onUpdateEvolution,
+  onResetWorkspace,
   onOpenChatInbox,
 }: SettingsSectionProps) {
   const { store } = state;
   const { evolution } = store;
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+  const [resetStoreName, setResetStoreName] = useState(store.name);
+  const [clearCatalogAndStock, setClearCatalogAndStock] = useState(true);
+  const [clearTeam, setClearTeam] = useState(true);
+  const [resetConfirmInput, setResetConfirmInput] = useState('');
+  const [resettingWorkspace, setResettingWorkspace] = useState(false);
+  const [confirmRestoreDemo, setConfirmRestoreDemo] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
@@ -928,7 +956,14 @@ export function SettingsSection({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Settings Navigation Rail */}
         <aside className="lg:col-span-3 bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex lg:flex-col gap-1 lg:gap-3 overflow-x-auto">
-          {SETTINGS_TAB_GROUPS.map((group, groupIdx) => (
+          {SETTINGS_TAB_GROUPS.map((group) => ({
+            ...group,
+            tabs: group.tabs.filter(
+              (tab) => tab.id !== 'dados' || Boolean(onResetWorkspace),
+            ),
+          }))
+            .filter((group) => group.tabs.length > 0)
+            .map((group, groupIdx) => (
             <div
               key={group.groupLabel}
               className={`flex lg:flex-col gap-1 shrink-0 lg:w-full ${
@@ -3218,6 +3253,268 @@ export function SettingsSection({
                   </button>
                 </div>
               </form>
+            </section>
+          )}
+
+          {activeTab === 'dados' && onResetWorkspace && (
+            <section className="space-y-6">
+              <div className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="flex items-start gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+                  <AlertTriangle
+                    className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Zerar dados para começar um novo restaurante
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      Remove pedidos, clientes, pontos de fidelidade, financeiro, desperdícios, movimentações de estoque e histórico do WhatsApp para iniciar uma operação limpa. Seus logins, cargos e credenciais de API continuam preservados.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Contadores atuais */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 dark:border-slate-800 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-slate-50/60 dark:bg-slate-900/40">
+                  <div className="p-3.5">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Pedidos
+                    </p>
+                    <p className="mt-0.5 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white">
+                      {state.orders.length}
+                    </p>
+                  </div>
+                  <div className="p-3.5">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Clientes CRM
+                    </p>
+                    <p className="mt-0.5 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white">
+                      {state.customers.length}
+                    </p>
+                  </div>
+                  <div className="p-3.5">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Pratos / Insumos
+                    </p>
+                    <p className="mt-0.5 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white">
+                      {state.menuItems.length} / {state.ingredients.length}
+                    </p>
+                  </div>
+                  <div className="p-3.5">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Lançamentos / Equipe
+                    </p>
+                    <p className="mt-0.5 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white">
+                      {state.financialEntries.length} /{' '}
+                      {state.employees.length + state.couriers.length}
+                    </p>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!onResetWorkspace) return;
+                    setResettingWorkspace(true);
+                    setFeedback(null);
+                    try {
+                      const res = await onResetWorkspace({
+                        mode: 'clean',
+                        storeName: resetStoreName.trim() || store.name,
+                        clearCatalogAndStock,
+                        clearTeam,
+                        confirmText: resetConfirmInput.trim(),
+                      });
+                      if (!res.ok) {
+                        setFeedback({
+                          type: 'error',
+                          message:
+                            res.error || 'Não foi possível zerar os dados.',
+                        });
+                        return;
+                      }
+                      if (resetStoreName.trim()) {
+                        setName(resetStoreName.trim());
+                      }
+                      setResetConfirmInput('');
+                      setConfirmRestoreDemo(false);
+                      setFeedback({
+                        type: 'ok',
+                        message:
+                          'Dados zerados com sucesso. O sistema está limpo e pronto para iniciar a nova operação.',
+                      });
+                    } finally {
+                      setResettingWorkspace(false);
+                    }
+                  }}
+                  className="space-y-4"
+                >
+                  <div>
+                    <label
+                      htmlFor="reset-store-name"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Nome do novo restaurante / loja
+                    </label>
+                    <input
+                      id="reset-store-name"
+                      type="text"
+                      value={resetStoreName}
+                      onChange={(e) => setResetStoreName(e.target.value)}
+                      placeholder="Ex.: Bella Bistrô"
+                      className="w-full max-w-md px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  <div className="space-y-2.5 pt-1">
+                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      O que limpar além de pedidos, financeiro, CRM e desperdícios:
+                    </p>
+
+                    <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={clearCatalogAndStock}
+                        onChange={(e) =>
+                          setClearCatalogAndStock(e.target.checked)
+                        }
+                        className="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-brand-600 focus:ring-brand-500"
+                      />
+                      <span>
+                        <strong className="font-semibold text-slate-900 dark:text-white">
+                          Zerar Cardápio, Categorias, Cupons e Insumos de Estoque
+                        </strong>{' '}
+                        (desmarque se você já cadastrou seus próprios pratos e quer mantê-los)
+                      </span>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={clearTeam}
+                        onChange={(e) => setClearTeam(e.target.checked)}
+                        className="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-brand-600 focus:ring-brand-500"
+                      />
+                      <span>
+                        <strong className="font-semibold text-slate-900 dark:text-white">
+                          Zerar Funcionários, Entregadores e Modelos de Checklists
+                        </strong>{' '}
+                        (os logins em Acessos e Cargos permanecem ativos)
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                    <div>
+                      <label
+                        htmlFor="reset-confirm-input"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        Confirmação de segurança: digite{' '}
+                        <span className="font-mono-tabular font-bold text-red-700 dark:text-red-400">
+                          ZERAR
+                        </span>{' '}
+                        abaixo
+                      </label>
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                        <input
+                          id="reset-confirm-input"
+                          type="text"
+                          value={resetConfirmInput}
+                          onChange={(e) => setResetConfirmInput(e.target.value)}
+                          placeholder="Digite ZERAR"
+                          className="w-full sm:w-56 px-3 py-2 text-sm font-mono-tabular uppercase bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                        />
+                        <button
+                          type="submit"
+                          disabled={
+                            resettingWorkspace ||
+                            resetConfirmInput.trim().toUpperCase() !== 'ZERAR'
+                          }
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {resettingWorkspace
+                              ? 'Zerando sistema...'
+                              : 'Zerar Dados e Começar do Zero'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </form>
+              </div>
+
+              <div className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Restaurar dados de demonstração
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Caso queira recarregar os pratos, pedidos e lançamentos de exemplo para testes ou treinamento da equipe.
+                  </p>
+                </div>
+
+                {confirmRestoreDemo ? (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={resettingWorkspace}
+                      onClick={async () => {
+                        if (!onResetWorkspace) return;
+                        setResettingWorkspace(true);
+                        setFeedback(null);
+                        try {
+                          const res = await onResetWorkspace({
+                            mode: 'demo',
+                            clearCatalogAndStock: false,
+                            clearTeam: false,
+                            confirmText: 'DEMO',
+                          });
+                          if (!res.ok) {
+                            setFeedback({
+                              type: 'error',
+                              message:
+                                res.error ||
+                                'Não foi possível restaurar os dados de exemplo.',
+                            });
+                            return;
+                          }
+                          setConfirmRestoreDemo(false);
+                          setFeedback({
+                            type: 'ok',
+                            message:
+                              'Dados de demonstração restaurados com sucesso.',
+                          });
+                        } finally {
+                          setResettingWorkspace(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg whitespace-nowrap"
+                    >
+                      Confirmar Restauração
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRestoreDemo(false)}
+                      className="px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={resettingWorkspace}
+                    onClick={() => setConfirmRestoreDemo(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap shrink-0 self-start sm:self-auto"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Restaurar Demonstração</span>
+                  </button>
+                )}
+              </div>
             </section>
           )}
         </div>

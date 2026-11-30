@@ -154,6 +154,11 @@ const NAV_GROUPS: NavGroup[] = [
 export function DeliveryShell() {
   const [authLoading, setAuthLoading] = useState(true);
   const [currentUser, setCurrentUser] = useState<AuthUserPublic | null>(null);
+  const [sessionAllowedModules, setSessionAllowedModules] = useState<
+    DeliveryModuleId[]
+  >([]);
+  const [sessionCanToggleStoreOpen, setSessionCanToggleStoreOpen] =
+    useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
   const [state, setState] = useState<DeliveryStoreState>(INITIAL_DELIVERY_STATE);
   const [activeModule, setActiveModule] =
@@ -179,17 +184,32 @@ export function DeliveryShell() {
           if (data.token) {
             setMemoryAuthToken(data.token);
           }
+          const allowed = Array.isArray(data.allowedModules)
+            ? data.allowedModules
+            : getRoleDefinition(data.user.role).allowedModules;
           setCurrentUser(data.user);
+          setSessionAllowedModules(allowed);
+          setSessionCanToggleStoreOpen(
+            typeof data.canToggleStoreOpen === 'boolean'
+              ? data.canToggleStoreOpen
+              : getRoleDefinition(data.user.role).canToggleStoreOpen,
+          );
           setActiveModule((prev) =>
-            canRoleAccessModule(data.user!.role, prev)
+            canRoleAccessModule(data.user!.role, prev, allowed)
               ? prev
-              : getDefaultModuleForRole(data.user!.role),
+              : getDefaultModuleForRole(data.user!.role, allowed),
           );
         } else {
           setCurrentUser(null);
+          setSessionAllowedModules([]);
+          setSessionCanToggleStoreOpen(false);
         }
       } catch {
-        if (active) setCurrentUser(null);
+        if (active) {
+          setCurrentUser(null);
+          setSessionAllowedModules([]);
+          setSessionCanToggleStoreOpen(false);
+        }
       } finally {
         if (active) setAuthLoading(false);
       }
@@ -203,8 +223,17 @@ export function DeliveryShell() {
   const handleAuthenticated = (session: AuthSessionResponse) => {
     setSetupRequired(Boolean(session.setupRequired));
     if (session.user) {
+      const allowed = Array.isArray(session.allowedModules)
+        ? session.allowedModules
+        : getRoleDefinition(session.user.role).allowedModules;
       setCurrentUser(session.user);
-      setActiveModule(getDefaultModuleForRole(session.user.role));
+      setSessionAllowedModules(allowed);
+      setSessionCanToggleStoreOpen(
+        typeof session.canToggleStoreOpen === 'boolean'
+          ? session.canToggleStoreOpen
+          : getRoleDefinition(session.user.role).canToggleStoreOpen,
+      );
+      setActiveModule(getDefaultModuleForRole(session.user.role, allowed));
     }
   };
 
@@ -216,6 +245,8 @@ export function DeliveryShell() {
     }
     clearMemoryAuthToken();
     setCurrentUser(null);
+    setSessionAllowedModules([]);
+    setSessionCanToggleStoreOpen(false);
     setMobileMenuOpen(false);
   };
 
@@ -237,19 +268,24 @@ export function DeliveryShell() {
         if (localRaw) {
           const parsed = JSON.parse(localRaw) as DeliveryStoreState;
           if (!cancelled && parsed.store && parsed.menuItems && parsed.orders) {
+            const isCleanWorkspace = Boolean(parsed.cleanResetAt);
             const existingOrderIds = new Set(parsed.orders.map((o) => o.id));
-            const missingSeedOrders = INITIAL_DELIVERY_STATE.orders.filter(
-              (o) => !existingOrderIds.has(o.id),
-            );
-            const mergedMenuItems = parsed.menuItems.map((item) => {
-              if (item.technicalSheet !== undefined) return item;
-              const seedMatch = INITIAL_DELIVERY_STATE.menuItems.find(
-                (s) => s.id === item.id,
-              );
-              return seedMatch?.technicalSheet
-                ? { ...item, technicalSheet: seedMatch.technicalSheet }
-                : item;
-            });
+            const missingSeedOrders = isCleanWorkspace
+              ? []
+              : INITIAL_DELIVERY_STATE.orders.filter(
+                  (o) => !existingOrderIds.has(o.id),
+                );
+            const mergedMenuItems = isCleanWorkspace
+              ? parsed.menuItems
+              : parsed.menuItems.map((item) => {
+                  if (item.technicalSheet !== undefined) return item;
+                  const seedMatch = INITIAL_DELIVERY_STATE.menuItems.find(
+                    (s) => s.id === item.id,
+                  );
+                  return seedMatch?.technicalSheet
+                    ? { ...item, technicalSheet: seedMatch.technicalSheet }
+                    : item;
+                });
             setState({
               ...parsed,
               store: {
@@ -270,22 +306,28 @@ export function DeliveryShell() {
                   ? [...parsed.orders, ...missingSeedOrders]
                   : parsed.orders,
               ingredients:
-                Array.isArray(parsed.ingredients) && parsed.ingredients.length > 0
-                  ? parsed.ingredients
-                  : INITIAL_DELIVERY_STATE.ingredients,
+                isCleanWorkspace
+                  ? Array.isArray(parsed.ingredients)
+                    ? parsed.ingredients
+                    : []
+                  : Array.isArray(parsed.ingredients) && parsed.ingredients.length > 0
+                    ? parsed.ingredients
+                    : INITIAL_DELIVERY_STATE.ingredients,
               stockMovements: Array.isArray(parsed.stockMovements)
                 ? parsed.stockMovements
                 : INITIAL_DELIVERY_STATE.stockMovements,
               financialEntries: Array.isArray(parsed.financialEntries)
-                ? (() => {
-                    const existingIds = new Set(parsed.financialEntries.map((f) => f.id));
-                    const missingSeedEntries = INITIAL_DELIVERY_STATE.financialEntries.filter(
-                      (f) => !existingIds.has(f.id),
-                    );
-                    return missingSeedEntries.length > 0
-                      ? [...parsed.financialEntries, ...missingSeedEntries]
-                      : parsed.financialEntries;
-                  })()
+                ? isCleanWorkspace
+                  ? parsed.financialEntries
+                  : (() => {
+                      const existingIds = new Set(parsed.financialEntries.map((f) => f.id));
+                      const missingSeedEntries = INITIAL_DELIVERY_STATE.financialEntries.filter(
+                        (f) => !existingIds.has(f.id),
+                      );
+                      return missingSeedEntries.length > 0
+                        ? [...parsed.financialEntries, ...missingSeedEntries]
+                        : parsed.financialEntries;
+                    })()
                 : INITIAL_DELIVERY_STATE.financialEntries,
               recurringExpenses: Array.isArray(parsed.recurringExpenses)
                 ? parsed.recurringExpenses
@@ -293,9 +335,12 @@ export function DeliveryShell() {
               courierSettlements: Array.isArray(parsed.courierSettlements)
                 ? parsed.courierSettlements
                 : INITIAL_DELIVERY_STATE.courierSettlements,
-              checklistTemplates:
-                Array.isArray(parsed.checklistTemplates) &&
-                parsed.checklistTemplates.length > 0
+              checklistTemplates: isCleanWorkspace
+                ? Array.isArray(parsed.checklistTemplates)
+                  ? parsed.checklistTemplates
+                  : []
+                : Array.isArray(parsed.checklistTemplates) &&
+                    parsed.checklistTemplates.length > 0
                   ? parsed.checklistTemplates
                   : INITIAL_DELIVERY_STATE.checklistTemplates,
               checklistRuns: Array.isArray(parsed.checklistRuns)
@@ -436,7 +481,7 @@ export function DeliveryShell() {
   };
 
   const handleToggleStoreOpen = async () => {
-    if (!currentUser || !getRoleDefinition(currentUser.role).canToggleStoreOpen) {
+    if (!currentUser || !sessionCanToggleStoreOpen) {
       return;
     }
     persistState((prev) => ({
@@ -451,7 +496,14 @@ export function DeliveryShell() {
   };
 
   const handleUpdateStore = async (updates: Partial<StoreSettings>) => {
-    if (!currentUser || !getRoleDefinition(currentUser.role).canEditSettings) {
+    if (
+      !currentUser ||
+      !canRoleAccessModule(
+        currentUser.role,
+        'configuracoes',
+        sessionAllowedModules,
+      )
+    ) {
       return;
     }
     persistState((prev) => ({
@@ -463,6 +515,61 @@ export function DeliveryShell() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'update_store', updates }),
     }).catch(() => {});
+  };
+
+  const handleResetWorkspace = async (options: {
+    mode: 'clean' | 'demo';
+    storeName?: string;
+    clearCatalogAndStock: boolean;
+    clearTeam: boolean;
+    confirmText: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      return {
+        ok: false,
+        error: 'Apenas o Administrador Total pode zerar os dados do sistema.',
+      };
+    }
+
+    try {
+      const res = await authFetch('/api/delivery', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: options.mode === 'clean' ? 'reset_clean' : 'restore_demo',
+          storeName: options.storeName,
+          clearCatalogAndStock: options.clearCatalogAndStock,
+          clearTeam: options.clearTeam,
+          confirmText: options.confirmText,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        state?: DeliveryStoreState;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.state) {
+        return {
+          ok: false,
+          error: data.error || 'Não foi possível zerar os dados.',
+        };
+      }
+
+      const freshState = data.state;
+      setState(freshState);
+      setPreselectedOrderCustomer(null);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(freshState));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'Falha de conexão com o servidor ao tentar zerar os dados.',
+      };
+    }
   };
 
   const handleUpdateEvolution = (evolution: EvolutionConfig) => {
@@ -1677,19 +1784,29 @@ export function DeliveryShell() {
   }
 
   const roleDef = getRoleDefinition(currentUser.role);
+  const canAccessSettings = canRoleAccessModule(
+    currentUser.role,
+    'configuracoes',
+    sessionAllowedModules,
+  );
+  const defaultModuleForSession = getDefaultModuleForRole(
+    currentUser.role,
+    sessionAllowedModules,
+  );
   const visibleNavGroups = NAV_GROUPS.map((group) => ({
     ...group,
     items: group.items.filter((item) =>
-      canRoleAccessModule(currentUser.role, item.id),
+      canRoleAccessModule(currentUser.role, item.id, sessionAllowedModules),
     ),
   })).filter((group) => group.items.length > 0);
 
   const effectiveModule: DeliveryModuleId = canRoleAccessModule(
     currentUser.role,
     activeModule,
+    sessionAllowedModules,
   )
     ? activeModule
-    : roleDef.defaultModule;
+    : defaultModuleForSession;
 
   const activeGroup = visibleNavGroups.find((g) =>
     g.items.some((i) => i.id === effectiveModule),
@@ -1709,7 +1826,7 @@ export function DeliveryShell() {
   };
 
   const openSettingsAt = (tab: SettingsTabId = 'loja') => {
-    if (!canRoleAccessModule(currentUser.role, 'configuracoes')) return;
+    if (!canAccessSettings) return;
     setSettingsTab(tab);
     setActiveModule('configuracoes');
     setMobileMenuOpen(false);
@@ -1721,7 +1838,7 @@ export function DeliveryShell() {
         <button
           type="button"
           onClick={() => {
-            setActiveModule(roleDef.defaultModule);
+            setActiveModule(defaultModuleForSession);
             setMobileMenuOpen(false);
           }}
           className="inline-flex items-center gap-2.5 text-base font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 min-w-0"
@@ -1841,7 +1958,7 @@ export function DeliveryShell() {
 
         <button
           type="button"
-          disabled={!canRoleAccessModule(currentUser.role, 'configuracoes')}
+          disabled={!canAccessSettings}
           onClick={() => openSettingsAt('loja')}
           className="w-full text-left px-1 py-0.5 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800/40 disabled:hover:bg-transparent transition-colors text-xs"
         >
@@ -1913,7 +2030,7 @@ export function DeliveryShell() {
                   ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
                   : 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800';
 
-              if (!roleDef.canToggleStoreOpen) {
+              if (!sessionCanToggleStoreOpen) {
                 return (
                   <span
                     className={`px-3.5 py-2 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${statusClasses}`}
@@ -1928,7 +2045,7 @@ export function DeliveryShell() {
                   type="button"
                   onClick={
                     availability.statusMode === 'closed_schedule' &&
-                    roleDef.canEditSettings
+                    canAccessSettings
                       ? () => openSettingsAt('loja')
                       : handleToggleStoreOpen
                   }
@@ -2198,14 +2315,16 @@ export function DeliveryShell() {
               currentUser={currentUser}
               employees={state.employees}
             />
-          ) : effectiveModule === 'configuracoes' &&
-            currentUser.role === 'admin' ? (
+          ) : effectiveModule === 'configuracoes' && canAccessSettings ? (
             <SettingsSection
               state={state}
               initialTab={settingsTab}
               onUpdateStore={handleUpdateStore}
               onToggleStoreOpen={handleToggleStoreOpen}
               onUpdateEvolution={handleUpdateEvolution}
+              onResetWorkspace={
+                currentUser.role === 'admin' ? handleResetWorkspace : undefined
+              }
               onOpenChatInbox={() => setActiveModule('atendimento')}
             />
           ) : (

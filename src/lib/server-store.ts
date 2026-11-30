@@ -114,3 +114,76 @@ export function resetDeliveryStore(): DeliveryStoreState {
   globalThis.__deliveryPlatformStore = structuredClone(INITIAL_DELIVERY_STATE);
   return globalThis.__deliveryPlatformStore;
 }
+
+export interface CleanWorkspaceOptions {
+  storeName?: string;
+  clearCatalogAndStock?: boolean;
+  clearTeam?: boolean;
+}
+
+export function createCleanDeliveryState(
+  current: DeliveryStoreState,
+  options: CleanWorkspaceOptions = {},
+): DeliveryStoreState {
+  const clearCatalogAndStock = options.clearCatalogAndStock !== false;
+  const clearTeam = options.clearTeam !== false;
+  const nextStoreName =
+    typeof options.storeName === 'string' && options.storeName.trim().length >= 2
+      ? options.storeName.trim().slice(0, 80)
+      : current.store.name;
+
+  return {
+    store: {
+      ...structuredClone(current.store),
+      name: nextStoreName,
+      evolution: {
+        ...structuredClone(current.store.evolution),
+        humanHandoffPhones: [],
+        optOutPhones: [],
+      },
+    },
+    categories: clearCatalogAndStock ? [] : structuredClone(current.categories),
+    menuItems: clearCatalogAndStock ? [] : structuredClone(current.menuItems),
+    coupons: clearCatalogAndStock ? [] : structuredClone(current.coupons),
+    ingredients: clearCatalogAndStock ? [] : structuredClone(current.ingredients),
+    orders: [],
+    whatsappLogs: [],
+    stockMovements: [],
+    financialEntries: [],
+    recurringExpenses: [],
+    courierSettlements: [],
+    checklistRuns: [],
+    wasteLogs: [],
+    customers: [],
+    loyaltyConfig: structuredClone(current.loyaltyConfig),
+    loyaltyPromotions: clearCatalogAndStock
+      ? []
+      : structuredClone(current.loyaltyPromotions),
+    loyaltyRewards: clearCatalogAndStock
+      ? []
+      : structuredClone(current.loyaltyRewards),
+    loyaltyTransactions: [],
+    couriers: clearTeam
+      ? []
+      : structuredClone(current.couriers).map((c) => ({
+          ...c,
+          deliveriesToday: 0,
+        })),
+    checklistTemplates: clearTeam
+      ? []
+      : structuredClone(current.checklistTemplates),
+    employees: clearTeam ? [] : structuredClone(current.employees),
+    staffTasks: [],
+    employeeLedger: [],
+    cleanResetAt: new Date().toISOString(),
+  };
+}
+
+export function clearDeliveryStore(
+  options: CleanWorkspaceOptions = {},
+): DeliveryStoreState {
+  const current = getDeliveryStore();
+  const clean = createCleanDeliveryState(current, options);
+  globalThis.__deliveryPlatformStore = clean;
+  return clean;
+}

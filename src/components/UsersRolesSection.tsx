@@ -1,11 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   KeyRound,
+  Lock,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Save,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -13,14 +16,22 @@ import {
 } from 'lucide-react';
 import { authFetch } from '@/lib/auth-client';
 import {
+  ALL_DELIVERY_MODULES,
+  getDefaultRolePermissionsMap,
+  MODULE_GROUPS_FOR_PERMISSIONS,
   MODULE_LABELS,
   ROLE_DEFINITIONS,
   SYSTEM_ROLES,
   suggestSystemRoleFromEmployeeRole,
 } from '@/lib/rbac';
 import { formatDateTimeBR } from '@/lib/formatters';
-import type { AuthUserPublic, SystemRole } from '@/types/auth';
-import type { Employee } from '@/types/delivery';
+import type {
+  AuthUserPublic,
+  RolePermissionPolicy,
+  RolePermissionsMap,
+  SystemRole,
+} from '@/types/auth';
+import type { DeliveryModuleId, Employee } from '@/types/delivery';
 
 interface UsersRolesSectionProps {
   currentUser: AuthUserPublic;
@@ -52,31 +63,222 @@ export function UsersRolesSection({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [roleFilter, setRoleFilter] = useState<'todos' | SystemRole>('todos');
 
-  const loadUsers = useCallback(async () => {
+  // Dynamic role permissions configurator
+  const [rolePermissions, setRolePermissions] = useState<RolePermissionsMap>(
+    () => getDefaultRolePermissionsMap(),
+  );
+  const [selectedConfigRole, setSelectedConfigRole] =
+    useState<SystemRole>('gerente');
+  const [draftPolicy, setDraftPolicy] = useState<RolePermissionPolicy>(() => ({
+    ...getDefaultRolePermissionsMap().gerente,
+    allowedModules: [...getDefaultRolePermissionsMap().gerente.allowedModules],
+  }));
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [policyFeedback, setPolicyFeedback] = useState<{
+    type: 'ok' | 'error';
+    message: string;
+  } | null>(null);
+
+  const selectedConfigRoleRef = useRef<SystemRole>(selectedConfigRole);
+  selectedConfigRoleRef.current = selectedConfigRole;
+
+  const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await authFetch('/api/auth/users');
-      const data = (await res.json()) as {
+      const [usersRes, rolesRes] = await Promise.all([
+        authFetch('/api/auth/users'),
+        authFetch('/api/auth/roles'),
+      ]);
+      const usersData = (await usersRes.json()) as {
         ok?: boolean;
         users?: AuthUserPublic[];
         error?: string;
       };
-      if (!res.ok || !data.ok) {
-        setError(data.error || 'Não foi possível carregar os usuários.');
-        return;
+      if (!usersRes.ok || !usersData.ok) {
+        setError(usersData.error || 'Não foi possível carregar os usuários.');
+      } else {
+        setUsers(Array.isArray(usersData.users) ? usersData.users : []);
       }
-      setUsers(Array.isArray(data.users) ? data.users : []);
+
+      if (rolesRes.ok) {
+        const rolesData = (await rolesRes.json()) as {
+          ok?: boolean;
+          rolePermissions?: RolePermissionsMap;
+        };
+        if (rolesData.ok && rolesData.rolePermissions) {
+          setRolePermissions(rolesData.rolePermissions);
+          const currentRolePolicy =
+            rolesData.rolePermissions[selectedConfigRoleRef.current];
+          if (currentRolePolicy) {
+            setDraftPolicy({
+              ...currentRolePolicy,
+              allowedModules: [...currentRolePolicy.allowedModules],
+            });
+          }
+        }
+      }
     } catch {
-      setError('Erro de conexão ao consultar usuários.');
+      setError('Erro de conexão ao consultar usuários e permissões.');
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadUsers();
-  }, [loadUsers]);
+    loadData();
+  }, [loadData]);
+
+  const handleSelectConfigRole = (nextRole: SystemRole) => {
+    setSelectedConfigRole(nextRole);
+    setPolicyFeedback(null);
+    const saved = rolePermissions[nextRole];
+    setDraftPolicy({
+      ...saved,
+      allowedModules: [...saved.allowedModules],
+    });
+  };
+
+  const handleToggleModuleInDraft = (moduleId: DeliveryModuleId) => {
+    if (selectedConfigRole === 'admin' || moduleId === 'usuarios') return;
+    setPolicyFeedback(null);
+    setDraftPolicy((prev) => {
+      const exists = prev.allowedModules.includes(moduleId);
+      const nextList = exists
+        ? prev.allowedModules.filter((m) => m !== moduleId)
+        : ALL_DELIVERY_MODULES.filter(
+            (m) => m === moduleId || prev.allowedModules.includes(m),
+          );
+      return { ...prev, allowedModules: nextList };
+    });
+  };
+
+  const handleSelectAllModulesForRole = () => {
+    if (selectedConfigRole === 'admin') return;
+    setPolicyFeedback(null);
+    setDraftPolicy((prev) => ({
+      ...prev,
+      allowedModules: ALL_DELIVERY_MODULES.filter((m) => m !== 'usuarios'),
+    }));
+  };
+
+  const isDraftDirty = useMemo(() => {
+    if (selectedConfigRole === 'admin') return false;
+    const saved = rolePermissions[selectedConfigRole];
+    if (!saved) return false;
+    if (
+      saved.canToggleStoreOpen !== draftPolicy.canToggleStoreOpen ||
+      saved.canAccessKitchenPortal !== draftPolicy.canAccessKitchenPortal
+    ) {
+      return true;
+    }
+    if (saved.allowedModules.length !== draftPolicy.allowedModules.length) {
+      return true;
+    }
+    return saved.allowedModules.some(
+      (mod, index) => draftPolicy.allowedModules[index] !== mod,
+    );
+  }, [selectedConfigRole, rolePermissions, draftPolicy]);
+
+  const handleSaveRolePolicy = async () => {
+    if (selectedConfigRole === 'admin') return;
+    if (draftPolicy.allowedModules.length === 0) {
+      setPolicyFeedback({
+        type: 'error',
+        message: 'Selecione pelo menos 1 módulo para este cargo.',
+      });
+      return;
+    }
+    setSavingPolicy(true);
+    setPolicyFeedback(null);
+    try {
+      const res = await authFetch('/api/auth/roles', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_role',
+          role: selectedConfigRole,
+          policy: draftPolicy,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        rolePermissions?: RolePermissionsMap;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.rolePermissions) {
+        setPolicyFeedback({
+          type: 'error',
+          message:
+            data.error || 'Não foi possível salvar as permissões deste cargo.',
+        });
+        return;
+      }
+      setRolePermissions(data.rolePermissions);
+      const updated = data.rolePermissions[selectedConfigRole];
+      setDraftPolicy({
+        ...updated,
+        allowedModules: [...updated.allowedModules],
+      });
+      setPolicyFeedback({
+        type: 'ok',
+        message: `Permissões de ${ROLE_DEFINITIONS[selectedConfigRole].label} atualizadas. As novas telas já valem no próximo acesso ou atualização.`,
+      });
+    } catch {
+      setPolicyFeedback({
+        type: 'error',
+        message: 'Falha de conexão ao salvar permissões do cargo.',
+      });
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const handleResetRolePolicy = async () => {
+    if (selectedConfigRole === 'admin') return;
+    setSavingPolicy(true);
+    setPolicyFeedback(null);
+    try {
+      const res = await authFetch('/api/auth/roles', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'reset_role',
+          role: selectedConfigRole,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        rolePermissions?: RolePermissionsMap;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.rolePermissions) {
+        setPolicyFeedback({
+          type: 'error',
+          message:
+            data.error || 'Não foi possível restaurar o padrão deste cargo.',
+        });
+        return;
+      }
+      setRolePermissions(data.rolePermissions);
+      const restored = data.rolePermissions[selectedConfigRole];
+      setDraftPolicy({
+        ...restored,
+        allowedModules: [...restored.allowedModules],
+      });
+      setPolicyFeedback({
+        type: 'ok',
+        message: `Permissões padrão de ${ROLE_DEFINITIONS[selectedConfigRole].label} restauradas.`,
+      });
+    } catch {
+      setPolicyFeedback({
+        type: 'error',
+        message: 'Falha de conexão ao restaurar permissões do cargo.',
+      });
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
 
   const handleSelectEmployee = (employeeId: string) => {
     setSelectedEmployeeId(employeeId);
@@ -131,7 +333,7 @@ export function UsersRolesSection({
       if (Array.isArray(data.users)) {
         setUsers(data.users);
       } else {
-        await loadUsers();
+        await loadData();
       }
       setSelectedEmployeeId('');
       setName('');
@@ -244,7 +446,7 @@ export function UsersRolesSection({
 
         <button
           type="button"
-          onClick={loadUsers}
+          onClick={loadData}
           disabled={loading}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap shrink-0 self-start sm:self-auto"
         >
@@ -479,9 +681,9 @@ export function UsersRolesSection({
         </form>
 
         <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-          Permissões do cargo selecionado ({ROLE_DEFINITIONS[role].label}):{' '}
+          Permissões ativas do cargo selecionado ({ROLE_DEFINITIONS[role].label}):{' '}
           <span className="text-slate-700 dark:text-slate-300 font-medium">
-            {ROLE_DEFINITIONS[role].allowedModules
+            {rolePermissions[role].allowedModules
               .map((m) => MODULE_LABELS[m])
               .join(' · ')}
           </span>
@@ -760,46 +962,306 @@ export function UsersRolesSection({
         </div>
       </section>
 
-      {/* Matriz de Permissões por Cargo */}
-      <section className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
-        <div className="flex items-center gap-2 pb-4 border-b border-slate-200 dark:border-slate-800">
-          <ShieldCheck
-            className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0"
-            aria-hidden="true"
-          />
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            Matriz de permissões por cargo
-          </h2>
+      {/* Configurador de Módulos e Permissões por Cargo */}
+      <section className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck
+              className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Configurar módulos por cargo
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Escolha exatamente quais telas e permissões operacionais cada cargo pode acessar no painel e no Portal da Cozinha.
+              </p>
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Selecionar cargo para configurar permissões"
+            className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto max-w-full"
+          >
+            {SYSTEM_ROLES.map((roleId) => {
+              const active = selectedConfigRole === roleId;
+              const count = rolePermissions[roleId].allowedModules.length;
+              return (
+                <button
+                  key={roleId}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSelectConfigRole(roleId)}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span>{ROLE_DEFINITIONS[roleId].shortLabel}</span>
+                  <span className="font-mono-tabular text-[11px] text-slate-400 dark:text-slate-500">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {SYSTEM_ROLES.map((roleId) => {
-            const def = ROLE_DEFINITIONS[roleId];
-            return (
-              <div
-                key={def.id}
-                className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {def.label}
-                  </h3>
-                  <span className="text-[11px] font-mono-tabular font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                    {def.allowedModules.length} telas
+        {policyFeedback && (
+          <div
+            role={policyFeedback.type === 'error' ? 'alert' : 'status'}
+            className={`px-4 py-3 rounded-lg border text-xs font-medium flex items-center justify-between gap-3 ${
+              policyFeedback.type === 'ok'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-900 dark:text-red-200'
+            }`}
+          >
+            <span>{policyFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setPolicyFeedback(null)}
+              className="font-semibold hover:underline whitespace-nowrap"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
+
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <span>{ROLE_DEFINITIONS[selectedConfigRole].label}</span>
+                <span className="text-xs font-mono-tabular font-semibold text-brand-700 dark:text-brand-400">
+                  {draftPolicy.allowedModules.length} de{' '}
+                  {selectedConfigRole === 'admin'
+                    ? ALL_DELIVERY_MODULES.length
+                    : ALL_DELIVERY_MODULES.length - 1}{' '}
+                  módulos
+                </span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {ROLE_DEFINITIONS[selectedConfigRole].description}
+              </p>
+            </div>
+
+            {selectedConfigRole !== 'admin' && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSelectAllModulesForRole}
+                  disabled={savingPolicy}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap"
+                >
+                  Marcar todos
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetRolePolicy}
+                  disabled={savingPolicy}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Restaurar padrão</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveRolePolicy}
+                  disabled={
+                    savingPolicy ||
+                    !isDraftDirty ||
+                    draftPolicy.allowedModules.length === 0
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-50 rounded-lg whitespace-nowrap transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    {savingPolicy ? 'Salvando...' : 'Salvar Permissões'}
                   </span>
-                </div>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {def.description}
-                </p>
-                <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                  <span className="font-semibold text-slate-800 dark:text-slate-100">
-                    Módulos:{' '}
-                  </span>
-                  {def.allowedModules.map((m) => MODULE_LABELS[m]).join(' · ')}
-                </div>
+                </button>
               </div>
-            );
-          })}
+            )}
+          </div>
+
+          {selectedConfigRole === 'admin' ? (
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 flex items-start gap-3">
+              <Lock
+                className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                O perfil <strong>Administrador Total</strong> mantém acesso permanente a todos os {ALL_DELIVERY_MODULES.length} módulos, abertura da loja, Portal da Cozinha e gestão de acessos, garantindo que o painel nunca fique sem administrador. Selecione outro cargo nas abas acima para personalizar os módulos liberados.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {MODULE_GROUPS_FOR_PERMISSIONS.map((group) => (
+                  <div
+                    key={group.groupLabel}
+                    className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-2.5"
+                  >
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200 pb-2 border-b border-slate-200/80 dark:border-slate-800">
+                      {group.groupLabel}
+                    </p>
+                    <div className="space-y-1.5">
+                      {group.modules.map((moduleId) => {
+                        const isAdminOnly = moduleId === 'usuarios';
+                        const checked =
+                          !isAdminOnly &&
+                          draftPolicy.allowedModules.includes(moduleId);
+
+                        return (
+                          <label
+                            key={moduleId}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border text-xs transition-colors ${
+                              isAdminOnly
+                                ? 'border-slate-200/70 dark:border-slate-800/70 bg-slate-100/60 dark:bg-slate-900/60 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                                : checked
+                                  ? 'border-brand-200 dark:border-brand-900 bg-white dark:bg-slate-900 text-slate-900 dark:text-white cursor-pointer'
+                                  : 'border-transparent hover:bg-white dark:hover:bg-slate-900/60 text-slate-600 dark:text-slate-400 cursor-pointer'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={isAdminOnly || savingPolicy}
+                                onChange={() =>
+                                  handleToggleModuleInDraft(moduleId)
+                                }
+                                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-brand-600 focus:ring-brand-500 shrink-0"
+                              />
+                              <span className="font-medium truncate">
+                                {MODULE_LABELS[moduleId]}
+                              </span>
+                            </span>
+                            {isAdminOnly && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
+                                <Lock className="w-3 h-3" aria-hidden="true" />
+                                <span>Só Admin</span>
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Extra operational capabilities */}
+              <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="flex items-start gap-3 p-2.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftPolicy.canToggleStoreOpen}
+                    disabled={savingPolicy}
+                    onChange={(e) => {
+                      setPolicyFeedback(null);
+                      setDraftPolicy((prev) => ({
+                        ...prev,
+                        canToggleStoreOpen: e.target.checked,
+                      }));
+                    }}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-brand-600 focus:ring-brand-500 shrink-0"
+                  />
+                  <span className="text-xs">
+                    <strong className="block font-semibold text-slate-900 dark:text-white">
+                      Permitir abrir e fechar a loja manualmente
+                    </strong>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Libera o botão de status da loja no cabeçalho para pausar ou retomar pedidos.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-3 p-2.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftPolicy.canAccessKitchenPortal}
+                    disabled={savingPolicy}
+                    onChange={(e) => {
+                      setPolicyFeedback(null);
+                      setDraftPolicy((prev) => ({
+                        ...prev,
+                        canAccessKitchenPortal: e.target.checked,
+                      }));
+                    }}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-brand-600 focus:ring-brand-500 shrink-0"
+                  />
+                  <span className="text-xs">
+                    <strong className="block font-semibold text-slate-900 dark:text-white">
+                      Permitir acesso ao Portal da Cozinha (/cozinha)
+                    </strong>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Autoriza o cargo a acessar a tela dedicada de desperdícios e checklists da cozinha.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Resumo compacto de todos os cargos */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-3">
+            Resumo ativo de todos os cargos
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {SYSTEM_ROLES.map((roleId) => {
+              const def = ROLE_DEFINITIONS[roleId];
+              const policy = rolePermissions[roleId];
+              const isSelected = selectedConfigRole === roleId;
+              return (
+                <div
+                  key={def.id}
+                  className={`p-3.5 rounded-lg border space-y-2 transition-colors ${
+                    isSelected
+                      ? 'border-brand-300 dark:border-brand-800 bg-brand-50/30 dark:bg-brand-950/20'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                      {def.label}
+                    </h3>
+                    <span className="text-[11px] font-mono-tabular font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {policy.allowedModules.length} telas
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {policy.allowedModules
+                      .map((m) => MODULE_LABELS[m])
+                      .join(' · ')}
+                  </p>
+                  <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {policy.canAccessKitchenPortal
+                        ? 'Cozinha: Sim'
+                        : 'Cozinha: Não'}{' '}
+                      ·{' '}
+                      {policy.canToggleStoreOpen ? 'Abre loja' : 'Só consulta'}
+                    </span>
+                    {roleId !== 'admin' && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectConfigRole(roleId)}
+                        className="font-semibold text-brand-700 dark:text-brand-400 hover:underline whitespace-nowrap"
+                      >
+                        {isSelected ? 'Editando' : 'Editar'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </section>
     </div>

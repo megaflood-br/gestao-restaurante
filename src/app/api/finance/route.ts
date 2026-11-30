@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
 import { getCurrentMonthKey } from '@/lib/finance-engine';
-import { requireAuth } from '@/lib/auth-server';
+import { requireModuleAccess } from '@/lib/auth-server';
 import type {
   FinancialCategory,
   FinancialEntry,
@@ -11,7 +11,10 @@ import type {
 } from '@/types/delivery';
 
 export async function GET(request: NextRequest) {
-  const auth = requireAuth(request, ['admin', 'gerente']);
+  const auth = requireModuleAccess(request, [
+    'custos',
+    'relatorios_financeiros',
+  ]);
   if (!auth.ok) return auth.response;
 
   const db = getDeliveryStore();
@@ -23,7 +26,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = requireAuth(request, ['admin']);
+  const auth = requireModuleAccess(request, ['custos']);
   if (!auth.ok) return auth.response;
 
   try {
@@ -156,7 +159,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const auth = requireAuth(request, ['admin']);
+  const auth = requireModuleAccess(request, ['custos']);
   if (!auth.ok) return auth.response;
 
   try {
@@ -181,7 +184,7 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const auth = requireAuth(request, ['admin']);
+  const auth = requireModuleAccess(request, ['custos']);
   if (!auth.ok) return auth.response;
 
   try {

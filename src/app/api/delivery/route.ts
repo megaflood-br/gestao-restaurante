@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDeliveryStore } from '@/lib/server-store';
-import { requireAuth } from '@/lib/auth-server';
+import {
+  clearDeliveryStore,
+  getDeliveryStore,
+  resetDeliveryStore,
+} from '@/lib/server-store';
+import { getRolePolicy, requireAuth } from '@/lib/auth-server';
 import type { StoreSettings } from '@/types/delivery';
 
 export async function GET() {
@@ -10,16 +14,43 @@ export async function GET() {
 export async function PATCH(request: NextRequest) {
   try {
     const body = (await request.json()) as {
-      action: 'toggle_store' | 'update_store';
+      action: 'toggle_store' | 'update_store' | 'reset_clean' | 'restore_demo';
       updates?: Partial<StoreSettings>;
+      storeName?: string;
+      clearCatalogAndStock?: boolean;
+      clearTeam?: boolean;
+      confirmText?: string;
     };
 
-    const allowedRoles =
-      body.action === 'toggle_store'
-        ? (['admin', 'gerente'] as const)
-        : (['admin'] as const);
-    const auth = requireAuth(request, [...allowedRoles]);
-    if (!auth.ok) return auth.response;
+    if (body.action === 'reset_clean' || body.action === 'restore_demo') {
+      const auth = requireAuth(request, ['admin']);
+      if (!auth.ok) return auth.response;
+    } else {
+      const auth = requireAuth(request);
+      if (!auth.ok) return auth.response;
+      const policy = getRolePolicy(auth.user.role);
+      if (body.action === 'toggle_store' && !policy.canToggleStoreOpen) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Seu cargo não tem permissão para abrir ou fechar a loja.',
+          },
+          { status: 403 },
+        );
+      }
+      if (
+        body.action === 'update_store' &&
+        !policy.allowedModules.includes('configuracoes')
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Seu cargo não tem permissão para alterar configurações da loja.',
+          },
+          { status: 403 },
+        );
+      }
+    }
 
     const db = getDeliveryStore();
 
@@ -37,6 +68,38 @@ export async function PATCH(request: NextRequest) {
           : db.store.evolution,
       };
       return NextResponse.json({ ok: true, store: db.store });
+    }
+
+    if (body.action === 'reset_clean') {
+      if ((body.confirmText ?? '').trim().toUpperCase() !== 'ZERAR') {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Digite ZERAR no campo de confirmação para limpar os dados.',
+          },
+          { status: 400 },
+        );
+      }
+      const nextState = clearDeliveryStore({
+        storeName: body.storeName,
+        clearCatalogAndStock: body.clearCatalogAndStock,
+        clearTeam: body.clearTeam,
+      });
+      return NextResponse.json({ ok: true, state: nextState });
+    }
+
+    if (body.action === 'restore_demo') {
+      if ((body.confirmText ?? '').trim().toUpperCase() !== 'DEMO') {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Confirmação inválida para restaurar dados de demonstração.',
+          },
+          { status: 400 },
+        );
+      }
+      const nextState = resetDeliveryStore();
+      return NextResponse.json({ ok: true, state: nextState });
     }
 
     return NextResponse.json(
