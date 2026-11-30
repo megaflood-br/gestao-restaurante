@@ -59,6 +59,7 @@ import { CostsFinanceSection } from '@/components/CostsFinanceSection';
 import { FinancialReportsSection } from '@/components/FinancialReportsSection';
 import { UsersRolesSection } from '@/components/UsersRolesSection';
 import { PanelLoginScreen } from '@/components/PanelLoginScreen';
+import { KitchenWorkspaceShell } from '@/components/KitchenWorkspaceShell';
 import { ChecklistsSection } from '@/components/ChecklistsSection';
 import {
   WasteControlSection,
@@ -168,6 +169,7 @@ export function DeliveryShell() {
     useState<CrmCustomer | null>(null);
   const [isDark, setIsDark] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showFullPanelForKitchen, setShowFullPanelForKitchen] = useState(false);
   const [origin, setOrigin] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -247,6 +249,7 @@ export function DeliveryShell() {
     setCurrentUser(null);
     setSessionAllowedModules([]);
     setSessionCanToggleStoreOpen(false);
+    setShowFullPanelForKitchen(false);
     setMobileMenuOpen(false);
   };
 
@@ -1783,6 +1786,58 @@ export function DeliveryShell() {
     );
   }
 
+  const isKitchenRole =
+    currentUser.role === 'cozinheira' || currentUser.role === 'ajudante';
+  const coreKitchenModules: DeliveryModuleId[] = [
+    'pedidos',
+    'estoque',
+    'desperdicios',
+    'checklists',
+  ];
+  const extraNonKitchenModules = sessionAllowedModules.filter(
+    (m) => !coreKitchenModules.includes(m),
+  );
+
+  if (isKitchenRole && !showFullPanelForKitchen) {
+    return (
+      <KitchenWorkspaceShell
+        state={state}
+        currentUser={currentUser}
+        allowedModules={sessionAllowedModules}
+        realtime={realtime}
+        isDark={isDark}
+        onToggleTheme={handleToggleTheme}
+        onLogout={handleLogout}
+        onRefresh={async () => {
+          try {
+            const res = await fetch('/api/delivery');
+            if (res.ok) {
+              const serverData = (await res.json()) as DeliveryStoreState;
+              persistState(serverData);
+            }
+          } catch {
+            // Keep current state
+          }
+        }}
+        onUpdateOrderStatus={handleUpdateOrderStatus}
+        onAdjustStock={handleAdjustStock}
+        onRegisterWaste={handleRegisterWaste}
+        onSubmitChecklistRun={handleSubmitChecklistRun}
+        extraModulesButton={
+          extraNonKitchenModules.length > 0
+            ? {
+                count: extraNonKitchenModules.length,
+                onOpenFullPanel: () => {
+                  setActiveModule(extraNonKitchenModules[0]);
+                  setShowFullPanelForKitchen(true);
+                },
+              }
+            : undefined
+        }
+      />
+    );
+  }
+
   const roleDef = getRoleDefinition(currentUser.role);
   const canAccessSettings = canRoleAccessModule(
     currentUser.role,
@@ -2013,6 +2068,15 @@ export function DeliveryShell() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            {isKitchenRole && showFullPanelForKitchen && (
+              <button
+                type="button"
+                onClick={() => setShowFullPanelForKitchen(false)}
+                className="px-3 py-1.5 text-xs font-semibold text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-950/60 border border-brand-200 dark:border-brand-800 rounded-lg whitespace-nowrap shrink-0"
+              >
+                Voltar ao Painel da Cozinha
+              </button>
+            )}
             <span className="hidden md:inline text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
               {currentUser.name} ·{' '}
               <strong className="font-semibold text-slate-700 dark:text-slate-200">

@@ -290,7 +290,45 @@ export function CourierAppPage() {
       }
     };
     window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+
+    let es: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      try {
+        es = new EventSource('/api/orders/events');
+        es.onmessage = (msg) => {
+          try {
+            const payload = JSON.parse(msg.data) as {
+              type?: string;
+              order?: Order;
+            };
+            if (!payload.order) return;
+            const incoming = payload.order;
+            setState((prev) => {
+              const exists = prev.orders.some((o) => o.id === incoming.id);
+              const nextOrders = exists
+                ? prev.orders.map((o) => (o.id === incoming.id ? incoming : o))
+                : [incoming, ...prev.orders];
+              const next = { ...prev, orders: nextOrders };
+              try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+              return next;
+            });
+          } catch {
+            // ignore malformed event
+          }
+        };
+      } catch {
+        // SSE optional
+      }
+    }
+
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      if (es) es.close();
+    };
   }, [syncFromStorageOrServer]);
 
   // Browser GPS watcher when activated by courier

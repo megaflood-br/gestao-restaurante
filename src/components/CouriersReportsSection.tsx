@@ -653,6 +653,87 @@ export function CouriersReportsSection({
             </div>
           </section>
 
+          {/* Prontos na Cozinha · Aguardando Motoboy */}
+          {(() => {
+            const readyFromKitchen = state.orders.filter(
+              (o) =>
+                o.status === 'pronto' &&
+                o.deliveryMode === 'entrega' &&
+                !o.courierId,
+            );
+            if (readyFromKitchen.length === 0) return null;
+            const activeCouriers = state.couriers.filter(
+              (c) => c.active !== false,
+            );
+            return (
+              <section className="p-5 bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-emerald-950 dark:text-emerald-200">
+                      Prontos na Cozinha · Aguardando Motoboy (
+                      <span className="font-mono-tabular">
+                        {readyFromKitchen.length}
+                      </span>
+                      )
+                    </h2>
+                    <p className="text-xs text-emerald-800 dark:text-emerald-300">
+                      Pedidos marcados como preparados pela cozinha e liberados automaticamente para despacho.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-emerald-200/80 dark:divide-emerald-800/60 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-lg">
+                  {readyFromKitchen.map((order) => (
+                    <div
+                      key={order.id}
+                      className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-900 dark:text-white">
+                          <span className="font-mono-tabular">
+                            #{order.orderNumber}
+                          </span>{' '}
+                          · {order.customerName}
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                          {order.address}, {order.neighborhood} ·{' '}
+                          {order.items
+                            .map((i) => `${i.quantity}x ${i.name}`)
+                            .join(', ')}
+                        </p>
+                      </div>
+
+                      {activeCouriers.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {activeCouriers.map((courier) => (
+                            <button
+                              key={courier.id}
+                              type="button"
+                              onClick={() =>
+                                onUpdateOrderStatus(
+                                  order.id,
+                                  'entrega',
+                                  courier.id,
+                                )
+                              }
+                              className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg whitespace-nowrap"
+                            >
+                              Enviar com {courier.name.split(' ')[0]}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-500">
+                          Cadastre um entregador abaixo para despachar
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            );
+          })()}
+
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             <section className="xl:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
               <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
