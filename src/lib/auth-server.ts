@@ -8,12 +8,14 @@ import type {
   RolePermissionsMap,
   SystemRole,
 } from '@/types/auth';
-import type { DeliveryModuleId } from '@/types/delivery';
+import type { ChecklistRole, DeliveryModuleId } from '@/types/delivery';
 import {
   getDefaultRolePermissionsMap,
   getHomeRouteForRole,
   isValidSystemRole,
+  sanitizeCustomAllowedModules,
   sanitizeRolePolicy,
+  suggestSystemRoleFromEmployeeRole,
 } from '@/lib/rbac';
 
 export const SESSION_COOKIE_NAME = 'pf_panel_session';
@@ -31,6 +33,7 @@ interface AuthUserRecord {
   passwordHash: string;
   tokenVersion: number;
   linkedEmployeeId?: string;
+  customAllowedModules?: DeliveryModuleId[];
   createdAt: string;
   lastLoginAt?: string;
 }
@@ -138,6 +141,45 @@ export function getRolePermissionsMap(): RolePermissionsMap {
 export function getRolePolicy(role: SystemRole): RolePermissionPolicy {
   const map = getAuthStore().rolePermissions;
   return structuredClone(map[role] ?? getDefaultRolePermissionsMap()[role]);
+}
+
+export function getEffectivePolicyForUser(
+  user: Pick<AuthUserPublic, 'role' | 'customAllowedModules'>,
+): RolePermissionPolicy {
+  const base = getRolePolicy(user.role);
+  if (user.role === 'admin') return base;
+  const custom = sanitizeCustomAllowedModules(
+    user.role,
+    user.customAllowedModules,
+  );
+  if (custom && custom.length > 0) {
+    return {
+      ...base,
+      allowedModules: custom,
+    };
+  }
+  return base;
+}
+
+export function getEffectivePolicyForEmployee(employee: {
+  id: string;
+  phone?: string;
+  role: ChecklistRole;
+}): { role: SystemRole; policy: RolePermissionPolicy; authUser: AuthUserPublic | null } {
+  const matchedAuth = findAuthUserByEmployeeOrPhone(employee.id, employee.phone);
+  if (matchedAuth) {
+    return {
+      role: matchedAuth.role,
+      policy: getEffectivePolicyForUser(matchedAuth),
+      authUser: matchedAuth,
+    };
+  }
+  const suggestedRole = suggestSystemRoleFromEmployeeRole(employee.role);
+  return {
+    role: suggestedRole,
+    policy: getRolePolicy(suggestedRole),
+    authUser: null,
+  };
 }
 
 export function updateRolePolicy(
@@ -275,6 +317,12 @@ function toPublicUser(user: AuthUserRecord, isEnvAdmin = false): AuthUserPublic 
     active: user.active,
     isEnvAdmin,
     linkedEmployeeId: user.linkedEmployeeId,
+    customAllowedModules:
+      user.role !== 'admin' &&
+      Array.isArray(user.customAllowedModules) &&
+      user.customAllowedModules.length > 0
+        ? [...user.customAllowedModules]
+        : undefined,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,
   };
@@ -660,6 +708,7 @@ export function loginWithCredentials(input: {
   }
 
   matched.lastLoginAt = new Date().toISOString();
+  persistAuthStore(store);
   const token = createSessionToken(matched);
   return { ok: true, user: toPublicUser(matched), token };
 }
@@ -705,6 +754,7 @@ export function createPanelUser(input: {
   role: SystemRole;
   password: string;
   linkedEmployeeId?: string;
+  customAllowedModules?: DeliveryModuleId[];
 }):
   | { ok: true; user: AuthUserPublic }
   | { ok: false; error: string; status: number } {
@@ -748,6 +798,11 @@ export function createPanelUser(input: {
     };
   }
 
+  const sanitizedCustom = sanitizeCustomAllowedModules(
+    input.role,
+    input.customAllowedModules,
+  );
+
   const record: AuthUserRecord = {
     id: `usr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     name,
@@ -758,6 +813,7 @@ export function createPanelUser(input: {
     passwordHash: hashPassword(password),
     tokenVersion: 1,
     linkedEmployeeId: input.linkedEmployeeId?.trim() || undefined,
+    customAllowedModules: sanitizedCustom,
     createdAt: new Date().toISOString(),
   };
 
@@ -775,6 +831,7 @@ export function updatePanelUser(
     role?: SystemRole;
     active?: boolean;
     newPassword?: string;
+    customAllowedModules?: DeliveryModuleId[] | null;
   },
 ):
   | { ok: true; user: AuthUserPublic }
@@ -841,7 +898,30 @@ export function updatePanelUser(
   }
   if (updates.role !== undefined && updates.role !== target.role) {
     target.role = updates.role;
+    if (updates.role === 'admin') {
+      target.customAllowedModules = undefined;
+    }
     target.tokenVersion += 1;
+  }
+  if (updates.customAllowedModules === null) {
+    target.customAllowedModules = undefined;
+  } else if (Array.isArray(updates.customAllowedModules)) {
+    if (target.role === 'admin') {
+      target.customAllowedModules = undefined;
+    } else {
+      const sanitized = sanitizeCustomAllowedModules(
+        target.role,
+        updates.customAllowedModules,
+      );
+      if (!sanitized || sanitized.length === 0) {
+        return {
+          ok: false,
+          error: 'Selecione pelo menos 1 módulo para este usuário.',
+          status: 400,
+        };
+      }
+      target.customAllowedModules = sanitized;
+    }
   }
   if (typeof updates.active === 'boolean' && updates.active !== target.active) {
     target.active = updates.active;
@@ -915,7 +995,7 @@ export function requireModuleAccess(
   | { ok: false; response: NextResponse } {
   const auth = requireAuth(req);
   if (!auth.ok) return auth;
-  const policy = getRolePolicy(auth.user.role);
+  const policy = getEffectivePolicyForUser(auth.user);
   const hasAccess = requiredModules.some((m) =>
     policy.allowedModules.includes(m),
   );
@@ -939,7 +1019,7 @@ export function buildSessionPayloadResponse(
   token?: string,
 ) {
   const envAdmin = getEnvAdminConfig();
-  const policy = user ? getRolePolicy(user.role) : null;
+  const policy = user ? getEffectivePolicyForUser(user) : null;
   return {
     authenticated: Boolean(user),
     setupRequired: isSetupRequired(),

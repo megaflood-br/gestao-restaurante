@@ -44,6 +44,13 @@ import {
   formatDateBRFromYMD,
   getLinkedChecklistsForEmployee,
 } from '@/lib/staff-engine';
+import { authFetch } from '@/lib/auth-client';
+import {
+  ROLE_DEFINITIONS,
+  SYSTEM_ROLES,
+  suggestSystemRoleFromEmployeeRole,
+} from '@/lib/rbac';
+import type { SystemRole } from '@/types/auth';
 import type {
   ChecklistRole,
   ChecklistShift,
@@ -181,6 +188,10 @@ export function FuncionariosSection({
   );
   const [empStatus, setEmpStatus] = useState<EmployeeStatus>('ativo');
   const [empNotes, setEmpNotes] = useState('');
+  const [empCreateLogin, setEmpCreateLogin] = useState(false);
+  const [empLoginEmail, setEmpLoginEmail] = useState('');
+  const [empLoginPassword, setEmpLoginPassword] = useState('');
+  const [empLoginRole, setEmpLoginRole] = useState<SystemRole>('cozinheira');
 
   // Ledger action modal (vale / consumo / pagamento / bonus)
   const [ledgerModal, setLedgerModal] = useState<LedgerActionModal>(null);
@@ -363,6 +374,10 @@ export function FuncionariosSection({
     setEmpAdmissionDate(new Date().toISOString().slice(0, 10));
     setEmpStatus('ativo');
     setEmpNotes('');
+    setEmpCreateLogin(false);
+    setEmpLoginEmail('');
+    setEmpLoginPassword('');
+    setEmpLoginRole('cozinheira');
     setEmpModalOpen(true);
   };
 
@@ -380,13 +395,26 @@ export function FuncionariosSection({
     setEmpAdmissionDate(emp.admissionDate);
     setEmpStatus(emp.status);
     setEmpNotes(emp.notes ?? '');
+    setEmpCreateLogin(false);
+    setEmpLoginEmail('');
+    setEmpLoginPassword('');
     setEmpModalOpen(true);
   };
 
-  const handleSaveEmployeeSubmit = (e: React.FormEvent) => {
+  const handleSaveEmployeeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = empName.trim();
     if (!cleanName) return;
+    if (!editingEmp && empCreateLogin) {
+      if (empLoginEmail.trim().length < 3 || empLoginPassword.length < 6) {
+        setFeedback({
+          type: 'error',
+          text: 'Para criar login agora, informe um usuário/e-mail e senha com no mínimo 6 caracteres.',
+        });
+        return;
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const salaryNum = Math.max(
       0,
@@ -414,12 +442,39 @@ export function FuncionariosSection({
 
     onUpsertEmployee(nextEmp);
     setSelectedEmployeeId(nextEmp.id);
+
+    let loginNotice = '';
+    if (!editingEmp && empCreateLogin) {
+      try {
+        const res = await authFetch('/api/auth/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: nextEmp.name,
+            email: empLoginEmail.trim(),
+            phone: nextEmp.phone || undefined,
+            role: empLoginRole,
+            password: empLoginPassword,
+            linkedEmployeeId: nextEmp.id,
+          }),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string };
+        if (res.ok && data.ok) {
+          loginNotice = ` Login (${ROLE_DEFINITIONS[empLoginRole].label}) ativado em Acessos e Cargos.`;
+        } else {
+          loginNotice = ` Atenção: funcionário salvo, mas o login não foi criado (${data.error || 'verifique em Acessos e Cargos'}).`;
+        }
+      } catch {
+        loginNotice = ' Funcionário salvo; finalize o login em Acessos e Cargos.';
+      }
+    }
+
     setEmpModalOpen(false);
     setFeedback({
       type: 'ok',
       text: editingEmp
         ? `Cadastro de ${nextEmp.name} atualizado.`
-        : `Funcionário ${nextEmp.name} cadastrado com sucesso.`,
+        : `Funcionário ${nextEmp.name} cadastrado com sucesso.${loginNotice}`,
     });
   };
 
@@ -2063,7 +2118,7 @@ export function FuncionariosSection({
                     required
                     value={empName}
                     onChange={(e) => setEmpName(e.target.value)}
-                    placeholder="Ex.: Dona Maria Silva"
+                    placeholder="Ex.: Ana Paula"
                     className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                   />
                 </div>
@@ -2090,9 +2145,11 @@ export function FuncionariosSection({
                   </label>
                   <select
                     value={empRole}
-                    onChange={(e) =>
-                      setEmpRole(e.target.value as ChecklistRole)
-                    }
+                    onChange={(e) => {
+                      const nextRole = e.target.value as ChecklistRole;
+                      setEmpRole(nextRole);
+                      setEmpLoginRole(suggestSystemRoleFromEmployeeRole(nextRole));
+                    }}
                     className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                   >
                     {ROLE_OPTIONS.map((r) => (
@@ -2259,6 +2316,92 @@ export function FuncionariosSection({
                   className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 />
               </div>
+
+              {!editingEmp && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={empCreateLogin}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setEmpCreateLogin(checked);
+                        if (checked && !empLoginEmail && empName.trim()) {
+                          const slug = empName
+                            .normalize('NFD')
+                            .replace(/[\u0300-\u036f]/g, '')
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]+/g, '.')
+                            .replace(/^\.+|\.+$/g, '');
+                          setEmpLoginEmail(`${slug || 'equipe'}@bellabistro.com.br`);
+                          setEmpLoginRole(
+                            suggestSystemRoleFromEmployeeRole(empRole),
+                          );
+                        }
+                      }}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-brand-600"
+                    />
+                    <span className="text-xs">
+                      <strong className="block font-semibold text-slate-900 dark:text-white">
+                        Criar login e senha de acesso ao painel agora
+                      </strong>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Já cadastra o usuário em Acessos e Cargos vinculado a este funcionário.
+                      </span>
+                    </span>
+                  </label>
+
+                  {empCreateLogin && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Login / E-mail
+                        </label>
+                        <input
+                          type="text"
+                          required={empCreateLogin}
+                          value={empLoginEmail}
+                          onChange={(e) => setEmpLoginEmail(e.target.value)}
+                          placeholder="usuario@bellabistro.com.br"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Cargo no Painel
+                        </label>
+                        <select
+                          value={empLoginRole}
+                          onChange={(e) =>
+                            setEmpLoginRole(e.target.value as SystemRole)
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        >
+                          {SYSTEM_ROLES.map((roleId) => (
+                            <option key={roleId} value={roleId}>
+                              {ROLE_DEFINITIONS[roleId].label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Senha Inicial (6+)
+                        </label>
+                        <input
+                          type="password"
+                          required={empCreateLogin}
+                          minLength={6}
+                          value={empLoginPassword}
+                          onChange={(e) => setEmpLoginPassword(e.target.value)}
+                          placeholder="Mín. 6 caracteres"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                 <div>

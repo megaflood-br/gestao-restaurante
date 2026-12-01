@@ -7,6 +7,7 @@ import {
   updatePanelUser,
 } from '@/lib/auth-server';
 import type { SystemRole } from '@/types/auth';
+import type { DeliveryModuleId } from '@/types/delivery';
 
 export async function GET(request: NextRequest) {
   const auth = requireAuth(request, ['admin']);
@@ -30,6 +31,7 @@ export async function POST(request: NextRequest) {
       role?: SystemRole;
       password?: string;
       linkedEmployeeId?: string;
+      customAllowedModules?: DeliveryModuleId[];
     };
 
     const result = createPanelUser({
@@ -42,6 +44,9 @@ export async function POST(request: NextRequest) {
         typeof body.linkedEmployeeId === 'string'
           ? body.linkedEmployeeId
           : undefined,
+      customAllowedModules: Array.isArray(body.customAllowedModules)
+        ? body.customAllowedModules
+        : undefined,
     });
 
     if (!result.ok) {
@@ -75,6 +80,7 @@ export async function PATCH(request: NextRequest) {
       role?: SystemRole;
       active?: boolean;
       newPassword?: string;
+      customAllowedModules?: DeliveryModuleId[] | null;
     };
 
     if (!body.id || typeof body.id !== 'string') {
@@ -90,6 +96,11 @@ export async function PATCH(request: NextRequest) {
       role: body.role,
       active: body.active,
       newPassword: body.newPassword,
+      customAllowedModules:
+        body.customAllowedModules === null ||
+        Array.isArray(body.customAllowedModules)
+          ? body.customAllowedModules
+          : undefined,
     });
 
     if (!result.ok) {

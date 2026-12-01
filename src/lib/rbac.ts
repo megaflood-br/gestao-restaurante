@@ -171,10 +171,10 @@ export const ROLE_DEFINITIONS: Record<SystemRole, RoleDefinition> = {
     label: 'Garçom / Atendimento',
     shortLabel: 'Garçom / Atend.',
     description:
-      'Portal da equipe: acompanha checklists de abertura e salão/balcão, tarefas do turno, descartes e vales/pagamentos.',
+      'Portal da equipe: acompanha checklists de abertura e salão/balcão, tarefas do turno e vales/pagamentos.',
     homeRoute: '/equipe',
     defaultModule: 'checklists',
-    allowedModules: ['checklists', 'desperdicios'],
+    allowedModules: ['checklists'],
     canToggleStoreOpen: false,
     canAccessKitchenPortal: false,
     canManageUsers: false,
@@ -286,6 +286,20 @@ export function sanitizeRolePolicy(
         ? input.canAccessKitchenPortal
         : fallback.canAccessKitchenPortal,
   };
+}
+
+export function sanitizeCustomAllowedModules(
+  role: SystemRole,
+  modules: unknown,
+): DeliveryModuleId[] | undefined {
+  if (role === 'admin') return undefined;
+  if (!Array.isArray(modules)) return undefined;
+  const rawSet = new Set<DeliveryModuleId>(
+    modules.filter(isValidDeliveryModuleId),
+  );
+  rawSet.delete('usuarios');
+  const ordered = ALL_DELIVERY_MODULES.filter((m) => rawSet.has(m));
+  return ordered.length > 0 ? ordered : undefined;
 }
 
 export function getAllowedModulesForRole(role: SystemRole): DeliveryModuleId[] {

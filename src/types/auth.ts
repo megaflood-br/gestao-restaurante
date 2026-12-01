@@ -17,6 +17,7 @@ export interface AuthUserPublic {
   active: boolean;
   isEnvAdmin?: boolean;
   linkedEmployeeId?: string;
+  customAllowedModules?: DeliveryModuleId[];
   createdAt: string;
   lastLoginAt?: string;
 }

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
-import { findAuthUserByEmployeeOrPhone } from '@/lib/auth-server';
+import {
+  findAuthUserByEmployeeOrPhone,
+  getEffectivePolicyForEmployee,
+} from '@/lib/auth-server';
 import { getHomeRouteForRole } from '@/lib/rbac';
 import { normalizePhoneDigits, phonesMatch } from '@/lib/crm-engine';
 import {
@@ -125,22 +128,36 @@ export async function POST(request: NextRequest) {
         recommendedRoute = '/';
       }
 
+      const effective = getEffectivePolicyForEmployee(anyMatch);
+      const canWaste = effective.policy.allowedModules.includes('desperdicios');
+      const scopedTemplates = db.checklistTemplates.filter(
+        (tpl) =>
+          (tpl.assignedEmployeeIds ?? []).includes(anyMatch.id) ||
+          tpl.role === anyMatch.role,
+      );
+
       return NextResponse.json({
         ok: true,
         recommendedRoute,
         matchedCourier: matchedCourier ?? null,
         employee: anyMatch,
+        effectiveRole: effective.role,
+        allowedModules: effective.policy.allowedModules,
         staffTasks: db.staffTasks.filter((t) => t.employeeId === anyMatch.id),
         employeeLedger: db.employeeLedger.filter(
           (l) => l.employeeId === anyMatch.id,
         ),
-        checklistTemplates: db.checklistTemplates,
-        checklistRuns: db.checklistRuns,
-        ingredients: db.ingredients,
-        menuItems: db.menuItems,
-        categories: db.categories,
-        stockMovements: db.stockMovements,
-        wasteLogs: db.wasteLogs,
+        checklistTemplates: scopedTemplates,
+        checklistRuns: db.checklistRuns.filter(
+          (r) =>
+            r.employeeId === anyMatch.id ||
+            r.employeeName.toLowerCase() === anyMatch.name.toLowerCase(),
+        ),
+        ingredients: canWaste ? db.ingredients : [],
+        menuItems: canWaste ? db.menuItems : [],
+        categories: canWaste ? db.categories : [],
+        stockMovements: canWaste ? db.stockMovements : [],
+        wasteLogs: canWaste ? db.wasteLogs : [],
       });
     }
 

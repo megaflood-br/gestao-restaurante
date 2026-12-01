@@ -53,14 +53,17 @@ import {
   previewWasteDeduction,
 } from '@/lib/stock-engine';
 import { KitchenPriorityAlertBar } from '@/components/KitchenPriorityAlertBar';
-import { KitchenWasteAnalyticsSection } from '@/components/KitchenWasteAnalyticsSection';
 import { useKitchenRealtime } from '@/lib/use-kitchen-realtime';
 import {
   authFetch,
   clearMemoryAuthToken,
   setMemoryAuthToken,
 } from '@/lib/auth-client';
-import { getHomeRouteForRole } from '@/lib/rbac';
+import {
+  getHomeRouteForRole,
+  getRoleDefinition,
+  suggestSystemRoleFromEmployeeRole,
+} from '@/lib/rbac';
 import type {
   AuthSessionResponse,
   AuthUserPublic,
@@ -71,6 +74,7 @@ import type {
   ChecklistRun,
   ChecklistTemplate,
   Courier,
+  DeliveryModuleId,
   DeliveryStoreState,
   Employee,
   EmployeeLedgerEntry,
@@ -176,15 +180,6 @@ function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
   };
 }
 
-const ROLE_FILTERS: Array<'todos' | ChecklistRole> = [
-  'todos',
-  'cozinha',
-  'atendimento',
-  'limpeza',
-  'entregadores',
-  'gerencia',
-];
-
 const WASTE_REASON_OPTIONS: WasteReason[] = [
   'vencimento',
   'erro_preparo',
@@ -202,6 +197,9 @@ export function StaffPortalPage() {
   const [authSessionUser, setAuthSessionUser] = useState<AuthUserPublic | null>(
     null,
   );
+  const [allowedModules, setAllowedModules] = useState<DeliveryModuleId[] | null>(
+    null,
+  );
   const [loggedEmployeeId, setLoggedEmployeeId] = useState('');
   const [loggedEmployeeFallback, setLoggedEmployeeFallback] =
     useState<Employee | null>(null);
@@ -210,7 +208,6 @@ export function StaffPortalPage() {
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [portalTab, setPortalTab] = useState<PortalTab>('checklists');
-  const [roleFilter, setRoleFilter] = useState<'todos' | ChecklistRole>('todos');
   const [activeRun, setActiveRun] = useState<ChecklistRun | null>(null);
   const [closingNote, setClosingNote] = useState('');
   const [isDark, setIsDark] = useState(false);
@@ -263,6 +260,7 @@ export function StaffPortalPage() {
           recommendedRoute?: RoleHomeRoute;
           matchedCourier?: Courier | null;
           employee?: Employee;
+          allowedModules?: DeliveryModuleId[];
           staffTasks?: StaffTask[];
           employeeLedger?: EmployeeLedgerEntry[];
           checklistTemplates?: ChecklistTemplate[];
@@ -292,7 +290,9 @@ export function StaffPortalPage() {
         if (data.ok && data.employee) {
           setLoggedEmployeeFallback(data.employee);
           setLoggedEmployeeId(data.employee.id);
-          setRoleFilter(data.employee.role);
+          if (Array.isArray(data.allowedModules)) {
+            setAllowedModules(data.allowedModules);
+          }
           setState((prev) => ({
             ...prev,
             employees: prev.employees.some((e) => e.id === data.employee!.id)
@@ -422,7 +422,9 @@ export function StaffPortalPage() {
               };
               setLoggedEmployeeId(syntheticEmployee.id);
               setLoggedEmployeeFallback(syntheticEmployee);
-              setRoleFilter(inferredRole);
+              if (Array.isArray(session.allowedModules)) {
+                setAllowedModules(session.allowedModules);
+              }
             }
           }
         }
@@ -529,6 +531,7 @@ export function StaffPortalPage() {
         recommendedRoute?: RoleHomeRoute;
         matchedCourier?: Courier | null;
         employee?: Employee;
+        allowedModules?: DeliveryModuleId[];
         staffTasks?: StaffTask[];
         employeeLedger?: EmployeeLedgerEntry[];
         checklistTemplates?: ChecklistTemplate[];
@@ -560,7 +563,12 @@ export function StaffPortalPage() {
         const found = data.employee;
         setLoggedEmployeeId(found.id);
         setLoggedEmployeeFallback(found);
-        setRoleFilter(found.role);
+        setAllowedModules(
+          Array.isArray(data.allowedModules)
+            ? data.allowedModules
+            : getRoleDefinition(suggestSystemRoleFromEmployeeRole(found.role))
+                .allowedModules,
+        );
         setPortalTab('checklists');
         setState((prev) => ({
           ...prev,
@@ -617,7 +625,10 @@ export function StaffPortalPage() {
         }
         setLoggedEmployeeId(localAny.id);
         setLoggedEmployeeFallback(localAny);
-        setRoleFilter(localAny.role);
+        setAllowedModules(
+          getRoleDefinition(suggestSystemRoleFromEmployeeRole(localAny.role))
+            .allowedModules,
+        );
         setPortalTab('checklists');
         try {
           localStorage.setItem(STAFF_ID_KEY, localAny.id);
@@ -662,6 +673,7 @@ export function StaffPortalPage() {
     }
     setLoggedEmployeeId('');
     setLoggedEmployeeFallback(null);
+    setAllowedModules(null);
     setActiveRun(null);
     setClosingNote('');
     setFeedback(null);
@@ -746,25 +758,45 @@ export function StaffPortalPage() {
     }
   };
 
+  const effectiveAllowedModules = useMemo<DeliveryModuleId[]>(() => {
+    if (allowedModules !== null) return allowedModules;
+    if (!loggedEmployee) return ['checklists'];
+    return getRoleDefinition(
+      suggestSystemRoleFromEmployeeRole(loggedEmployee.role),
+    ).allowedModules;
+  }, [allowedModules, loggedEmployee]);
+
+  const canAccessChecklists = effectiveAllowedModules.includes('checklists');
+  const canAccessWaste = effectiveAllowedModules.includes('desperdicios');
+
+  const resolvedPortalTab: PortalTab = useMemo(() => {
+    if (portalTab === 'desperdicios' && !canAccessWaste) {
+      return canAccessChecklists ? 'checklists' : 'financeiro';
+    }
+    if (portalTab === 'checklists' && !canAccessChecklists) {
+      return canAccessWaste ? 'desperdicios' : 'financeiro';
+    }
+    return portalTab;
+  }, [portalTab, canAccessChecklists, canAccessWaste]);
+
   const activeTemplates = useMemo(() => {
+    if (!loggedEmployee) return [];
     const list = (state.checklistTemplates ?? []).filter(
-      (t) => t.active && (roleFilter === 'todos' || t.role === roleFilter),
+      (t) =>
+        t.active &&
+        ((t.assignedEmployeeIds ?? []).includes(loggedEmployee.id) ||
+          t.role === loggedEmployee.role),
     );
-    if (!loggedEmployee) return list;
     return [...list].sort((a, b) => {
       const aDirect = (a.assignedEmployeeIds ?? []).includes(loggedEmployee.id)
         ? 2
-        : a.role === loggedEmployee.role
-          ? 1
-          : 0;
+        : 1;
       const bDirect = (b.assignedEmployeeIds ?? []).includes(loggedEmployee.id)
         ? 2
-        : b.role === loggedEmployee.role
-          ? 1
-          : 0;
+        : 1;
       return bDirect - aDirect;
     });
-  }, [state.checklistTemplates, roleFilter, loggedEmployee]);
+  }, [state.checklistTemplates, loggedEmployee]);
 
   const myTasks = useMemo(() => {
     if (!loggedEmployee) return [];
@@ -934,9 +966,7 @@ export function StaffPortalPage() {
     setWasteConfirming(false);
     setWasteNotes('');
     setFeedback(
-      `Descarte de "${result.wasteLog.targetName}" lançado e baixado do estoque (${formatCurrencyBRL(
-        result.wasteLog.estimatedCost,
-      )}).`,
+      `Descarte de "${result.wasteLog.targetName}" lançado e baixado do estoque (${result.wasteLog.quantity} ${result.wasteLog.unitLabel}).`,
     );
   };
 
@@ -1064,14 +1094,15 @@ export function StaffPortalPage() {
 
           <div className="flex items-center gap-2 shrink-0">
             {(authSessionUser?.role === 'admin' ||
-              authSessionUser?.role === 'gerente') && (
-              <Link
-                href="/"
-                className="min-h-[44px] inline-flex items-center px-3 text-xs font-semibold text-brand-700 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 rounded-lg whitespace-nowrap"
-              >
-                Painel Admin
-              </Link>
-            )}
+              authSessionUser?.role === 'gerente') &&
+              (!loggedEmployee || loggedEmployee.role === 'gerencia') && (
+                <Link
+                  href="/"
+                  className="min-h-[44px] inline-flex items-center px-3 text-xs font-semibold text-brand-700 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 rounded-lg whitespace-nowrap"
+                >
+                  Painel Admin
+                </Link>
+              )}
             {loggedEmployee && (
               <button
                 type="button"
@@ -1365,37 +1396,41 @@ export function StaffPortalPage() {
               </section>
             ) : (
               <>
-                {/* Employee Panel Tabs */}
+                {/* Employee Panel Tabs — filtered strictly by role/user permissions */}
                 <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-                  <button
-                    type="button"
-                    onClick={() => setPortalTab('checklists')}
-                    className={`min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                      portalTab === 'checklists'
-                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
-                        : 'bg-white dark:bg-[#13151c] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <ClipboardCheck className="w-3.5 h-3.5" />
-                    <span>Tarefas e Checklists</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPortalTab('desperdicios')}
-                    className={`min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                      portalTab === 'desperdicios'
-                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
-                        : 'bg-white dark:bg-[#13151c] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Desperdícios (Baixa Estoque)</span>
-                  </button>
+                  {canAccessChecklists && (
+                    <button
+                      type="button"
+                      onClick={() => setPortalTab('checklists')}
+                      className={`min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                        resolvedPortalTab === 'checklists'
+                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                          : 'bg-white dark:bg-[#13151c] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <ClipboardCheck className="w-3.5 h-3.5" />
+                      <span>Tarefas e Checklists</span>
+                    </button>
+                  )}
+                  {canAccessWaste && (
+                    <button
+                      type="button"
+                      onClick={() => setPortalTab('desperdicios')}
+                      className={`min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                        resolvedPortalTab === 'desperdicios'
+                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                          : 'bg-white dark:bg-[#13151c] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Desperdícios (Baixa Estoque)</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setPortalTab('financeiro')}
                     className={`min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                      portalTab === 'financeiro'
+                      resolvedPortalTab === 'financeiro'
                         ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
                         : 'bg-white dark:bg-[#13151c] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
                     }`}
@@ -1405,26 +1440,16 @@ export function StaffPortalPage() {
                   </button>
                 </div>
 
-                {portalTab === 'checklists' ? (
+                {resolvedPortalTab === 'checklists' ? (
                   <>
                     <section className="space-y-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {ROLE_FILTERS.map((role) => (
-                          <button
-                            key={role}
-                            type="button"
-                            onClick={() => setRoleFilter(role)}
-                            className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                              roleFilter === role
-                                ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
-                                : 'bg-white dark:bg-[#13151c] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
-                            }`}
-                          >
-                            {role === 'todos'
-                              ? 'Todos os Setores'
-                              : CHECKLIST_ROLE_LABEL[role]}
-                          </button>
-                        ))}
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                          Setor liberado:{' '}
+                          <span className="text-slate-900 dark:text-white">
+                            {CHECKLIST_ROLE_LABEL[loggedEmployee.role]}
+                          </span>
+                        </p>
                       </div>
 
                       <section className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3">
@@ -1618,7 +1643,7 @@ export function StaffPortalPage() {
                       </section>
                     )}
                   </>
-                ) : portalTab === 'desperdicios' ? (
+                ) : resolvedPortalTab === 'desperdicios' ? (
                   <section className="space-y-5">
                     <div className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-5">
                       <div>
@@ -1825,10 +1850,9 @@ export function StaffPortalPage() {
                           <span className="font-semibold text-slate-700 dark:text-slate-200">
                             Será baixado do estoque:
                           </span>
-                          <span className="font-mono-tabular font-bold text-red-700 dark:text-red-400">
-                            {formatCurrencyBRL(
-                              wasteDeductionPreview.estimatedCost,
-                            )}
+                          <span className="font-mono-tabular font-semibold text-slate-600 dark:text-slate-400">
+                            {wasteDeductionPreview.affectedIngredients.length}{' '}
+                            item(ns)
                           </span>
                         </div>
 
@@ -1905,14 +1929,6 @@ export function StaffPortalPage() {
                         <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                           Histórico de Desperdícios ({(state.wasteLogs ?? []).length})
                         </h3>
-                        <span className="text-xs font-mono-tabular font-semibold text-red-700 dark:text-red-400">
-                          {formatCurrencyBRL(
-                            (state.wasteLogs ?? []).reduce(
-                              (s, w) => s + w.estimatedCost,
-                              0,
-                            ),
-                          )}
-                        </span>
                       </div>
                       {(state.wasteLogs ?? []).length === 0 ? (
                         <div className="p-6 text-center text-xs text-slate-500">
@@ -1935,9 +1951,6 @@ export function StaffPortalPage() {
                                   )
                                 </h4>
                               </div>
-                              <span className="text-sm font-mono-tabular font-bold text-red-700 dark:text-red-400 shrink-0">
-                                {formatCurrencyBRL(log.estimatedCost)}
-                              </span>
                             </div>
                             <p className="text-xs text-slate-600 dark:text-slate-300">
                               Motivo: {WASTE_REASON_LABEL[log.reason]}
@@ -1961,13 +1974,6 @@ export function StaffPortalPage() {
                         ))
                       )}
                     </div>
-
-                    <KitchenWasteAnalyticsSection
-                      wasteLogs={state.wasteLogs ?? []}
-                      ingredients={state.ingredients}
-                      menuItems={state.menuItems}
-                      categories={state.categories ?? []}
-                    />
                   </section>
                 ) : (
                   <section className="space-y-4">
