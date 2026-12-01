@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { LogOut } from 'lucide-react';
 import { INITIAL_DELIVERY_STATE } from '@/lib/delivery-seed';
 import {
@@ -16,6 +17,7 @@ import {
 } from '@/lib/auth-client';
 import {
   canRoleAccessKitchenPortal,
+  getHomeRouteForRole,
   getRoleDefinition,
 } from '@/lib/rbac';
 import { KitchenWorkspaceShell } from '@/components/KitchenWorkspaceShell';
@@ -101,6 +103,7 @@ function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
 }
 
 export function KitchenWastePortalPage() {
+  const router = useRouter();
   const [authLoading, setAuthLoading] = useState(true);
   const [currentUser, setCurrentUser] = useState<AuthUserPublic | null>(null);
   const [sessionAllowedModules, setSessionAllowedModules] = useState<
@@ -202,13 +205,18 @@ export function KitchenWastePortalPage() {
           const allowed = Array.isArray(data.allowedModules)
             ? data.allowedModules
             : getRoleDefinition(data.user.role).allowedModules;
-          setCurrentUser(data.user);
-          setSessionAllowedModules(allowed);
-          setSessionCanAccessKitchen(
+          const canKitchen =
             typeof data.canAccessKitchenPortal === 'boolean'
               ? data.canAccessKitchenPortal
-              : canRoleAccessKitchenPortal(data.user.role),
-          );
+              : canRoleAccessKitchenPortal(data.user.role);
+          if (!canKitchen) {
+            const target = data.homeRoute ?? getHomeRouteForRole(data.user.role);
+            router.replace(target);
+            return;
+          }
+          setCurrentUser(data.user);
+          setSessionAllowedModules(allowed);
+          setSessionCanAccessKitchen(canKitchen);
         } else {
           setCurrentUser(null);
           setSessionAllowedModules([]);
@@ -228,7 +236,7 @@ export function KitchenWastePortalPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [router]);
 
   const handleKitchenLogout = async () => {
     try {
@@ -240,6 +248,7 @@ export function KitchenWastePortalPage() {
     setCurrentUser(null);
     setSessionAllowedModules([]);
     setSessionCanAccessKitchen(false);
+    router.replace('/');
   };
 
   const realtime = useKitchenRealtime({
@@ -444,20 +453,26 @@ export function KitchenWastePortalPage() {
         logoImage={state.store.logoImage}
         setupRequired={setupRequired}
         contextTitle="Acesso ao Painel da Cozinha"
-        contextSubtitle="Entre com seu login de Cozinheira, Ajudante de Cozinha, Gerente ou Administrador Total."
+        contextSubtitle="Entre com seu login de Cozinheira, Gerente ou Administrador Total. Outros cargos serão direcionados automaticamente ao seu painel."
         onAuthenticated={(session) => {
           setSetupRequired(Boolean(session.setupRequired));
           if (session.user) {
+            const canKitchen =
+              typeof session.canAccessKitchenPortal === 'boolean'
+                ? session.canAccessKitchenPortal
+                : canRoleAccessKitchenPortal(session.user.role);
+            if (!canKitchen) {
+              const target =
+                session.homeRoute ?? getHomeRouteForRole(session.user.role);
+              router.replace(target);
+              return;
+            }
             const allowed = Array.isArray(session.allowedModules)
               ? session.allowedModules
               : getRoleDefinition(session.user.role).allowedModules;
             setCurrentUser(session.user);
             setSessionAllowedModules(allowed);
-            setSessionCanAccessKitchen(
-              typeof session.canAccessKitchenPortal === 'boolean'
-                ? session.canAccessKitchenPortal
-                : canRoleAccessKitchenPortal(session.user.role),
-            );
+            setSessionCanAccessKitchen(canKitchen);
           }
         }}
       />

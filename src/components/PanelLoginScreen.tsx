@@ -13,7 +13,11 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { setMemoryAuthToken } from '@/lib/auth-client';
-import { ROLE_DEFINITIONS, SYSTEM_ROLES } from '@/lib/rbac';
+import {
+  getHomeRouteLabel,
+  ROLE_DEFINITIONS,
+  SYSTEM_ROLES,
+} from '@/lib/rbac';
 import type { AuthSessionResponse } from '@/types/auth';
 
 interface PanelLoginScreenProps {
@@ -158,15 +162,15 @@ export function PanelLoginScreen({
               <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
                 {contextSubtitle ||
                   (setupRequired
-                    ? 'Crie o primeiro acesso de Administrador Total para liberar o painel e cadastrar os logins da gerência, cozinha, ajudantes e atendimento.'
-                    : 'Entre com seu e-mail, login ou celular cadastrado. Cada cargo visualiza apenas os módulos permitidos para sua função.')}
+                    ? 'Crie o primeiro acesso de Administrador Total para liberar o painel e cadastrar os logins da gerência, cozinha, equipe e motoboys.'
+                    : 'Entre com seu e-mail, login ou celular cadastrado. Você será direcionado automaticamente para o painel do seu cargo.')}
               </p>
             </div>
           </div>
 
           <div className="border-t border-slate-200 dark:border-slate-800 pt-5 space-y-3">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Perfis de acesso disponíveis no sistema
+              Cada cargo abre diretamente o seu painel
             </p>
             <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
               {SYSTEM_ROLES.map((roleId) => {
@@ -184,8 +188,8 @@ export function PanelLoginScreen({
                         {role.description}
                       </p>
                     </div>
-                    <span className="font-mono-tabular text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-                      {role.allowedModules.length} módulos
+                    <span className="font-mono-tabular text-[11px] font-semibold text-brand-700 dark:text-brand-400 whitespace-nowrap shrink-0">
+                      {getHomeRouteLabel(role.homeRoute)}
                     </span>
                   </div>
                 );

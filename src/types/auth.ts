@@ -29,6 +29,8 @@ export interface RolePermissionPolicy {
 
 export type RolePermissionsMap = Record<SystemRole, RolePermissionPolicy>;
 
+export type RoleHomeRoute = '/' | '/cozinha' | '/equipe' | '/motoboy';
+
 export interface AuthSessionResponse {
   authenticated: boolean;
   setupRequired: boolean;
@@ -37,6 +39,7 @@ export interface AuthSessionResponse {
   allowedModules: DeliveryModuleId[];
   canToggleStoreOpen?: boolean;
   canAccessKitchenPortal?: boolean;
+  homeRoute?: RoleHomeRoute;
   token?: string;
 }
 
@@ -45,6 +48,7 @@ export interface RoleDefinition {
   label: string;
   shortLabel: string;
   description: string;
+  homeRoute: RoleHomeRoute;
   defaultModule: DeliveryModuleId;
   allowedModules: DeliveryModuleId[];
   canToggleStoreOpen: boolean;

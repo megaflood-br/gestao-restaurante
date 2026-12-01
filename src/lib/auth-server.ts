@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import type {
   AuthUserPublic,
@@ -9,6 +11,7 @@ import type {
 import type { DeliveryModuleId } from '@/types/delivery';
 import {
   getDefaultRolePermissionsMap,
+  getHomeRouteForRole,
   isValidSystemRole,
   sanitizeRolePolicy,
 } from '@/lib/rbac';
@@ -65,13 +68,61 @@ function getSigningSecret(): string {
   return globalThis.__deliveryAuthSigningSecret;
 }
 
+const AUTH_PERSIST_PATH = path.join(process.cwd(), '.data', 'auth-store.json');
+
+interface PersistedAuthPayload {
+  users: AuthUserRecord[];
+  claimedAdminId: string | null;
+  rolePermissions: RolePermissionsMap;
+}
+
+function loadAuthStoreFromDisk(): PersistedAuthPayload | null {
+  try {
+    if (!fs.existsSync(AUTH_PERSIST_PATH)) return null;
+    const raw = fs.readFileSync(AUTH_PERSIST_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<PersistedAuthPayload>;
+    if (!Array.isArray(parsed.users)) return null;
+    const defaults = getDefaultRolePermissionsMap();
+    return {
+      users: parsed.users,
+      claimedAdminId:
+        typeof parsed.claimedAdminId === 'string' ? parsed.claimedAdminId : null,
+      rolePermissions: parsed.rolePermissions
+        ? { ...defaults, ...parsed.rolePermissions }
+        : defaults,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistAuthStore(store: AuthServerState): void {
+  try {
+    const dir = path.dirname(AUTH_PERSIST_PATH);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const payload: PersistedAuthPayload = {
+      users: store.users,
+      claimedAdminId: store.claimedAdminId,
+      rolePermissions: store.rolePermissions,
+    };
+    fs.writeFileSync(AUTH_PERSIST_PATH, JSON.stringify(payload), 'utf8');
+  } catch {
+    // Ignore read-only filesystem errors
+  }
+}
+
 function getAuthStore(): AuthServerState {
   if (!globalThis.__deliveryAuthStore) {
+    const fromDisk = loadAuthStoreFromDisk();
     globalThis.__deliveryAuthStore = {
-      users: [],
-      claimedAdminId: null,
+      users: fromDisk ? fromDisk.users : [],
+      claimedAdminId: fromDisk ? fromDisk.claimedAdminId : null,
       loginAttempts: new Map(),
-      rolePermissions: getDefaultRolePermissionsMap(),
+      rolePermissions: fromDisk
+        ? fromDisk.rolePermissions
+        : getDefaultRolePermissionsMap(),
     };
   } else if (!globalThis.__deliveryAuthStore.rolePermissions) {
     globalThis.__deliveryAuthStore.rolePermissions =
@@ -121,6 +172,7 @@ export function updateRolePolicy(
     ...store.rolePermissions,
     [role]: sanitized,
   };
+  persistAuthStore(store);
   return { ok: true, rolePermissions: getRolePermissionsMap() };
 }
 
@@ -135,6 +187,7 @@ export function resetRolePermissions(role?: SystemRole): RolePermissionsMap {
   } else {
     store.rolePermissions = defaults;
   }
+  persistAuthStore(store);
   return getRolePermissionsMap();
 }
 
@@ -532,6 +585,7 @@ export function claimInitialAdmin(input: {
 
   store.users = [adminRecord, ...store.users];
   store.claimedAdminId = adminRecord.id;
+  persistAuthStore(store);
 
   const token = createSessionToken(adminRecord);
   return {
@@ -620,6 +674,30 @@ export function listAllUsersPublic(): AuthUserPublic[] {
   return list;
 }
 
+export function findAuthUserByEmployeeOrPhone(
+  employeeId?: string,
+  phone?: string,
+): AuthUserPublic | null {
+  const store = getAuthStore();
+  const cleanDigits = (phone ?? '').replace(/\D/g, '');
+  const matched = store.users.find((u) => {
+    if (!u.active) return false;
+    if (employeeId && u.linkedEmployeeId && u.linkedEmployeeId === employeeId) {
+      return true;
+    }
+    if (cleanDigits.length >= 8 && u.phone) {
+      const userDigits = u.phone.replace(/\D/g, '');
+      return (
+        userDigits === cleanDigits ||
+        (userDigits.length >= 8 &&
+          userDigits.slice(-9) === cleanDigits.slice(-9))
+      );
+    }
+    return false;
+  });
+  return matched ? toPublicUser(matched) : null;
+}
+
 export function createPanelUser(input: {
   name: string;
   email: string;
@@ -684,6 +762,7 @@ export function createPanelUser(input: {
   };
 
   store.users = [...store.users, record];
+  persistAuthStore(store);
   return { ok: true, user: toPublicUser(record) };
 }
 
@@ -780,6 +859,7 @@ export function updatePanelUser(
     target.tokenVersion += 1;
   }
 
+  persistAuthStore(store);
   return { ok: true, user: toPublicUser(target) };
 }
 
@@ -823,6 +903,7 @@ export function deletePanelUser(
   }
 
   store.users = store.users.filter((u) => u.id !== userId);
+  persistAuthStore(store);
   return { ok: true };
 }
 
@@ -867,6 +948,7 @@ export function buildSessionPayloadResponse(
     allowedModules: policy ? policy.allowedModules : [],
     canToggleStoreOpen: policy ? policy.canToggleStoreOpen : false,
     canAccessKitchenPortal: policy ? policy.canAccessKitchenPortal : false,
+    homeRoute: user ? getHomeRouteForRole(user.role) : '/',
     ...(user && token ? { token } : {}),
   };
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { INITIAL_DELIVERY_STATE } from '@/lib/delivery-seed';
-import type { DeliveryStoreState } from '@/types/delivery';
+import type { DeliveryStoreState, EvolutionTemplates } from '@/types/delivery';
 
 const STORE_DATA_DIR = path.join(process.cwd(), '.data');
 const STORE_DATA_FILE = path.join(STORE_DATA_DIR, 'delivery-store.json');
@@ -158,6 +158,36 @@ export interface CleanWorkspaceOptions {
   clearTeam?: boolean;
 }
 
+export function syncStoreNameInTemplates(
+  templates: EvolutionTemplates,
+  nextStoreName: string,
+  previousStoreName?: string,
+): EvolutionTemplates {
+  const cleanNext = nextStoreName.trim();
+  if (!cleanNext) return templates;
+  const replaceBrand = (text: string): string => {
+    let out = text
+      .replace(/Casa do Tempero\s*[—-]\s*Cozinha Executiva/gi, cleanNext)
+      .replace(/Casa do Tempero/gi, cleanNext);
+    if (
+      previousStoreName &&
+      previousStoreName.trim().length >= 2 &&
+      previousStoreName.trim() !== cleanNext
+    ) {
+      out = out.split(previousStoreName.trim()).join(cleanNext);
+    }
+    return out;
+  };
+  return {
+    boasVindas: replaceBrand(templates.boasVindas),
+    pendente: replaceBrand(templates.pendente),
+    preparo: replaceBrand(templates.preparo),
+    pronto: replaceBrand(templates.pronto),
+    entrega: replaceBrand(templates.entrega),
+    finalizado: replaceBrand(templates.finalizado),
+  };
+}
+
 export function createCleanDeliveryState(
   current: DeliveryStoreState,
   options: CleanWorkspaceOptions = {},
@@ -175,6 +205,11 @@ export function createCleanDeliveryState(
       name: nextStoreName,
       evolution: {
         ...structuredClone(current.store.evolution),
+        templates: syncStoreNameInTemplates(
+          structuredClone(current.store.evolution.templates),
+          nextStoreName,
+          current.store.name,
+        ),
         humanHandoffPhones: [],
         optOutPhones: [],
       },

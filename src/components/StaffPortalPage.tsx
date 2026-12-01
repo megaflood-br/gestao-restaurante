@@ -1,6 +1,8 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   AlertTriangle,
@@ -53,10 +55,22 @@ import {
 import { KitchenPriorityAlertBar } from '@/components/KitchenPriorityAlertBar';
 import { KitchenWasteAnalyticsSection } from '@/components/KitchenWasteAnalyticsSection';
 import { useKitchenRealtime } from '@/lib/use-kitchen-realtime';
+import {
+  authFetch,
+  clearMemoryAuthToken,
+  setMemoryAuthToken,
+} from '@/lib/auth-client';
+import { getHomeRouteForRole } from '@/lib/rbac';
+import type {
+  AuthSessionResponse,
+  AuthUserPublic,
+  RoleHomeRoute,
+} from '@/types/auth';
 import type {
   ChecklistRole,
   ChecklistRun,
   ChecklistTemplate,
+  Courier,
   DeliveryStoreState,
   Employee,
   EmployeeLedgerEntry,
@@ -75,6 +89,8 @@ import type {
 const STORAGE_KEY = 'casa-tempero-delivery-v1';
 const STAFF_ID_KEY = 'casa-tempero-staff-id';
 const STAFF_PHONE_KEY = 'casa-tempero-staff-phone';
+const COURIER_SESSION_KEY = 'casa-tempero-courier-session';
+const COURIER_PHONE_KEY = 'casa-tempero-courier-phone';
 
 function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
   const isClean = Boolean(parsed.cleanResetAt);
@@ -181,7 +197,11 @@ const WASTE_REASON_OPTIONS: WasteReason[] = [
 type PortalTab = 'checklists' | 'desperdicios' | 'financeiro';
 
 export function StaffPortalPage() {
+  const router = useRouter();
   const [state, setState] = useState<DeliveryStoreState>(INITIAL_DELIVERY_STATE);
+  const [authSessionUser, setAuthSessionUser] = useState<AuthUserPublic | null>(
+    null,
+  );
   const [loggedEmployeeId, setLoggedEmployeeId] = useState('');
   const [loggedEmployeeFallback, setLoggedEmployeeFallback] =
     useState<Employee | null>(null);
@@ -240,6 +260,8 @@ export function StaffPortalPage() {
         if (!res.ok) return;
         const data = (await res.json()) as {
           ok?: boolean;
+          recommendedRoute?: RoleHomeRoute;
+          matchedCourier?: Courier | null;
           employee?: Employee;
           staffTasks?: StaffTask[];
           employeeLedger?: EmployeeLedgerEntry[];
@@ -251,9 +273,26 @@ export function StaffPortalPage() {
           stockMovements?: StockMovement[];
           wasteLogs?: WasteLog[];
         };
+        if (data.ok && data.recommendedRoute && data.recommendedRoute !== '/equipe') {
+          if (data.recommendedRoute === '/motoboy' && data.matchedCourier) {
+            try {
+              localStorage.setItem(COURIER_SESSION_KEY, data.matchedCourier.id);
+              localStorage.setItem(
+                COURIER_PHONE_KEY,
+                normalizePhoneDigits(data.matchedCourier.phone) || phone,
+              );
+            } catch {
+              // ignore
+            }
+          }
+          clearStaleStaffSession();
+          router.replace(data.recommendedRoute);
+          return;
+        }
         if (data.ok && data.employee) {
           setLoggedEmployeeFallback(data.employee);
           setLoggedEmployeeId(data.employee.id);
+          setRoleFilter(data.employee.role);
           setState((prev) => ({
             ...prev,
             employees: prev.employees.some((e) => e.id === data.employee!.id)
@@ -279,10 +318,10 @@ export function StaffPortalPage() {
         // keep existing state on offline network error
       }
     },
-    [clearStaleStaffSession],
+    [clearStaleStaffSession, router],
   );
 
-  const loadFromSources = useCallback(async () => {
+  const loadFromSources = useCallback(async (skipSavedPhoneVerify = false) => {
     let localParsed: DeliveryStoreState | null = null;
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -298,7 +337,7 @@ export function StaffPortalPage() {
     }
 
     try {
-      const res = await fetch('/api/delivery');
+      const res = await fetch('/api/delivery', { cache: 'no-store' });
       if (res.ok) {
         const serverData = hydrateState((await res.json()) as DeliveryStoreState);
         const serverWasReset =
@@ -312,7 +351,7 @@ export function StaffPortalPage() {
           } catch {
             // ignore
           }
-          if (serverWasReset) {
+          if (serverWasReset && !skipSavedPhoneVerify) {
             const savedId = localStorage.getItem(STAFF_ID_KEY);
             if (
               savedId &&
@@ -327,27 +366,85 @@ export function StaffPortalPage() {
       // keep existing
     }
 
-    try {
-      const savedPhone = localStorage.getItem(STAFF_PHONE_KEY);
-      if (savedPhone) {
-        await verifySavedSessionWithServer(savedPhone);
+    if (!skipSavedPhoneVerify) {
+      try {
+        const savedPhone = localStorage.getItem(STAFF_PHONE_KEY);
+        if (savedPhone) {
+          await verifySavedSessionWithServer(savedPhone);
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }, [verifySavedSessionWithServer, clearStaleStaffSession]);
 
   useEffect(() => {
     setIsDark(document.documentElement.classList.contains('dark'));
-    try {
-      const savedId = localStorage.getItem(STAFF_ID_KEY);
-      const savedPhone = localStorage.getItem(STAFF_PHONE_KEY);
-      if (savedId) setLoggedEmployeeId(savedId);
-      if (savedPhone) setPhoneInput(formatPhoneBR(savedPhone));
-    } catch {
-      // ignore
+    let active = true;
+
+    async function initPortal() {
+      let unifiedAuthenticated = false;
+      try {
+        const res = await authFetch('/api/auth/session');
+        if (res.ok) {
+          const session = (await res.json()) as AuthSessionResponse;
+          if (!active) return;
+          if (session.authenticated && session.user) {
+            if (session.token) setMemoryAuthToken(session.token);
+            setAuthSessionUser(session.user);
+            const targetRoute =
+              session.homeRoute ?? getHomeRouteForRole(session.user.role);
+            if (targetRoute === '/cozinha' || targetRoute === '/motoboy') {
+              router.replace(targetRoute);
+              return;
+            }
+            if (
+              session.user.role === 'ajudante' ||
+              session.user.role === 'atendente'
+            ) {
+              unifiedAuthenticated = true;
+              const nowIso = new Date().toISOString();
+              const inferredRole: ChecklistRole =
+                session.user.role === 'atendente' ? 'atendimento' : 'cozinha';
+              const syntheticEmployee: Employee = {
+                id: session.user.linkedEmployeeId || session.user.id,
+                name: session.user.name,
+                phone: session.user.phone || '',
+                role: inferredRole,
+                defaultShift: 'abertura',
+                payType: 'mensal',
+                baseSalary: 0,
+                payDay: 5,
+                admissionDate: session.user.createdAt.slice(0, 10),
+                status: 'ativo',
+                createdAt: session.user.createdAt,
+                updatedAt: nowIso,
+              };
+              setLoggedEmployeeId(syntheticEmployee.id);
+              setLoggedEmployeeFallback(syntheticEmployee);
+              setRoleFilter(inferredRole);
+            }
+          }
+        }
+      } catch {
+        // Continue with phone-based staff login
+      }
+
+      if (!unifiedAuthenticated) {
+        try {
+          const savedId = localStorage.getItem(STAFF_ID_KEY);
+          const savedPhone = localStorage.getItem(STAFF_PHONE_KEY);
+          if (savedId) setLoggedEmployeeId(savedId);
+          if (savedPhone) setPhoneInput(formatPhoneBR(savedPhone));
+        } catch {
+          // ignore
+        }
+      }
+
+      await loadFromSources(unifiedAuthenticated);
     }
-    loadFromSources();
+
+    initPortal();
 
     const onStorage = (e: StorageEvent) => {
       if (e.key !== STORAGE_KEY || !e.newValue) return;
@@ -359,21 +456,33 @@ export function StaffPortalPage() {
       }
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [loadFromSources]);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [loadFromSources, router]);
 
   const loggedEmployee = useMemo(() => {
     if (!loggedEmployeeId) return null;
-    const fromState = (state.employees ?? []).find(
-      (e) => e.id === loggedEmployeeId,
-    );
-    const candidate = fromState ?? loggedEmployeeFallback;
+    const list = state.employees ?? [];
+    const byId = list.find((e) => e.id === loggedEmployeeId);
+    const byAuthPhone =
+      !byId && authSessionUser?.phone
+        ? list.find((e) => phonesMatch(e.phone, authSessionUser.phone))
+        : undefined;
+    const byAuthName =
+      !byId && !byAuthPhone && authSessionUser?.name
+        ? list.find(
+            (e) => e.name.toLowerCase() === authSessionUser.name.toLowerCase(),
+          )
+        : undefined;
+    const candidate = byId ?? byAuthPhone ?? byAuthName ?? loggedEmployeeFallback;
     if (!candidate || candidate.status === 'inativo') return null;
     return candidate;
-  }, [state.employees, loggedEmployeeId, loggedEmployeeFallback]);
+  }, [state.employees, loggedEmployeeId, loggedEmployeeFallback, authSessionUser]);
 
   const realtime = useKitchenRealtime({
-    enabled: Boolean(loggedEmployee),
+    enabled: Boolean(loggedEmployee && loggedEmployee.role === 'cozinha'),
     ordersSnapshot: state.orders,
     actorName: loggedEmployee?.name ?? 'Equipe Cozinha',
     onOrderEvent: (event) => {
@@ -408,7 +517,80 @@ export function StaffPortalPage() {
 
     setLoggingIn(true);
     try {
-      // 1. Check local synced store first (reflects freshly added employees in same browser)
+      // Query server API first so we detect role-based redirects (/motoboy, /cozinha, /)
+      const res = await fetch('/api/staff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login_by_phone', phone: digits }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        recommendedRoute?: RoleHomeRoute;
+        matchedCourier?: Courier | null;
+        employee?: Employee;
+        staffTasks?: StaffTask[];
+        employeeLedger?: EmployeeLedgerEntry[];
+        checklistTemplates?: ChecklistTemplate[];
+        checklistRuns?: ChecklistRun[];
+        ingredients?: StockIngredient[];
+        menuItems?: MenuItem[];
+        categories?: MenuCategory[];
+        stockMovements?: StockMovement[];
+        wasteLogs?: WasteLog[];
+      };
+
+      if (res.ok && data.ok && data.recommendedRoute && data.recommendedRoute !== '/equipe') {
+        if (data.recommendedRoute === '/motoboy' && data.matchedCourier) {
+          try {
+            localStorage.setItem(COURIER_SESSION_KEY, data.matchedCourier.id);
+            localStorage.setItem(
+              COURIER_PHONE_KEY,
+              normalizePhoneDigits(data.matchedCourier.phone) || digits,
+            );
+          } catch {
+            // ignore
+          }
+        }
+        router.replace(data.recommendedRoute);
+        return;
+      }
+
+      if (res.ok && data.ok && data.employee) {
+        const found = data.employee;
+        setLoggedEmployeeId(found.id);
+        setLoggedEmployeeFallback(found);
+        setRoleFilter(found.role);
+        setPortalTab('checklists');
+        setState((prev) => ({
+          ...prev,
+          employees: prev.employees.some((item) => item.id === found.id)
+            ? prev.employees.map((item) => (item.id === found.id ? found : item))
+            : [found, ...prev.employees],
+          staffTasks: data.staffTasks ?? prev.staffTasks,
+          employeeLedger: data.employeeLedger ?? prev.employeeLedger,
+          checklistTemplates: data.checklistTemplates ?? prev.checklistTemplates,
+          checklistRuns: data.checklistRuns ?? prev.checklistRuns,
+          ingredients: data.ingredients ?? prev.ingredients,
+          menuItems: data.menuItems ?? prev.menuItems,
+          categories: data.categories ?? prev.categories,
+          stockMovements: data.stockMovements ?? prev.stockMovements,
+          wasteLogs: data.wasteLogs ?? prev.wasteLogs,
+        }));
+        try {
+          localStorage.setItem(STAFF_ID_KEY, found.id);
+          localStorage.setItem(
+            STAFF_PHONE_KEY,
+            normalizePhoneDigits(found.phone) || digits,
+          );
+        } catch {
+          // ignore
+        }
+        setLoggingIn(false);
+        return;
+      }
+
+      // Fallback to local synced store (for freshly added employees in same browser)
       const localEmployees = state.employees ?? [];
       const localActive = localEmployees.find(
         (emp) => emp.status !== 'inativo' && phonesMatch(emp.phone, digits),
@@ -425,9 +607,17 @@ export function StaffPortalPage() {
           setLoggingIn(false);
           return;
         }
+        if (localAny.role === 'entregadores') {
+          router.replace('/motoboy');
+          return;
+        }
+        if (localAny.role === 'gerencia') {
+          router.replace('/');
+          return;
+        }
         setLoggedEmployeeId(localAny.id);
         setLoggedEmployeeFallback(localAny);
-        setRoleFilter('todos');
+        setRoleFilter(localAny.role);
         setPortalTab('checklists');
         try {
           localStorage.setItem(STAFF_ID_KEY, localAny.id);
@@ -442,65 +632,10 @@ export function StaffPortalPage() {
         return;
       }
 
-      // 2. Query server API (supports separate phone/device without admin localStorage)
-      const res = await fetch('/api/staff', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'login_by_phone', phone: digits }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        employee?: Employee;
-        staffTasks?: StaffTask[];
-        employeeLedger?: EmployeeLedgerEntry[];
-        checklistTemplates?: ChecklistTemplate[];
-        checklistRuns?: ChecklistRun[];
-        ingredients?: StockIngredient[];
-        menuItems?: MenuItem[];
-        categories?: MenuCategory[];
-        stockMovements?: StockMovement[];
-        wasteLogs?: WasteLog[];
-      };
-
-      if (!res.ok || !data.ok || !data.employee) {
-        setLoginError(
-          data.error ||
-            'Nenhum colaborador encontrado com este número de celular.',
-        );
-        setLoggingIn(false);
-        return;
-      }
-
-      const found = data.employee;
-      setLoggedEmployeeId(found.id);
-      setLoggedEmployeeFallback(found);
-      setRoleFilter('todos');
-      setPortalTab('checklists');
-      setState((prev) => ({
-        ...prev,
-        employees: prev.employees.some((item) => item.id === found.id)
-          ? prev.employees.map((item) => (item.id === found.id ? found : item))
-          : [found, ...prev.employees],
-        staffTasks: data.staffTasks ?? prev.staffTasks,
-        employeeLedger: data.employeeLedger ?? prev.employeeLedger,
-        checklistTemplates: data.checklistTemplates ?? prev.checklistTemplates,
-        checklistRuns: data.checklistRuns ?? prev.checklistRuns,
-        ingredients: data.ingredients ?? prev.ingredients,
-        menuItems: data.menuItems ?? prev.menuItems,
-        categories: data.categories ?? prev.categories,
-        stockMovements: data.stockMovements ?? prev.stockMovements,
-        wasteLogs: data.wasteLogs ?? prev.wasteLogs,
-      }));
-      try {
-        localStorage.setItem(STAFF_ID_KEY, found.id);
-        localStorage.setItem(
-          STAFF_PHONE_KEY,
-          normalizePhoneDigits(found.phone) || digits,
-        );
-      } catch {
-        // ignore
-      }
+      setLoginError(
+        data.error ||
+          'Nenhum colaborador encontrado com este número de celular.',
+      );
     } catch {
       setLoginError(
         'Não foi possível validar o número agora. Tente novamente.',
@@ -510,7 +645,21 @@ export function StaffPortalPage() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const cameFromUnifiedAuth = Boolean(
+      authSessionUser &&
+        (authSessionUser.role === 'ajudante' ||
+          authSessionUser.role === 'atendente'),
+    );
+    if (cameFromUnifiedAuth) {
+      try {
+        await authFetch('/api/auth/logout', { method: 'POST' });
+      } catch {
+        // ignore
+      }
+      clearMemoryAuthToken();
+      setAuthSessionUser(null);
+    }
     setLoggedEmployeeId('');
     setLoggedEmployeeFallback(null);
     setActiveRun(null);
@@ -523,6 +672,9 @@ export function StaffPortalPage() {
       localStorage.removeItem(STAFF_PHONE_KEY);
     } catch {
       // ignore
+    }
+    if (cameFromUnifiedAuth) {
+      router.replace('/');
     }
   };
 
@@ -911,6 +1063,15 @@ export function StaffPortalPage() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {(authSessionUser?.role === 'admin' ||
+              authSessionUser?.role === 'gerente') && (
+              <Link
+                href="/"
+                className="min-h-[44px] inline-flex items-center px-3 text-xs font-semibold text-brand-700 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 rounded-lg whitespace-nowrap"
+              >
+                Painel Admin
+              </Link>
+            )}
             {loggedEmployee && (
               <button
                 type="button"
@@ -998,10 +1159,18 @@ export function StaffPortalPage() {
               </button>
             </form>
 
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-3">
-              Não conseguiu acessar? Peça à gerência para confirmar seu WhatsApp
-              no cadastro de Funcionários.
-            </p>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-3 flex flex-col gap-2">
+              <p>
+                Não conseguiu acessar? Peça à gerência para confirmar seu WhatsApp
+                no cadastro de Funcionários.
+              </p>
+              <Link
+                href="/"
+                className="text-xs font-semibold text-brand-700 dark:text-brand-400 hover:underline"
+              >
+                Entrar com e-mail, usuário e senha (Login Unificado) →
+              </Link>
+            </div>
           </section>
         ) : (
           <>
@@ -1050,24 +1219,23 @@ export function StaffPortalPage() {
               </button>
             </section>
 
-            <KitchenPriorityAlertBar
-              connectionStatus={realtime.connectionStatus}
-              activePriorityOrders={realtime.activePriorityOrders}
-              unacknowledgedPriorityOrders={realtime.unacknowledgedPriorityOrders}
-              soundEnabled={realtime.soundEnabled}
-              notifPermission={realtime.notifPermission}
-              actionLoadingId={realtime.actionLoadingId}
-              actorName={loggedEmployee.name}
-              onToggleSound={realtime.toggleSound}
-              onTestSound={realtime.playUrgentChime}
-              onRequestBrowserNotifications={realtime.requestBrowserNotifications}
-              onAcknowledge={realtime.acknowledgePriorityOrder}
-              onStartPrep={realtime.startPreparingOrder}
-              compactHeaderOnlyWhenEmpty={
-                loggedEmployee.role !== 'cozinha' &&
-                loggedEmployee.role !== 'gerencia'
-              }
-            />
+            {loggedEmployee.role === 'cozinha' && (
+              <KitchenPriorityAlertBar
+                connectionStatus={realtime.connectionStatus}
+                activePriorityOrders={realtime.activePriorityOrders}
+                unacknowledgedPriorityOrders={realtime.unacknowledgedPriorityOrders}
+                soundEnabled={realtime.soundEnabled}
+                notifPermission={realtime.notifPermission}
+                actionLoadingId={realtime.actionLoadingId}
+                actorName={loggedEmployee.name}
+                onToggleSound={realtime.toggleSound}
+                onTestSound={realtime.playUrgentChime}
+                onRequestBrowserNotifications={realtime.requestBrowserNotifications}
+                onAcknowledge={realtime.acknowledgePriorityOrder}
+                onStartPrep={realtime.startPreparingOrder}
+                compactHeaderOnlyWhenEmpty={false}
+              />
+            )}
 
             {activeRun ? (
               <section className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-5">

@@ -1,5 +1,6 @@
 import type {
   RoleDefinition,
+  RoleHomeRoute,
   RolePermissionPolicy,
   RolePermissionsMap,
   SystemRole,
@@ -91,7 +92,8 @@ export const ROLE_DEFINITIONS: Record<SystemRole, RoleDefinition> = {
     label: 'Administrador Total',
     shortLabel: 'Admin Total',
     description:
-      'Acesso irrestrito a todos os módulos, financeiro completo, configurações da loja e gestão de usuários e cargos.',
+      'Painel administrativo completo: pedidos, cadastros, financeiro, estoque, equipe, configurações e acessos.',
+    homeRoute: '/',
     defaultModule: 'pedidos',
     allowedModules: ALL_DELIVERY_MODULES,
     canToggleStoreOpen: true,
@@ -105,7 +107,8 @@ export const ROLE_DEFINITIONS: Record<SystemRole, RoleDefinition> = {
     label: 'Gerente de Operação',
     shortLabel: 'Gerente',
     description:
-      'Gerencia pedidos, equipe, cardápio, estoque, desperdícios, entregadores e acompanha relatórios de faturamento.',
+      'Painel administrativo operacional: gerencia pedidos, equipe, cardápio, estoque, desperdícios e entregadores.',
+    homeRoute: '/',
     defaultModule: 'pedidos',
     allowedModules: [
       'pedidos',
@@ -133,7 +136,8 @@ export const ROLE_DEFINITIONS: Record<SystemRole, RoleDefinition> = {
     label: 'Cozinheira',
     shortLabel: 'Cozinheira',
     description:
-      'Painel simplificado da cozinha: prepara pedidos (sem valores) e envia ao motoboy em 1 clique, confere estoque p/ compras, lança descartes, executa checklists e acompanha seu salário.',
+      'Painel exclusivo da cozinha: pedidos (sem valores) com botão finalizar para motoboy, checklists, descarte, conferência de estoque/compras e salário/vales.',
+    homeRoute: '/cozinha',
     defaultModule: 'pedidos',
     allowedModules: [
       'pedidos',
@@ -152,30 +156,25 @@ export const ROLE_DEFINITIONS: Record<SystemRole, RoleDefinition> = {
     label: 'Ajudante de Cozinha',
     shortLabel: 'Ajudante',
     description:
-      'Painel simplificado da cozinha: acompanha fila de preparo (sem valores), executa checklists, confere estoque, lança descartes e consulta seu salário.',
-    defaultModule: 'pedidos',
-    allowedModules: ['pedidos', 'checklists', 'desperdicios', 'estoque'],
+      'Portal da equipe: executa checklists de abertura, mise en place e fechamento, acompanha tarefas, lança descartes e consulta salário/vales.',
+    homeRoute: '/equipe',
+    defaultModule: 'checklists',
+    allowedModules: ['checklists', 'desperdicios'],
     canToggleStoreOpen: false,
-    canAccessKitchenPortal: true,
+    canAccessKitchenPortal: false,
     canManageUsers: false,
     canEditSettings: false,
     canManageFinance: false,
   },
   atendente: {
     id: 'atendente',
-    label: 'Atendente / Balcão',
-    shortLabel: 'Atendente',
+    label: 'Garçom / Atendimento',
+    shortLabel: 'Garçom / Atend.',
     description:
-      'Lança pedidos manuais, opera atendimento WhatsApp, CRM de clientes, despacho de entregadores e checklists de balcão.',
-    defaultModule: 'pedidos',
-    allowedModules: [
-      'pedidos',
-      'atendimento',
-      'clientes',
-      'entregadores',
-      'vitrine',
-      'checklists',
-    ],
+      'Portal da equipe: acompanha checklists de abertura e salão/balcão, tarefas do turno, descartes e vales/pagamentos.',
+    homeRoute: '/equipe',
+    defaultModule: 'checklists',
+    allowedModules: ['checklists', 'desperdicios'],
     canToggleStoreOpen: false,
     canAccessKitchenPortal: false,
     canManageUsers: false,
@@ -187,9 +186,10 @@ export const ROLE_DEFINITIONS: Record<SystemRole, RoleDefinition> = {
     label: 'Entregador / Motoboy',
     shortLabel: 'Motoboy',
     description:
-      'Visualiza pedidos prontos para saída, despacho de entregas e histórico do módulo de entregadores.',
+      'Painel exclusivo do motoboy: recebe pedidos prontos da cozinha, acompanha rota/GPS, conclui entregas e consulta ganhos.',
+    homeRoute: '/motoboy',
     defaultModule: 'entregadores',
-    allowedModules: ['entregadores', 'pedidos'],
+    allowedModules: ['entregadores'],
     canToggleStoreOpen: false,
     canAccessKitchenPortal: false,
     canManageUsers: false,
@@ -319,6 +319,23 @@ export function getDefaultModuleForRole(
 
 export function canRoleAccessKitchenPortal(role: SystemRole): boolean {
   return getRoleDefinition(role).canAccessKitchenPortal;
+}
+
+export function getHomeRouteForRole(role: SystemRole): RoleHomeRoute {
+  return getRoleDefinition(role).homeRoute;
+}
+
+export function getHomeRouteLabel(route: RoleHomeRoute): string {
+  switch (route) {
+    case '/':
+      return 'Painel Admin';
+    case '/cozinha':
+      return 'Painel Cozinha';
+    case '/equipe':
+      return 'Portal Equipe';
+    case '/motoboy':
+      return 'Painel Motoboy';
+  }
 }
 
 export function suggestSystemRoleFromEmployeeRole(

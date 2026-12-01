@@ -7,6 +7,8 @@ import {
   useMemo,
   useState,
 } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   AlertTriangle,
@@ -45,6 +47,13 @@ import {
   PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
 import { formatDateBRFromYMD } from '@/lib/staff-engine';
+import {
+  authFetch,
+  clearMemoryAuthToken,
+  setMemoryAuthToken,
+} from '@/lib/auth-client';
+import { getHomeRouteForRole } from '@/lib/rbac';
+import type { AuthSessionResponse, AuthUserPublic } from '@/types/auth';
 import type {
   Courier,
   CourierSettlement,
@@ -112,7 +121,11 @@ function hydrateDeliveryState(parsed: DeliveryStoreState): DeliveryStoreState {
 }
 
 export function CourierAppPage() {
+  const router = useRouter();
   const [state, setState] = useState<DeliveryStoreState>(INITIAL_DELIVERY_STATE);
+  const [authSessionUser, setAuthSessionUser] = useState<AuthUserPublic | null>(
+    null,
+  );
   const [selectedCourierId, setSelectedCourierId] = useState<string>('');
   const [courierFallback, setCourierFallback] = useState<Courier | null>(null);
   const [phoneInput, setPhoneInput] = useState<string>('');
@@ -188,57 +201,62 @@ export function CourierAppPage() {
     };
   }, []);
 
-  const verifyCourierSessionWithServer = useCallback(async (phone: string) => {
-    try {
-      const res = await fetch('/api/couriers', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'login_by_phone', phone }),
-      });
-      if (res.status === 404 || res.status === 403) {
-        setCourierFallback(null);
-        setSelectedCourierId('');
-        try {
-          localStorage.removeItem(COURIER_SESSION_KEY);
-          localStorage.removeItem(COURIER_PHONE_KEY);
-        } catch {
-          // ignore
-        }
-        return;
-      }
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        ok?: boolean;
-        courier?: Courier;
-        couriers?: Courier[];
-        orders?: Order[];
-        courierSettlements?: CourierSettlement[];
-      };
-      if (data.ok && data.courier) {
-        setCourierFallback(data.courier);
-        setSelectedCourierId(data.courier.id);
-        setState((prev) => {
-          const existingOtherSettlements = prev.courierSettlements.filter(
-            (s) => s.courierId !== data.courier!.id,
-          );
-          const mergedSettlements = data.courierSettlements
-            ? [...data.courierSettlements, ...existingOtherSettlements]
-            : prev.courierSettlements;
-          return {
-            ...prev,
-            couriers: data.couriers ?? prev.couriers,
-            orders: data.orders ?? prev.orders,
-            courierSettlements: mergedSettlements,
-          };
+  const verifyCourierSessionWithServer = useCallback(
+    async (phone: string, clearOnNotFound = true) => {
+      try {
+        const res = await fetch('/api/couriers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'login_by_phone', phone }),
         });
+        if (res.status === 404 || res.status === 403) {
+          if (clearOnNotFound) {
+            setCourierFallback(null);
+            setSelectedCourierId('');
+            try {
+              localStorage.removeItem(COURIER_SESSION_KEY);
+              localStorage.removeItem(COURIER_PHONE_KEY);
+            } catch {
+              // ignore
+            }
+          }
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          courier?: Courier;
+          couriers?: Courier[];
+          orders?: Order[];
+          courierSettlements?: CourierSettlement[];
+        };
+        if (data.ok && data.courier) {
+          setCourierFallback(data.courier);
+          setSelectedCourierId(data.courier.id);
+          setState((prev) => {
+            const existingOtherSettlements = prev.courierSettlements.filter(
+              (s) => s.courierId !== data.courier!.id,
+            );
+            const mergedSettlements = data.courierSettlements
+              ? [...data.courierSettlements, ...existingOtherSettlements]
+              : prev.courierSettlements;
+            return {
+              ...prev,
+              couriers: data.couriers ?? prev.couriers,
+              orders: data.orders ?? prev.orders,
+              courierSettlements: mergedSettlements,
+            };
+          });
+        }
+      } catch {
+        // Keep current state
       }
-    } catch {
-      // Keep current state
-    }
-  }, []);
+    },
+    [],
+  );
 
   const syncFromStorageOrServer = useCallback(
-    async (forceServer = false) => {
+    async (forceServer = false, skipSavedPhoneVerify = false) => {
       let localParsed: DeliveryStoreState | null = null;
       try {
         if (!forceServer) {
@@ -251,7 +269,7 @@ export function CourierAppPage() {
             }
           }
         }
-        const res = await fetch('/api/delivery');
+        const res = await fetch('/api/delivery', { cache: 'no-store' });
         if (res.ok) {
           const serverData = hydrateDeliveryState(
             (await res.json()) as DeliveryStoreState,
@@ -269,9 +287,11 @@ export function CourierAppPage() {
             }
           }
         }
-        const savedPhone = localStorage.getItem(COURIER_PHONE_KEY);
-        if (savedPhone) {
-          await verifyCourierSessionWithServer(savedPhone);
+        if (!skipSavedPhoneVerify) {
+          const savedPhone = localStorage.getItem(COURIER_PHONE_KEY);
+          if (savedPhone) {
+            await verifyCourierSessionWithServer(savedPhone, true);
+          }
         }
       } catch {
         // Keep current state
@@ -280,28 +300,78 @@ export function CourierAppPage() {
     [verifyCourierSessionWithServer],
   );
 
-  // Load initial state, courier session (?id= or localStorage), and Maps config
+  // Load initial state, unified auth session, courier session (?id= or localStorage), and Maps config
   useEffect(() => {
     setIsDark(document.documentElement.classList.contains('dark'));
-    syncFromStorageOrServer(false);
+    let active = true;
 
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const idFromUrl = params.get('id');
-      const idFromStorage = localStorage.getItem(COURIER_SESSION_KEY);
-      const phoneFromStorage = localStorage.getItem(COURIER_PHONE_KEY);
-      if (idFromUrl) {
-        setSelectedCourierId(idFromUrl);
-        localStorage.setItem(COURIER_SESSION_KEY, idFromUrl);
-      } else if (idFromStorage) {
-        setSelectedCourierId(idFromStorage);
+    async function initCourierPortal() {
+      let unifiedAuthenticated = false;
+      try {
+        const res = await authFetch('/api/auth/session');
+        if (res.ok) {
+          const session = (await res.json()) as AuthSessionResponse;
+          if (!active) return;
+          if (session.authenticated && session.user) {
+            if (session.token) setMemoryAuthToken(session.token);
+            setAuthSessionUser(session.user);
+            const targetRoute =
+              session.homeRoute ?? getHomeRouteForRole(session.user.role);
+            if (targetRoute === '/cozinha' || targetRoute === '/equipe') {
+              router.replace(targetRoute);
+              return;
+            }
+            if (session.user.role === 'motoboy') {
+              unifiedAuthenticated = true;
+              const syntheticCourier: Courier = {
+                id: session.user.linkedEmployeeId || session.user.id,
+                name: session.user.name,
+                phone: session.user.phone || '',
+                vehicle: 'Moto',
+                plate: 'ATIVO',
+                status: 'disponivel',
+                active: true,
+                deliveriesToday: 0,
+              };
+              setSelectedCourierId(syntheticCourier.id);
+              setCourierFallback(syntheticCourier);
+              if (session.user.phone) {
+                verifyCourierSessionWithServer(
+                  normalizePhoneDigits(session.user.phone),
+                  false,
+                );
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback to phone login
       }
-      if (phoneFromStorage) {
-        setPhoneInput(formatPhoneBR(phoneFromStorage));
+
+      if (!unifiedAuthenticated) {
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const idFromUrl = params.get('id');
+          const idFromStorage = localStorage.getItem(COURIER_SESSION_KEY);
+          const phoneFromStorage = localStorage.getItem(COURIER_PHONE_KEY);
+          if (idFromUrl) {
+            setSelectedCourierId(idFromUrl);
+            localStorage.setItem(COURIER_SESSION_KEY, idFromUrl);
+          } else if (idFromStorage) {
+            setSelectedCourierId(idFromStorage);
+          }
+          if (phoneFromStorage) {
+            setPhoneInput(formatPhoneBR(phoneFromStorage));
+          }
+        } catch {
+          // Ignore query/storage access issues
+        }
       }
-    } catch {
-      // Ignore query/storage access issues
+
+      await syncFromStorageOrServer(false, unifiedAuthenticated);
     }
+
+    initCourierPortal();
 
     fetch('/api/maps/config')
       .then((res) => res.json())
@@ -360,10 +430,11 @@ export function CourierAppPage() {
     }
 
     return () => {
+      active = false;
       window.removeEventListener('storage', handleStorage);
       if (es) es.close();
     };
-  }, [syncFromStorageOrServer]);
+  }, [syncFromStorageOrServer, router, verifyCourierSessionWithServer]);
 
   // Browser GPS watcher when activated by courier
   useEffect(() => {
@@ -411,11 +482,21 @@ export function CourierAppPage() {
 
   const activeCourier: Courier | null = useMemo(() => {
     if (!selectedCourierId) return null;
-    const fromState = state.couriers.find((c) => c.id === selectedCourierId);
-    const candidate = fromState ?? courierFallback;
+    const byId = state.couriers.find((c) => c.id === selectedCourierId);
+    const byAuthPhone =
+      !byId && authSessionUser?.phone
+        ? state.couriers.find((c) => phonesMatch(c.phone, authSessionUser.phone))
+        : undefined;
+    const byAuthName =
+      !byId && !byAuthPhone && authSessionUser?.name
+        ? state.couriers.find(
+            (c) => c.name.toLowerCase() === authSessionUser.name.toLowerCase(),
+          )
+        : undefined;
+    const candidate = byId ?? byAuthPhone ?? byAuthName ?? courierFallback;
     if (!candidate || candidate.active === false) return null;
     return candidate;
-  }, [state.couriers, selectedCourierId, courierFallback]);
+  }, [state.couriers, selectedCourierId, courierFallback, authSessionUser]);
 
   const myActiveOrders = useMemo(
     () =>
@@ -626,7 +707,17 @@ export function CourierAppPage() {
     }
   };
 
-  const handleLogoutCourier = () => {
+  const handleLogoutCourier = async () => {
+    const cameFromUnifiedAuth = Boolean(authSessionUser?.role === 'motoboy');
+    if (cameFromUnifiedAuth) {
+      try {
+        await authFetch('/api/auth/logout', { method: 'POST' });
+      } catch {
+        // ignore
+      }
+      clearMemoryAuthToken();
+      setAuthSessionUser(null);
+    }
     setSelectedCourierId('');
     setCourierFallback(null);
     setSelectedOrderId('');
@@ -638,6 +729,9 @@ export function CourierAppPage() {
       localStorage.removeItem(COURIER_PHONE_KEY);
     } catch {
       // Ignore storage failures
+    }
+    if (cameFromUnifiedAuth) {
+      router.replace('/');
     }
   };
 
@@ -875,6 +969,16 @@ export function CourierAppPage() {
               <Moon className="w-4 h-4" aria-hidden="true" />
             )}
           </button>
+
+          {(authSessionUser?.role === 'admin' ||
+            authSessionUser?.role === 'gerente') && (
+            <Link
+              href="/"
+              className="min-h-[40px] inline-flex items-center px-3 text-xs font-semibold text-brand-700 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 rounded-lg whitespace-nowrap"
+            >
+              Painel Admin
+            </Link>
+          )}
 
           {activeCourier && (
             <button

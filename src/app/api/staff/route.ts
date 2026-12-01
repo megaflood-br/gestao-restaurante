@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
+import { findAuthUserByEmployeeOrPhone } from '@/lib/auth-server';
+import { getHomeRouteForRole } from '@/lib/rbac';
 import { normalizePhoneDigits, phonesMatch } from '@/lib/crm-engine';
 import {
   getEvolutionEnvConfig,
@@ -72,7 +74,28 @@ export async function POST(request: NextRequest) {
       const anyMatch =
         activeMatch ?? db.employees.find((e) => phonesMatch(e.phone, digits));
 
+      const matchedCourier = db.couriers.find(
+        (c) => c.active !== false && phonesMatch(c.phone, digits),
+      );
+      const matchedAuthUser = findAuthUserByEmployeeOrPhone(
+        anyMatch?.id,
+        digits,
+      );
+
       if (!anyMatch) {
+        if (matchedCourier) {
+          return NextResponse.json({
+            ok: true,
+            recommendedRoute: '/motoboy',
+            matchedCourier,
+          });
+        }
+        if (matchedAuthUser) {
+          return NextResponse.json({
+            ok: true,
+            recommendedRoute: getHomeRouteForRole(matchedAuthUser.role),
+          });
+        }
         return NextResponse.json(
           {
             ok: false,
@@ -93,8 +116,19 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      let recommendedRoute: '/' | '/cozinha' | '/equipe' | '/motoboy' = '/equipe';
+      if (matchedAuthUser) {
+        recommendedRoute = getHomeRouteForRole(matchedAuthUser.role);
+      } else if (anyMatch.role === 'entregadores' || matchedCourier) {
+        recommendedRoute = '/motoboy';
+      } else if (anyMatch.role === 'gerencia') {
+        recommendedRoute = '/';
+      }
+
       return NextResponse.json({
         ok: true,
+        recommendedRoute,
+        matchedCourier: matchedCourier ?? null,
         employee: anyMatch,
         staffTasks: db.staffTasks.filter((t) => t.employeeId === anyMatch.id),
         employeeLedger: db.employeeLedger.filter(

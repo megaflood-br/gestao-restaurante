@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDeliveryStore } from '@/lib/server-store';
+import {
+  getDeliveryStore,
+  persistDeliveryStore,
+  syncStoreNameInTemplates,
+} from '@/lib/server-store';
 import {
   calculateHumanTypingDelayMs,
   getEvolutionEnvConfig,
@@ -11,6 +15,8 @@ import {
   broadcastOrderEvent,
   getActivePriorityOrders,
 } from '@/lib/realtime-bus';
+import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
+import type { StoreSettings } from '@/types/delivery';
 
 declare global {
   var __evolutionProcessedMessageIds: string[] | undefined;
@@ -37,6 +43,7 @@ interface EvolutionWebhookPayload {
   phone?: string;
   customerName?: string;
   message?: string;
+  storeOverride?: Partial<StoreSettings>;
   data?: {
     key?: {
       id?: string;
@@ -71,6 +78,42 @@ export async function POST(request: NextRequest) {
     const db = getDeliveryStore();
     const env = getEvolutionEnvConfig();
     const now = new Date().toISOString();
+
+    // Keep server store in sync when testing from an authenticated admin/config simulator
+    if (body.simulated && body.storeOverride) {
+      const { user } = authenticateRequest(request);
+      const canSyncStore =
+        Boolean(user) &&
+        getRolePolicy(user!.role).allowedModules.includes('configuracoes');
+      if (canSyncStore) {
+        const prevName = db.store.name;
+        const incomingName =
+          typeof body.storeOverride.name === 'string' &&
+          body.storeOverride.name.trim().length > 0
+            ? body.storeOverride.name.trim()
+            : db.store.name;
+        const mergedEvolution = body.storeOverride.evolution
+          ? { ...db.store.evolution, ...body.storeOverride.evolution }
+          : { ...db.store.evolution };
+        if (
+          incomingName !== prevName ||
+          /Casa do Tempero/i.test(mergedEvolution.templates.boasVindas)
+        ) {
+          mergedEvolution.templates = syncStoreNameInTemplates(
+            mergedEvolution.templates,
+            incomingName,
+            prevName,
+          );
+        }
+        db.store = {
+          ...db.store,
+          ...body.storeOverride,
+          name: incomingName,
+          evolution: mergedEvolution,
+        };
+        persistDeliveryStore();
+      }
+    }
 
     const eventName = (
       body.event ?? (body.simulated ? 'MESSAGES_UPSERT' : '')

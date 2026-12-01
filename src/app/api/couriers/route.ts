@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDeliveryStore } from '@/lib/server-store';
+import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import { normalizePhoneDigits, phonesMatch } from '@/lib/crm-engine';
 import type { Courier, CourierStatus } from '@/types/delivery';
 
@@ -101,6 +101,7 @@ export async function POST(request: NextRequest) {
     };
 
     db.couriers = [courier, ...db.couriers];
+    persistDeliveryStore();
     return NextResponse.json({ ok: true, courier }, { status: 201 });
   } catch {
     return NextResponse.json(
@@ -127,6 +128,7 @@ export async function PATCH(request: NextRequest) {
     db.couriers = db.couriers.map((c) =>
       c.id === body.id ? { ...c, ...body.updates } : c,
     );
+    persistDeliveryStore();
     return NextResponse.json({ ok: true, couriers: db.couriers });
   } catch {
     return NextResponse.json(

@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   BarChart3,
   Bike,
@@ -44,6 +45,8 @@ import {
 import {
   canRoleAccessModule,
   getDefaultModuleForRole,
+  getHomeRouteForRole,
+  getHomeRouteLabel,
   getRoleDefinition,
 } from '@/lib/rbac';
 import { DigitalMenuSection } from '@/components/DigitalMenuSection';
@@ -74,7 +77,11 @@ import {
   type SettingsTabId,
 } from '@/components/SettingsSection';
 import type { OrderCreatedSideEffects } from '@/components/CartCheckoutDrawer';
-import type { AuthSessionResponse, AuthUserPublic } from '@/types/auth';
+import type {
+  AuthSessionResponse,
+  AuthUserPublic,
+  RoleHomeRoute,
+} from '@/types/auth';
 import type {
   ChecklistRun,
   ChecklistTemplate,
@@ -153,7 +160,10 @@ const NAV_GROUPS: NavGroup[] = [
 ];
 
 export function DeliveryShell() {
+  const router = useRouter();
   const [authLoading, setAuthLoading] = useState(true);
+  const [redirectingRoute, setRedirectingRoute] =
+    useState<RoleHomeRoute | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUserPublic | null>(null);
   const [sessionAllowedModules, setSessionAllowedModules] = useState<
     DeliveryModuleId[]
@@ -185,6 +195,13 @@ export function DeliveryShell() {
         if (data.authenticated && data.user) {
           if (data.token) {
             setMemoryAuthToken(data.token);
+          }
+          const targetRoute =
+            data.homeRoute ?? getHomeRouteForRole(data.user.role);
+          if (targetRoute !== '/') {
+            setRedirectingRoute(targetRoute);
+            router.replace(targetRoute);
+            return;
           }
           const allowed = Array.isArray(data.allowedModules)
             ? data.allowedModules
@@ -220,11 +237,18 @@ export function DeliveryShell() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [router]);
 
   const handleAuthenticated = (session: AuthSessionResponse) => {
     setSetupRequired(Boolean(session.setupRequired));
     if (session.user) {
+      const targetRoute =
+        session.homeRoute ?? getHomeRouteForRole(session.user.role);
+      if (targetRoute !== '/') {
+        setRedirectingRoute(targetRoute);
+        router.replace(targetRoute);
+        return;
+      }
       const allowed = Array.isArray(session.allowedModules)
         ? session.allowedModules
         : getRoleDefinition(session.user.role).allowedModules;
@@ -246,6 +270,7 @@ export function DeliveryShell() {
       // Ignore network failures during logout
     }
     clearMemoryAuthToken();
+    setRedirectingRoute(null);
     setCurrentUser(null);
     setSessionAllowedModules([]);
     setSessionCanToggleStoreOpen(false);
@@ -558,6 +583,62 @@ export function DeliveryShell() {
     }
   };
 
+  const latestStoreRef = useRef(state.store);
+  latestStoreRef.current = state.store;
+  const latestAllowedModulesRef = useRef(sessionAllowedModules);
+  latestAllowedModulesRef.current = sessionAllowedModules;
+
+  // If browser localStorage already holds a customized store (e.g. "Bella Bistrô")
+  // while the server restarted with the default seed name, push it back to the server
+  // so Brenda (AI) and real WhatsApp webhooks immediately use the real store name.
+  const currentUserId = currentUser?.id ?? '';
+  const currentUserRole = currentUser?.role ?? null;
+  const localStoreName = state.store.name?.trim() ?? '';
+
+  useEffect(() => {
+    if (
+      !currentUserId ||
+      !currentUserRole ||
+      !canRoleAccessModule(
+        currentUserRole,
+        'configuracoes',
+        latestAllowedModulesRef.current,
+      )
+    ) {
+      return;
+    }
+    if (!localStoreName || localStoreName === INITIAL_DELIVERY_STATE.store.name) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/delivery', { cache: 'no-store' });
+        if (!res.ok || cancelled) return;
+        const serverData = (await res.json()) as DeliveryStoreState;
+        if (
+          !cancelled &&
+          serverData.store?.name === INITIAL_DELIVERY_STATE.store.name &&
+          !serverData.cleanResetAt
+        ) {
+          await authFetch('/api/delivery', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'update_store',
+              updates: latestStoreRef.current,
+            }),
+          });
+        }
+      } catch {
+        // Ignore network errors
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserId, currentUserRole, localStoreName]);
+
   const handleToggleStoreOpen = async () => {
     if (!currentUser || !sessionCanToggleStoreOpen) {
       return;
@@ -584,10 +665,42 @@ export function DeliveryShell() {
     ) {
       return;
     }
-    persistState((prev) => ({
-      ...prev,
-      store: { ...prev.store, ...updates },
-    }));
+    persistState((prev) => {
+      const nextName =
+        typeof updates.name === 'string' && updates.name.trim()
+          ? updates.name.trim()
+          : prev.store.name;
+      const prevTemplates = prev.store.evolution.templates;
+      const replaceBrand = (text: string) =>
+        text
+          .replace(/Casa do Tempero\s*[—-]\s*Cozinha Executiva/gi, nextName)
+          .replace(/Casa do Tempero/gi, nextName);
+      const nextTemplates =
+        nextName !== prev.store.name ||
+        /Casa do Tempero/i.test(prevTemplates.boasVindas)
+          ? {
+              boasVindas: replaceBrand(prevTemplates.boasVindas),
+              pendente: replaceBrand(prevTemplates.pendente),
+              preparo: replaceBrand(prevTemplates.preparo),
+              pronto: replaceBrand(prevTemplates.pronto),
+              entrega: replaceBrand(prevTemplates.entrega),
+              finalizado: replaceBrand(prevTemplates.finalizado),
+            }
+          : prevTemplates;
+      return {
+        ...prev,
+        store: {
+          ...prev.store,
+          ...updates,
+          name: nextName,
+          evolution: {
+            ...prev.store.evolution,
+            ...(updates.evolution ?? {}),
+            templates: nextTemplates,
+          },
+        },
+      };
+    });
     await authFetch('/api/delivery', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -1840,15 +1953,19 @@ export function DeliveryShell() {
   ).length;
   const handoffChatsCount = (state.store.evolution.humanHandoffPhones ?? []).length;
 
-  if (authLoading) {
+  if (authLoading || redirectingRoute) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#f7f7f9] dark:bg-[#0c0d11] text-slate-600 dark:text-slate-400">
         <div className="text-center space-y-2">
           <p className="text-sm font-semibold text-slate-900 dark:text-white">
-            Verificando sessão...
+            {redirectingRoute
+              ? `Abrindo ${getHomeRouteLabel(redirectingRoute)}...`
+              : 'Verificando sessão...'}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Carregando permissões do painel
+            {redirectingRoute
+              ? 'Direcionando automaticamente para o painel do seu cargo'
+              : 'Carregando permissões do painel'}
           </p>
         </div>
       </div>
@@ -1866,8 +1983,7 @@ export function DeliveryShell() {
     );
   }
 
-  const isKitchenRole =
-    currentUser.role === 'cozinheira' || currentUser.role === 'ajudante';
+  const isKitchenRole = currentUser.role === 'cozinheira';
   const coreKitchenModules: DeliveryModuleId[] = [
     'pedidos',
     'estoque',

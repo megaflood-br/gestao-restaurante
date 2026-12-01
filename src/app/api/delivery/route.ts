@@ -4,6 +4,7 @@ import {
   getDeliveryStore,
   persistDeliveryStore,
   resetDeliveryStore,
+  syncStoreNameInTemplates,
 } from '@/lib/server-store';
 import { getRolePolicy, requireAuth } from '@/lib/auth-server';
 import type { StoreSettings } from '@/types/delivery';
@@ -62,12 +63,29 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (body.action === 'update_store' && body.updates) {
+      const previousName = db.store.name;
+      const nextEvolution = body.updates.evolution
+        ? { ...db.store.evolution, ...body.updates.evolution }
+        : { ...db.store.evolution };
+      const nextName =
+        typeof body.updates.name === 'string' && body.updates.name.trim()
+          ? body.updates.name.trim()
+          : db.store.name;
+      if (
+        nextName !== previousName ||
+        /Casa do Tempero/i.test(nextEvolution.templates.boasVindas)
+      ) {
+        nextEvolution.templates = syncStoreNameInTemplates(
+          nextEvolution.templates,
+          nextName,
+          previousName,
+        );
+      }
       db.store = {
         ...db.store,
         ...body.updates,
-        evolution: body.updates.evolution
-          ? { ...db.store.evolution, ...body.updates.evolution }
-          : db.store.evolution,
+        name: nextName,
+        evolution: nextEvolution,
       };
       persistDeliveryStore();
       return NextResponse.json({ ok: true, store: db.store });

@@ -4,6 +4,7 @@ import {
   getGoogleMapsApiKey,
   getRuntimeApiCredentials,
   maskSecret,
+  persistDeliveryStore,
   updateRuntimeApiCredentials,
 } from '@/lib/server-store';
 import {
@@ -372,6 +373,7 @@ export async function POST(request: NextRequest) {
         };
       }
       db.store.evolution.lastSyncAt = now;
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         evolution: db.store.evolution,
@@ -395,6 +397,7 @@ export async function POST(request: NextRequest) {
 
       db.store.evolution.humanHandoffPhones = updatedList;
       db.store.evolution.lastSyncAt = now;
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         activeHumanHandoff: !exists,
@@ -415,6 +418,7 @@ export async function POST(request: NextRequest) {
         db.store.evolution.optOutPhones ?? []
       ).filter((p) => !p.replace(/\D/g, '').endsWith(suffix));
       db.store.evolution.lastSyncAt = now;
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         evolution: db.store.evolution,

@@ -18,6 +18,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { formatCurrencyBRL, formatTimeBR } from '@/lib/formatters';
+import { authFetch } from '@/lib/auth-client';
 import {
   findCustomerByPhone,
   formatPhoneBR,
@@ -332,7 +333,7 @@ export function WhatsappEvolutionSection({
     if (!textOverride) setComposerText('');
 
     try {
-      const res = await fetch('/api/evolution/webhook', {
+      const res = await authFetch('/api/evolution/webhook', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -340,6 +341,7 @@ export function WhatsappEvolutionSection({
           phone: selectedPhone,
           customerName: selectedCustomerName,
           message: messageToSend,
+          storeOverride: state.store,
         }),
       });
       const data = (await res.json()) as {
