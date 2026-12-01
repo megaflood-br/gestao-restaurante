@@ -15,6 +15,12 @@ import {
 import { formatCurrencyBRL } from '@/lib/formatters';
 import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
 import {
+  getCuratedNeighborhoodsForCity,
+  isLegacySaoPauloSeedNeighborhoods,
+  isSameCity,
+  parseStoreLocation,
+} from '@/lib/brazil-cities';
+import {
   formatMenuItemDaysLabel,
   getStoreAvailability,
   isMenuItemAvailableOnDay,
@@ -117,6 +123,44 @@ export function ManualOrderModal({
     }
   }, [open, preselectedCustomer]);
 
+  const storeLoc = useMemo(() => parseStoreLocation(state.store), [state.store]);
+  const [cityNeighborhoodList, setCityNeighborhoodList] = useState<string[]>(() =>
+    getCuratedNeighborhoodsForCity(storeLoc.city),
+  );
+
+  useEffect(() => {
+    if (!open || !storeLoc.city) return;
+    let cancelled = false;
+    const params = new URLSearchParams({ city: storeLoc.city });
+    if (storeLoc.state) params.set('uf', storeLoc.state);
+    fetch(`/api/maps/neighborhoods?${params.toString()}`)
+      .then((res) => res.json())
+      .then((data: { ok?: boolean; neighborhoods?: string[] }) => {
+        if (!cancelled && data?.ok && Array.isArray(data.neighborhoods)) {
+          setCityNeighborhoodList(data.neighborhoods);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, storeLoc.city, storeLoc.state]);
+
+  const neighborhoodOptions = useMemo(() => {
+    const useStoreRules =
+      Array.isArray(state.store.neighborhoodFees) &&
+      state.store.neighborhoodFees.length > 0 &&
+      !(
+        storeLoc.city &&
+        !isSameCity(storeLoc.city, 'São Paulo') &&
+        isLegacySaoPauloSeedNeighborhoods(state.store.neighborhoodFees)
+      );
+    const list = useStoreRules
+      ? state.store.neighborhoodFees!.map((r) => r.neighborhood)
+      : cityNeighborhoodList;
+    return Array.from(new Set(list.filter((n) => n.trim().length > 0)));
+  }, [state.store.neighborhoodFees, storeLoc.city, cityNeighborhoodList]);
+
   const customers = state.customers ?? [];
   const currentDayIndex = useMemo(
     () => getStoreAvailability(state.store).currentDayIndex,
@@ -206,6 +250,7 @@ export function ManualOrderModal({
     deliveryMode,
     neighborhood,
     distanceKm,
+    destinationAddress: address,
   });
 
   const rewardEffect = computeRewardDiscountOnOrder({
@@ -233,7 +278,12 @@ export function ManualOrderModal({
     setCalculatingDist(true);
     setDistanceHint(null);
     try {
-      const fullDest = [address.trim(), neighborhood.trim(), 'São Paulo, Brasil']
+      const fullDest = [
+        address.trim(),
+        neighborhood.trim(),
+        storeLoc.formattedCity || storeLoc.city,
+        'Brasil',
+      ]
         .filter(Boolean)
         .join(', ');
       const res = await fetch('/api/maps/distance', {
@@ -248,7 +298,13 @@ export function ManualOrderModal({
         }),
       });
       const data = await res.json();
-      if (data?.ok && typeof data.distanceKm === 'number') {
+      if (data?.ok && data.cityBlocked) {
+        setDistanceKm(null);
+        setDistanceHint(
+          data.cityBlockedReason ||
+            `Entregamos apenas em ${storeLoc.formattedCity || storeLoc.city}.`,
+        );
+      } else if (data?.ok && typeof data.distanceKm === 'number') {
         setDistanceKm(data.distanceKm);
         setDistanceHint(`${data.distanceKm.toFixed(1)} km · ${data.matchedRuleLabel}`);
       } else {
@@ -263,9 +319,17 @@ export function ManualOrderModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError('');
     if (selectedItems.length === 0) {
       setError('Adicione ao menos 1 prato para criar o pedido.');
+      return;
+    }
+    if (deliveryMode === 'entrega' && quote.cityBlocked) {
+      setError(
+        quote.cityBlockedReason ||
+          `Entregamos apenas em ${storeLoc.formattedCity || storeLoc.city}.`,
+      );
       return;
     }
 
@@ -281,7 +345,10 @@ export function ManualOrderModal({
           customerPhone,
           address: deliveryMode === 'retirada' ? 'Retirada no Balcão' : address,
           neighborhood:
-            deliveryMode === 'retirada' ? state.store.neighborhood : neighborhood,
+            deliveryMode === 'retirada'
+              ? storeLoc.neighborhood || storeLoc.city || state.store.neighborhood
+              : neighborhood,
+          city: deliveryMode === 'entrega' ? storeLoc.city || undefined : undefined,
           deliveryMode,
           paymentMethod,
           distanceKm:
@@ -742,7 +809,7 @@ export function ManualOrderModal({
                       htmlFor="man-neigh"
                       className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                     >
-                      Bairro
+                      Bairro{storeLoc.city ? ` (${storeLoc.formattedCity})` : ''}
                     </label>
                     <input
                       id="man-neigh"
@@ -750,18 +817,28 @@ export function ManualOrderModal({
                       list="man-neighborhood-options"
                       value={neighborhood}
                       onChange={(e) => setNeighborhood(e.target.value)}
-                      placeholder="Bairro"
+                      placeholder={
+                        neighborhoodOptions[0]
+                          ? `Ex.: ${neighborhoodOptions[0]}`
+                          : 'Bairro'
+                      }
                       className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                     />
-                    {state.store.neighborhoodFees && state.store.neighborhoodFees.length > 0 && (
+                    {neighborhoodOptions.length > 0 && (
                       <datalist id="man-neighborhood-options">
-                        {state.store.neighborhoodFees.map((rule) => (
-                          <option key={rule.id} value={rule.neighborhood} />
+                        {neighborhoodOptions.map((nb) => (
+                          <option key={nb} value={nb} />
                         ))}
                       </datalist>
                     )}
                   </div>
                 </div>
+
+                {quote.cityBlocked && (
+                  <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-xs font-medium text-red-700 dark:text-red-300">
+                    {quote.cityBlockedReason}
+                  </div>
+                )}
 
                 {state.store.deliveryFeeMode === 'distancia' && (
                   <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
@@ -1018,10 +1095,14 @@ export function ManualOrderModal({
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || (deliveryMode === 'entrega' && Boolean(quote.cityBlocked))}
                 className="px-4 py-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg disabled:opacity-60"
               >
-                {submitting ? 'Lançando...' : 'Criar Pedido'}
+                {submitting
+                  ? 'Lançando...'
+                  : deliveryMode === 'entrega' && quote.cityBlocked
+                    ? 'Fora da cidade atendida'
+                    : 'Criar Pedido'}
               </button>
             </div>
           </div>

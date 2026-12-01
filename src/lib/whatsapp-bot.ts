@@ -1,4 +1,6 @@
 import { formatCurrencyBRL, ORDER_STATUS_META } from '@/lib/formatters';
+import { parseStoreLocation } from '@/lib/brazil-cities';
+import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
 import {
   computeRewardDiscountOnOrder,
   findCustomerByPhone,
@@ -181,12 +183,23 @@ function createOrderFromBot(params: {
 
   const deliveryMode: DeliveryMode =
     args.deliveryMode === 'retirada' ? 'retirada' : 'entrega';
-  let deliveryFee =
-    deliveryMode === 'retirada'
-      ? 0
-      : subtotal >= state.store.freeDeliveryMin
-        ? 0
-        : state.store.deliveryFee;
+  const botDeliveryQuote = calculateDeliveryQuote({
+    store: state.store,
+    subtotal,
+    deliveryMode,
+    neighborhood: args.neighborhood?.trim() || crmCustomer?.neighborhood,
+    destinationAddress: args.address?.trim() || crmCustomer?.address,
+  });
+  if (deliveryMode === 'entrega' && botDeliveryQuote.cityBlocked) {
+    return {
+      ok: false,
+      stockMovements: [],
+      error:
+        botDeliveryQuote.cityBlockedReason ||
+        'Infelizmente não realizamos entregas fora da cidade atendida.',
+    };
+  }
+  let deliveryFee = botDeliveryQuote.deliveryFee;
 
   let appliedRewardId: string | undefined;
   let appliedRewardTitle: string | undefined;
@@ -471,7 +484,18 @@ function buildStoreContextPrompt(
     `- Nome: ${state.store.name}`,
     `- Status agora: ${storeAvailability.isOpen ? 'ABERTA recebendo pedidos' : `FECHADA no momento (${storeAvailability.closedReason})`}`,
     `- Horário: ${state.store.openingHours}`,
-    `- Endereço para retirada: ${state.store.address}, ${state.store.neighborhood}`,
+    (() => {
+      const loc = parseStoreLocation(state.store);
+      const cityLabel = loc.formattedCity || loc.city || state.store.neighborhood;
+      const addrLabel = [state.store.address, loc.neighborhood, loc.formattedCity]
+        .filter(Boolean)
+        .join(', ');
+      const restrictionNote =
+        loc.restrictDeliveryToCity && loc.city
+          ? `ATENÇÃO: Entregamos SOMENTE na cidade de ${cityLabel}. Se o cliente pedir entrega em outra cidade ou cidade vizinha, recuse educadamente a entrega e ofereça retirada no balcão.`
+          : `Cidade base: ${cityLabel}.`;
+      return `- Endereço para retirada: ${addrLabel}\n- Área de entrega: ${restrictionNote}`;
+    })(),
     `- Taxa de entrega: ${formatCurrencyBRL(state.store.deliveryFee)} (grátis acima de ${formatCurrencyBRL(state.store.freeDeliveryMin)})`,
     `- Previsão média: ${state.store.estimatedMinutes} minutos`,
     `- Pagamentos: Pix, Cartão na entrega, Dinheiro e Pagamento Online.`,

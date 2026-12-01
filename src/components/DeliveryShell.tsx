@@ -159,6 +159,17 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+function dedupeById<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of items) {
+    if (!item || seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+  }
+  return result;
+}
+
 export function DeliveryShell() {
   const router = useRouter();
   const [authLoading, setAuthLoading] = useState(true);
@@ -333,10 +344,11 @@ export function DeliveryShell() {
                 },
               },
               menuItems: mergedMenuItems,
-              orders:
+              orders: dedupeById(
                 missingSeedOrders.length > 0
                   ? [...parsed.orders, ...missingSeedOrders]
                   : parsed.orders,
+              ),
               ingredients:
                 isCleanWorkspace
                   ? Array.isArray(parsed.ingredients)
@@ -482,6 +494,7 @@ export function DeliveryShell() {
           setState({
             ...INITIAL_DELIVERY_STATE,
             ...parsed,
+            orders: dedupeById(parsed.orders),
             checklistTemplates: isCleanWorkspace
               ? Array.isArray(parsed.checklistTemplates)
                 ? parsed.checklistTemplates
@@ -842,9 +855,14 @@ export function DeliveryShell() {
         }
       }
 
+      const orderExists = prev.orders.some((o) => o.id === orderToStore.id);
+      const nextOrders = orderExists
+        ? prev.orders.map((o) => (o.id === orderToStore.id ? orderToStore : o))
+        : [orderToStore, ...prev.orders];
+
       return {
         ...prev,
-        orders: [orderToStore, ...prev.orders],
+        orders: dedupeById(nextOrders),
         coupons: newOrder.couponCode
           ? prev.coupons.map((c) =>
               c.code === newOrder.couponCode
@@ -853,10 +871,10 @@ export function DeliveryShell() {
             )
           : prev.coupons,
         whatsappLogs: sideEffects?.whatsappLog
-          ? [sideEffects.whatsappLog, ...prev.whatsappLogs]
+          ? dedupeById([sideEffects.whatsappLog, ...prev.whatsappLogs])
           : prev.whatsappLogs,
         ingredients: nextIngredients,
-        stockMovements: nextMovements,
+        stockMovements: dedupeById(nextMovements),
         customers: nextCustomers,
         loyaltyRewards: nextRewards,
         loyaltyTransactions: nextTransactions,
@@ -1016,9 +1034,11 @@ export function DeliveryShell() {
         const exists = prev.orders.some((o) => o.id === incoming.id);
         return {
           ...prev,
-          orders: exists
-            ? prev.orders.map((o) => (o.id === incoming.id ? incoming : o))
-            : [incoming, ...prev.orders],
+          orders: dedupeById(
+            exists
+              ? prev.orders.map((o) => (o.id === incoming.id ? incoming : o))
+              : [incoming, ...prev.orders],
+          ),
         };
       });
     },

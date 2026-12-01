@@ -35,6 +35,16 @@ import {
 import { formatCurrencyBRL, formatTimeBR } from '@/lib/formatters';
 import { readAndCompressImage } from '@/lib/image-upload';
 import {
+  BRAZIL_UFS,
+  buildNeighborhoodFeeRulesFromList,
+  getCuratedNeighborhoodsForCity,
+  inferUfFromCityName,
+  isLegacySaoPauloSeedNeighborhoods,
+  isSameCity,
+  normalizeLocationText,
+  parseStoreLocation,
+} from '@/lib/brazil-cities';
+import {
   formatOpeningScheduleLabel,
   getStoreAvailability,
   parseOpeningHoursString,
@@ -250,9 +260,21 @@ export function SettingsSection({
   const [shift2Enabled, setShift2Enabled] = useState(initialShifts.length > 1);
   const [shift2Open, setShift2Open] = useState(initialShifts[1]?.open ?? '18:00');
   const [shift2Close, setShift2Close] = useState(initialShifts[1]?.close ?? '22:00');
+  const initialLocation = parseStoreLocation(store);
   const [phone, setPhone] = useState(store.phone);
   const [address, setAddress] = useState(store.address);
-  const [neighborhood, setNeighborhood] = useState(store.neighborhood);
+  const [neighborhood, setNeighborhood] = useState(initialLocation.neighborhood);
+  const [city, setCity] = useState(initialLocation.city);
+  const [storeState, setStoreState] = useState(initialLocation.state || 'SP');
+  const [restrictDeliveryToCity, setRestrictDeliveryToCity] = useState(
+    initialLocation.restrictDeliveryToCity,
+  );
+  const [ufCities, setUfCities] = useState<string[]>([]);
+  const [cityNeighborhoods, setCityNeighborhoods] = useState<string[]>(() =>
+    getCuratedNeighborhoodsForCity(initialLocation.city),
+  );
+  const [loadingNeighborhoods, setLoadingNeighborhoods] = useState(false);
+  const [neighborhoodFilter, setNeighborhoodFilter] = useState('');
   const [deliveryFee, setDeliveryFee] = useState(String(store.deliveryFee));
   const [deliveryFeeMode, setDeliveryFeeMode] = useState<DeliveryFeeMode>(
     store.deliveryFeeMode ?? 'distancia',
@@ -282,9 +304,7 @@ export function SettingsSection({
   const [savingStore, setSavingStore] = useState(false);
 
   // Distance fee simulator state
-  const [simAddress, setSimAddress] = useState(
-    'Av. Paulista, 1000, Bela Vista, São Paulo',
-  );
+  const [simAddress, setSimAddress] = useState('');
   const [simBusy, setSimBusy] = useState(false);
   const [simResult, setSimResult] = useState<{
     distanceKm: number | null;
@@ -292,6 +312,8 @@ export function SettingsSection({
     estimatedMinutes: number;
     matchedRuleLabel: string;
     outOfRange: boolean;
+    cityBlocked?: boolean;
+    cityBlockedReason?: string;
     usedGoogleRoutes?: boolean;
     quotaExceeded?: boolean;
     apiError?: string;
@@ -386,9 +408,13 @@ export function SettingsSection({
     setShift2Enabled(nextShifts.length > 1);
     setShift2Open(nextShifts[1]?.open ?? '18:00');
     setShift2Close(nextShifts[1]?.close ?? '22:00');
+    const parsedLoc = parseStoreLocation(store);
     setPhone(store.phone);
     setAddress(store.address);
-    setNeighborhood(store.neighborhood);
+    setNeighborhood(parsedLoc.neighborhood);
+    setCity(parsedLoc.city);
+    setStoreState(parsedLoc.state || 'SP');
+    setRestrictDeliveryToCity(parsedLoc.restrictDeliveryToCity);
     setDeliveryFee(String(store.deliveryFee));
     setDeliveryFeeMode(store.deliveryFeeMode ?? 'distancia');
     setMaxDeliveryKm(String(store.maxDeliveryKm ?? 12));
@@ -401,6 +427,80 @@ export function SettingsSection({
     setHeroImgFailed(false);
     setLogoImgFailed(false);
   }, [store]);
+
+  // Load Brazilian cities for the selected UF (IBGE)
+  useEffect(() => {
+    if (!storeState) return;
+    let cancelled = false;
+    fetch(`/api/maps/neighborhoods?mode=cities&uf=${encodeURIComponent(storeState)}`)
+      .then((res) => res.json())
+      .then((data: { ok?: boolean; cities?: Array<{ name: string; uf: string }> }) => {
+        if (!cancelled && data?.ok && Array.isArray(data.cities)) {
+          setUfCities(data.cities.map((c) => c.name));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [storeState]);
+
+  // Load real neighborhoods for the configured city (ViaCEP + curated) and auto-clean legacy SP defaults
+  useEffect(() => {
+    const cleanCity = city.trim();
+    if (cleanCity.length < 2) {
+      setCityNeighborhoods([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setLoadingNeighborhoods(true);
+      try {
+        const params = new URLSearchParams({ city: cleanCity });
+        if (storeState.trim()) params.set('uf', storeState.trim().toUpperCase());
+        const res = await fetch(`/api/maps/neighborhoods?${params.toString()}`);
+        const data = (await res.json()) as {
+          ok?: boolean;
+          city?: string;
+          uf?: string;
+          neighborhoods?: string[];
+        };
+        if (cancelled || !data?.ok || !Array.isArray(data.neighborhoods)) return;
+
+        const fetchedList = data.neighborhoods;
+        setCityNeighborhoods(fetchedList);
+
+        // If store city is NOT São Paulo but neighborhoodFees still has the legacy SP demo list,
+        // automatically replace it with the configured city's neighborhoods!
+        const isNotSaoPaulo = !isSameCity(cleanCity, 'São Paulo');
+        setNeighborhoodFees((prev) => {
+          if (
+            isNotSaoPaulo &&
+            (prev.length === 0 || isLegacySaoPauloSeedNeighborhoods(prev))
+          ) {
+            return buildNeighborhoodFeeRulesFromList(
+              fetchedList.slice(0, 12),
+              Number(deliveryFee) || store.deliveryFee || 7.5,
+              Number(estimatedMinutes) || store.estimatedMinutes || 35,
+            );
+          }
+          return prev;
+        });
+      } catch {
+        const fallback = getCuratedNeighborhoodsForCity(cleanCity);
+        if (!cancelled && fallback.length > 0) {
+          setCityNeighborhoods(fallback);
+        }
+      } finally {
+        if (!cancelled) setLoadingNeighborhoods(false);
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [city, storeState]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -461,7 +561,14 @@ export function SettingsSection({
       }))
       .sort((a, b) => a.maxKm - b.maxKm);
 
-    const cleanedNeighborhoods = neighborhoodFees
+    const previousLoc = parseStoreLocation(store);
+    const nextCity = city.trim();
+    const nextState =
+      storeState.trim().toUpperCase() || inferUfFromCityName(nextCity) || 'SP';
+    const cityChanged =
+      Boolean(nextCity) && !isSameCity(nextCity, previousLoc.city);
+
+    let cleanedNeighborhoods: NeighborhoodFeeRule[] = neighborhoodFees
       .filter((n) => n.neighborhood.trim().length > 0)
       .map((n) => ({
         ...n,
@@ -469,6 +576,45 @@ export function SettingsSection({
         fee: Math.max(0, Number(n.fee) || 0),
         estimatedMinutes: Math.max(5, Number(n.estimatedMinutes) || 30),
       }));
+
+    // When changing the store's city or when legacy SP seed data remains for a non-SP city,
+    // automatically populate neighborhoods from the configured city
+    const shouldAutoLoadCityNeighborhoods =
+      Boolean(nextCity) &&
+      (cityChanged ||
+        (!isSameCity(nextCity, 'São Paulo') &&
+          (cleanedNeighborhoods.length === 0 ||
+            isLegacySaoPauloSeedNeighborhoods(cleanedNeighborhoods))));
+
+    if (shouldAutoLoadCityNeighborhoods) {
+      let cityList = cityNeighborhoods;
+      if (cityList.length === 0 || cityChanged) {
+        try {
+          const params = new URLSearchParams({
+            city: nextCity,
+            uf: nextState,
+          });
+          const res = await fetch(`/api/maps/neighborhoods?${params.toString()}`);
+          const data = (await res.json()) as {
+            ok?: boolean;
+            neighborhoods?: string[];
+          };
+          if (data?.ok && Array.isArray(data.neighborhoods) && data.neighborhoods.length > 0) {
+            cityList = data.neighborhoods;
+            setCityNeighborhoods(cityList);
+          }
+        } catch {
+          cityList = getCuratedNeighborhoodsForCity(nextCity);
+        }
+      }
+      if (cityList.length > 0) {
+        cleanedNeighborhoods = buildNeighborhoodFeeRulesFromList(
+          cityList.slice(0, 12),
+          Math.max(0, Number(deliveryFee) || 7.5),
+          Math.max(5, Number(estimatedMinutes) || 35),
+        );
+      }
+    }
 
     const activeShifts: StoreHourShift[] = [{ open: shift1Open, close: shift1Close }];
     if (shift2Enabled && shift2Open && shift2Close) {
@@ -490,6 +636,9 @@ export function SettingsSection({
         phone: phone.trim(),
         address: address.trim(),
         neighborhood: neighborhood.trim(),
+        city: nextCity,
+        state: nextState,
+        restrictDeliveryToCity,
         deliveryFee: Math.max(0, Number(deliveryFee) || 0),
         deliveryFeeMode,
         maxDeliveryKm: Math.max(1, Number(maxDeliveryKm) || 12),
@@ -502,9 +651,15 @@ export function SettingsSection({
       });
       setDistanceFeeTiers(cleanedTiers);
       setNeighborhoodFees(cleanedNeighborhoods);
+      if (cityChanged) {
+        setSimAddress('');
+        setSimResult(null);
+      }
       setFeedback({
         type: 'ok',
-        message: `Configurações de "${sectorLabel}" salvas com sucesso.`,
+        message: cityChanged
+          ? `Cidade atualizada para ${nextCity} (${nextState}) e ${cleanedNeighborhoods.length} bairros carregados automaticamente.`
+          : `Configurações de "${sectorLabel}" salvas com sucesso.`,
       });
     } finally {
       setSavingStore(false);
@@ -626,21 +781,83 @@ export function SettingsSection({
     ]);
   };
 
+  const handleAddCityNeighborhoodChip = (neighName: string) => {
+    const clean = neighName.trim();
+    if (!clean) return;
+    const norm = normalizeLocationText(clean);
+    setNeighborhoodFees((prev) => {
+      if (prev.some((r) => normalizeLocationText(r.neighborhood) === norm)) {
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          id: `nb-${norm.replace(/\s+/g, '-')}-${Date.now()}`,
+          neighborhood: clean,
+          fee: Number(deliveryFee) || 7.5,
+          estimatedMinutes: Number(estimatedMinutes) || 35,
+        },
+      ];
+    });
+  };
+
+  const handleLoadCityNeighborhoodsIntoTable = (replaceAll: boolean) => {
+    if (cityNeighborhoods.length === 0) return;
+    const baseFee = Number(deliveryFee) || 7.5;
+    const baseEta = Number(estimatedMinutes) || 35;
+    if (replaceAll) {
+      setNeighborhoodFees(
+        buildNeighborhoodFeeRulesFromList(
+          cityNeighborhoods.slice(0, 15),
+          baseFee,
+          baseEta,
+        ),
+      );
+      return;
+    }
+    setNeighborhoodFees((prev) => {
+      const existing = new Set(
+        prev.map((item) => normalizeLocationText(item.neighborhood)),
+      );
+      const toAdd = cityNeighborhoods
+        .filter((name) => !existing.has(normalizeLocationText(name)))
+        .slice(0, 12);
+      if (toAdd.length === 0) return prev;
+      return [
+        ...prev,
+        ...buildNeighborhoodFeeRulesFromList(toAdd, baseFee, baseEta),
+      ];
+    });
+  };
+
   const handleSimulateDistanceFee = async () => {
     if (!simAddress.trim()) return;
     setSimBusy(true);
     setSimResult(null);
     try {
+      const originFull = [
+        address.trim(),
+        neighborhood.trim(),
+        city.trim() ? `${city.trim()} - ${storeState || 'SP'}` : '',
+        'Brasil',
+      ]
+        .filter(Boolean)
+        .join(', ');
       const res = await fetch('/api/maps/distance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          originAddress: `${address}, ${neighborhood}, Brasil`,
+          originAddress: originFull,
           destinationAddress: simAddress.trim(),
           subtotal: 35,
           deliveryMode: 'entrega',
           storeOverride: {
             ...store,
+            address: address.trim(),
+            neighborhood: neighborhood.trim(),
+            city: city.trim(),
+            state: storeState.trim().toUpperCase(),
+            restrictDeliveryToCity,
             deliveryFee: Math.max(0, Number(deliveryFee) || 0),
             deliveryFeeMode,
             maxDeliveryKm: Math.max(1, Number(maxDeliveryKm) || 12),
@@ -659,6 +876,8 @@ export function SettingsSection({
           estimatedMinutes: data.routeDurationMinutes ?? data.estimatedMinutes ?? 35,
           matchedRuleLabel: data.matchedRuleLabel ?? '',
           outOfRange: Boolean(data.outOfRange),
+          cityBlocked: Boolean(data.cityBlocked),
+          cityBlockedReason: data.cityBlockedReason,
           usedGoogleRoutes: Boolean(data.usedGoogleRoutes),
           quotaExceeded: Boolean(data.quotaExceeded),
           apiError: data.apiError,
@@ -1088,48 +1307,129 @@ export function SettingsSection({
                   />
                 </div>
 
-                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label
-                      htmlFor="cfg-store-phone"
-                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                    >
-                      WhatsApp de Contato
-                    </label>
-                    <input
-                      id="cfg-store-phone"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
-                    />
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label
+                        htmlFor="cfg-store-phone"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        WhatsApp de Contato
+                      </label>
+                      <input
+                        id="cfg-store-phone"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="cfg-store-address"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Endereço da Cozinha (Retirada)
+                      </label>
+                      <input
+                        id="cfg-store-address"
+                        value={address}
+                        onChange={(e) => setAddress(e.target.value)}
+                        placeholder="Rua e número"
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="cfg-store-neighborhood"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Bairro da Cozinha
+                      </label>
+                      <input
+                        id="cfg-store-neighborhood"
+                        list="cfg-store-neighborhood-list"
+                        value={neighborhood}
+                        onChange={(e) => setNeighborhood(e.target.value)}
+                        placeholder="Ex.: Centro"
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                      {cityNeighborhoods.length > 0 && (
+                        <datalist id="cfg-store-neighborhood-list">
+                          {cityNeighborhoods.map((nb) => (
+                            <option key={nb} value={nb} />
+                          ))}
+                        </datalist>
+                      )}
+                    </div>
                   </div>
-                  <div>
-                    <label
-                      htmlFor="cfg-store-address"
-                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                    >
-                      Endereço da Cozinha (Retirada)
-                    </label>
-                    <input
-                      id="cfg-store-address"
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="cfg-store-neighborhood"
-                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                    >
-                      Bairro / Cidade
-                    </label>
-                    <input
-                      id="cfg-store-neighborhood"
-                      value={neighborhood}
-                      onChange={(e) => setNeighborhood(e.target.value)}
-                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
-                    />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
+                    <div className="sm:col-span-3">
+                      <label
+                        htmlFor="cfg-store-state"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Estado (UF)
+                      </label>
+                      <select
+                        id="cfg-store-state"
+                        value={storeState}
+                        onChange={(e) => setStoreState(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      >
+                        {BRAZIL_UFS.map((item) => (
+                          <option key={item.uf} value={item.uf}>
+                            {item.uf} — {item.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="cfg-store-city"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Cidade de Operação (Área de Entrega)
+                      </label>
+                      <input
+                        id="cfg-store-city"
+                        list="cfg-brazil-cities-list"
+                        value={city}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setCity(nextVal);
+                          const inferred = inferUfFromCityName(nextVal);
+                          if (inferred) setStoreState(inferred);
+                        }}
+                        placeholder="Ex.: Atibaia"
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                      {ufCities.length > 0 && (
+                        <datalist id="cfg-brazil-cities-list">
+                          {ufCities.map((cityName) => (
+                            <option key={cityName} value={cityName} />
+                          ))}
+                        </datalist>
+                      )}
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={restrictDeliveryToCity}
+                          onChange={(e) =>
+                            setRestrictDeliveryToCity(e.target.checked)
+                          }
+                          className="mt-0.5 accent-brand-600 w-4 h-4 shrink-0"
+                        />
+                        <span className="text-[11px] leading-snug text-slate-700 dark:text-slate-300">
+                          <strong className="block text-slate-900 dark:text-white">
+                            Entregar somente nesta cidade
+                          </strong>
+                          Bloqueia cidades vizinhas e carrega os bairros da cidade no frete.
+                        </span>
+                      </label>
+                    </div>
                   </div>
                 </div>
 
@@ -1467,6 +1767,48 @@ export function SettingsSection({
                 onSubmit={(e) => handleSaveStore(e, 'Taxas e Entrega')}
                 className="p-6 space-y-6"
               >
+                {/* City Delivery Scope Banner */}
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
+                      <span>
+                        Cidade de Atendimento:{' '}
+                        {city.trim()
+                          ? `${city.trim()}${storeState ? ` - ${storeState}` : ''}`
+                          : 'Não definida'}
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {city.trim()
+                        ? restrictDeliveryToCity
+                          ? `Entregas restritas exclusivamente a ${city.trim()}${storeState ? ` (${storeState})` : ''}. Pedidos de cidades vizinhas são bloqueados automaticamente.`
+                          : `Restrição por cidade desativada. Recomendamos manter ativa para evitar pedidos de cidades vizinhas.`
+                        : 'Configure a cidade da loja em "Dados da Loja" para carregar os bairros automaticamente e bloquear cidades vizinhas.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={restrictDeliveryToCity}
+                        onChange={(e) =>
+                          setRestrictDeliveryToCity(e.target.checked)
+                        }
+                        className="accent-brand-600 w-4 h-4"
+                      />
+                      <span>Apenas nesta cidade</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('loja')}
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap"
+                    >
+                      Alterar Cidade
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label
@@ -1692,7 +2034,11 @@ export function SettingsSection({
                             type="text"
                             value={simAddress}
                             onChange={(e) => setSimAddress(e.target.value)}
-                            placeholder="Digite um endereço de cliente para simular..."
+                            placeholder={
+                              city.trim()
+                                ? `Ex.: Rua ..., Centro, ${city.trim()} - ${storeState || 'SP'}`
+                                : 'Digite um endereço de cliente para simular...'
+                            }
                             className="flex-1 px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
                           />
                           <button
@@ -1708,12 +2054,19 @@ export function SettingsSection({
                         {simResult && (
                           <div
                             className={`p-3 rounded-lg border text-xs ${
-                              simResult.outOfRange || simResult.quotaExceeded
-                                ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-300'
-                                : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                              simResult.cityBlocked
+                                ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-900 dark:text-red-300'
+                                : simResult.outOfRange || simResult.quotaExceeded
+                                  ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-300'
+                                  : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
                             }`}
                           >
-                            {simResult.distanceKm !== null ? (
+                            {simResult.cityBlocked ? (
+                              <p className="font-semibold">
+                                {simResult.cityBlockedReason ||
+                                  'Endereço fora da cidade atendida.'}
+                              </p>
+                            ) : simResult.distanceKm !== null ? (
                               <p className="font-mono-tabular">
                                 Distância: <strong>{simResult.distanceKm.toFixed(1)} km</strong> ·{' '}
                                 ~{simResult.estimatedMinutes} min ·{' '}
@@ -1736,21 +2089,116 @@ export function SettingsSection({
                   )}
 
                   {deliveryFeeMode === 'bairro' && (
-                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-                          <span>Tabela de Taxas por Bairro</span>
-                        </p>
-                        <button
-                          type="button"
-                          onClick={handleAddNeighborhoodRule}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-700 dark:text-brand-300 bg-white dark:bg-slate-900 border border-brand-200 dark:border-brand-800 hover:bg-brand-50 rounded-lg whitespace-nowrap"
-                        >
-                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Adicionar Bairro</span>
-                        </button>
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
+                            <span>
+                              Tabela de Taxas por Bairro
+                              {city.trim()
+                                ? ` — ${city.trim()}${storeState ? ` (${storeState})` : ''}`
+                                : ''}
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            {loadingNeighborhoods
+                              ? `Buscando bairros oficiais de ${city.trim()}...`
+                              : cityNeighborhoods.length > 0
+                                ? `${cityNeighborhoods.length} bairros encontrados em ${city.trim()}. Clique em um bairro abaixo para adicionar à sua tabela.`
+                                : 'Adicione os bairros atendidos na sua cidade e defina taxa e prazo.'}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {cityNeighborhoods.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleLoadCityNeighborhoodsIntoTable(true)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Carregar bairros de {city.trim()}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleAddNeighborhoodRule}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-700 dark:text-brand-300 bg-white dark:bg-slate-900 border border-brand-200 dark:border-brand-800 hover:bg-brand-50 rounded-lg whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Adicionar Bairro</span>
+                          </button>
+                        </div>
                       </div>
+
+                      {/* Quick picker of real neighborhoods from the store's configured city */}
+                      {cityNeighborhoods.length > 0 && (() => {
+                        const activeSet = new Set(
+                          neighborhoodFees.map((r) =>
+                            normalizeLocationText(r.neighborhood),
+                          ),
+                        );
+                        const normFilter = normalizeLocationText(neighborhoodFilter);
+                        const available = cityNeighborhoods.filter((nb) => {
+                          if (activeSet.has(normalizeLocationText(nb))) return false;
+                          if (!normFilter) return true;
+                          return normalizeLocationText(nb).includes(normFilter);
+                        });
+                        return (
+                          <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                Bairros disponíveis em {city.trim()} ({available.length} restantes)
+                              </span>
+                              <input
+                                type="text"
+                                value={neighborhoodFilter}
+                                onChange={(e) => setNeighborhoodFilter(e.target.value)}
+                                placeholder={`Filtrar bairros de ${city.trim()}...`}
+                                className="w-full sm:w-56 px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
+                              />
+                            </div>
+                            {available.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                                {available.slice(0, 40).map((nb) => (
+                                  <button
+                                    key={nb}
+                                    type="button"
+                                    onClick={() => handleAddCityNeighborhoodChip(nb)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-brand-950/50 dark:hover:text-brand-300 border border-slate-200 dark:border-slate-700 rounded-md transition-colors"
+                                  >
+                                    <Plus className="w-3 h-3" aria-hidden="true" />
+                                    <span>{nb}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {normFilter
+                                  ? 'Nenhum bairro encontrado com esse filtro. Você pode adicioná-lo manualmente no botão "Adicionar Bairro".'
+                                  : `Todos os bairros listados de ${city.trim()} já estão na tabela abaixo.`}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {cityNeighborhoods.length > 0 && (
+                        <datalist id="cfg-city-neighborhoods-datalist">
+                          {cityNeighborhoods.map((nb) => (
+                            <option key={nb} value={nb} />
+                          ))}
+                        </datalist>
+                      )}
+
+                      {neighborhoodFees.length > 0 && (
+                        <div className="grid grid-cols-12 gap-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500 px-0.5">
+                          <span className="col-span-5">Bairro ({city.trim() || 'Cidade'})</span>
+                          <span className="col-span-3">Taxa (R$)</span>
+                          <span className="col-span-3">Prazo (min)</span>
+                          <span className="col-span-1 text-right">Ação</span>
+                        </div>
+                      )}
 
                       <div className="space-y-2">
                         {neighborhoodFees.map((rule, idx) => (
@@ -1761,8 +2209,13 @@ export function SettingsSection({
                             <div className="col-span-5">
                               <input
                                 type="text"
+                                list="cfg-city-neighborhoods-datalist"
                                 value={rule.neighborhood}
-                                placeholder="Nome do bairro"
+                                placeholder={
+                                  city.trim()
+                                    ? `Bairro de ${city.trim()}`
+                                    : 'Nome do bairro'
+                                }
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setNeighborhoodFees((prev) =>
@@ -2075,7 +2528,10 @@ export function SettingsSection({
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                        {segment || store.segment} · {neighborhood || store.neighborhood}
+                        {segment || store.segment} ·{' '}
+                        {[neighborhood, city ? `${city}${storeState ? ` - ${storeState}` : ''}` : '']
+                          .filter(Boolean)
+                          .join(', ') || store.neighborhood}
                       </p>
                       <h3 className="mt-0.5 text-base font-bold text-slate-900 dark:text-white truncate">
                         {name || store.name}

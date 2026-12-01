@@ -1,11 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore, getGoogleMapsApiKey } from '@/lib/server-store';
 import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
+import {
+  detectForeignCityInText,
+  isSameCity,
+  parseStoreLocation,
+} from '@/lib/brazil-cities';
 import type { DeliveryMode, StoreSettings } from '@/types/delivery';
 
 interface DistanceRequestBody {
   originAddress?: string;
   destinationAddress?: string;
+  destinationCity?: string;
+  cep?: string;
   originCoords?: { lat: number; lng: number };
   destinationCoords?: { lat: number; lng: number };
   neighborhood?: string;
@@ -37,6 +44,28 @@ function parseDurationMinutes(durationStr?: string): number | null {
   return Math.max(1, Math.round(Number(match[1]) / 60));
 }
 
+async function resolveCityFromCep(
+  cep?: string,
+): Promise<{ city: string; uf: string } | null> {
+  const digits = (cep ?? '').replace(/\D/g, '');
+  if (digits.length !== 8) return null;
+  try {
+    const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`, {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      erro?: boolean;
+      localidade?: string;
+      uf?: string;
+    };
+    if (data.erro || !data.localidade) return null;
+    return { city: data.localidade, uf: (data.uf ?? '').toUpperCase() };
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as DistanceRequestBody;
@@ -45,10 +74,16 @@ export async function POST(request: NextRequest) {
       ? { ...db.store, ...body.storeOverride }
       : db.store;
 
-    const originAddress =
-      body.originAddress?.trim() ||
-      `${store.address}, ${store.neighborhood}, Brasil`;
-    const destinationAddress = body.destinationAddress?.trim() || '';
+    const storeLoc = parseStoreLocation(store);
+    const originParts = [
+      store.address?.trim(),
+      storeLoc.neighborhood,
+      storeLoc.formattedCity || storeLoc.city,
+      'Brasil',
+    ].filter(Boolean);
+
+    const originAddress = body.originAddress?.trim() || originParts.join(', ');
+    let destinationAddress = body.destinationAddress?.trim() || '';
 
     const deliveryMode: DeliveryMode = body.deliveryMode ?? 'entrega';
     const subtotal = Math.max(0, Number(body.subtotal) || 0);
@@ -60,6 +95,82 @@ export async function POST(request: NextRequest) {
         deliveryMode: 'retirada',
       });
       return NextResponse.json({ ok: true, source: 'retirada', ...quote });
+    }
+
+    // Validate destination city (explicit, via CEP, or detected in address text)
+    let resolvedDestCity = body.destinationCity?.trim() || '';
+    if (!resolvedDestCity && body.cep) {
+      const cepInfo = await resolveCityFromCep(body.cep);
+      if (cepInfo?.city) {
+        resolvedDestCity = cepInfo.uf
+          ? `${cepInfo.city} (${cepInfo.uf})`
+          : cepInfo.city;
+        if (
+          storeLoc.restrictDeliveryToCity &&
+          storeLoc.city &&
+          !isSameCity(cepInfo.city, storeLoc.city)
+        ) {
+          const blockedQuote = calculateDeliveryQuote({
+            store,
+            subtotal,
+            deliveryMode,
+            neighborhood: body.neighborhood,
+            destinationCity: cepInfo.city,
+            destinationAddress,
+          });
+          return NextResponse.json({
+            ok: true,
+            distanceKm: null,
+            routeDurationMinutes: null,
+            usedGoogleRoutes: false,
+            ...blockedQuote,
+          });
+        }
+      }
+    }
+
+    if (storeLoc.restrictDeliveryToCity && storeLoc.city) {
+      const foreignInText = detectForeignCityInText(
+        [destinationAddress, body.neighborhood].filter(Boolean).join(', '),
+        storeLoc.city,
+      );
+      const foreignExplicit =
+        body.destinationCity?.trim() &&
+        !isSameCity(body.destinationCity, storeLoc.city)
+          ? body.destinationCity.trim()
+          : null;
+      const blockedCity = foreignExplicit || foreignInText;
+      if (blockedCity) {
+        const blockedQuote = calculateDeliveryQuote({
+          store,
+          subtotal,
+          deliveryMode,
+          neighborhood: body.neighborhood,
+          destinationCity: blockedCity,
+          destinationAddress,
+        });
+        return NextResponse.json({
+          ok: true,
+          distanceKm: null,
+          routeDurationMinutes: null,
+          usedGoogleRoutes: false,
+          ...blockedQuote,
+        });
+      }
+
+      // Anchor destination inside the store's city when the address has no city yet
+      if (
+        destinationAddress &&
+        !destinationAddress.toLowerCase().includes(storeLoc.city.toLowerCase())
+      ) {
+        destinationAddress = [
+          destinationAddress,
+          storeLoc.formattedCity || storeLoc.city,
+          'Brasil',
+        ]
+          .filter(Boolean)
+          .join(', ');
+      }
     }
 
     const apiKey = getGoogleMapsApiKey();
@@ -201,6 +312,8 @@ export async function POST(request: NextRequest) {
       deliveryMode,
       neighborhood: body.neighborhood,
       distanceKm,
+      destinationCity: resolvedDestCity || undefined,
+      destinationAddress,
     });
 
     return NextResponse.json({

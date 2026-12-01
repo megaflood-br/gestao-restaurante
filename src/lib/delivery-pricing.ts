@@ -5,12 +5,20 @@ import type {
   StoreSettings,
 } from '@/types/delivery';
 
+import {
+  detectForeignCityInText,
+  isSameCity,
+  parseStoreLocation,
+} from '@/lib/brazil-cities';
+
 export interface DeliveryQuote {
   deliveryFee: number;
   freeDeliveryApplied: boolean;
   matchedRuleLabel: string;
   estimatedMinutes: number;
   outOfRange: boolean;
+  cityBlocked?: boolean;
+  cityBlockedReason?: string;
 }
 
 function normalizeText(value: string): string {
@@ -56,8 +64,18 @@ export function calculateDeliveryQuote(params: {
   deliveryMode: DeliveryMode;
   neighborhood?: string;
   distanceKm?: number | null;
+  destinationCity?: string;
+  destinationAddress?: string;
 }): DeliveryQuote {
-  const { store, subtotal, deliveryMode, neighborhood, distanceKm } = params;
+  const {
+    store,
+    subtotal,
+    deliveryMode,
+    neighborhood,
+    distanceKm,
+    destinationCity,
+    destinationAddress,
+  } = params;
 
   if (deliveryMode === 'retirada') {
     return {
@@ -66,7 +84,37 @@ export function calculateDeliveryQuote(params: {
       matchedRuleLabel: 'Retirada no balcão (sem taxa)',
       estimatedMinutes: store.estimatedMinutes,
       outOfRange: false,
+      cityBlocked: false,
     };
+  }
+
+  // Enforce city restriction if enabled (default: true)
+  const storeLoc = parseStoreLocation(store);
+  if (storeLoc.restrictDeliveryToCity && storeLoc.city) {
+    const explicitForeign =
+      destinationCity?.trim() && !isSameCity(destinationCity, storeLoc.city)
+        ? destinationCity.trim()
+        : null;
+    const textForeign =
+      !explicitForeign && (destinationAddress || neighborhood)
+        ? detectForeignCityInText(
+            [destinationAddress, neighborhood].filter(Boolean).join(', '),
+            storeLoc.city,
+          )
+        : null;
+    const foreignCity = explicitForeign || textForeign;
+    if (foreignCity) {
+      const reason = `Entregamos apenas em ${storeLoc.formattedCity || storeLoc.city}. Não realizamos entregas para ${foreignCity}.`;
+      return {
+        deliveryFee: Number(store.deliveryFee.toFixed(2)),
+        freeDeliveryApplied: false,
+        matchedRuleLabel: `Fora da cidade atendida (${foreignCity})`,
+        estimatedMinutes: store.estimatedMinutes,
+        outOfRange: true,
+        cityBlocked: true,
+        cityBlockedReason: reason,
+      };
+    }
   }
 
   const mode = store.deliveryFeeMode ?? 'fixa';
@@ -80,7 +128,9 @@ export function calculateDeliveryQuote(params: {
 
   let baseFee = store.deliveryFee;
   let estimatedMinutes = store.estimatedMinutes;
-  let matchedRuleLabel = `Taxa fixa padrão`;
+  let matchedRuleLabel = storeLoc.city
+    ? `Taxa fixa · ${storeLoc.formattedCity}`
+    : `Taxa fixa padrão`;
   let outOfRange = false;
 
   if (mode === 'distancia') {
@@ -118,11 +168,15 @@ export function calculateDeliveryQuote(params: {
     if (matched) {
       baseFee = matched.fee;
       estimatedMinutes = matched.estimatedMinutes ?? store.estimatedMinutes;
-      matchedRuleLabel = `Bairro ${matched.neighborhood}`;
+      matchedRuleLabel = storeLoc.city
+        ? `Bairro ${matched.neighborhood} (${storeLoc.city})`
+        : `Bairro ${matched.neighborhood}`;
     } else {
       matchedRuleLabel = neighborhood?.trim()
         ? `Bairro fora da lista (taxa padrão)`
-        : `Taxa por bairro (padrão)`;
+        : storeLoc.city
+          ? `Selecione um bairro de ${storeLoc.city}`
+          : `Taxa por bairro (padrão)`;
     }
   }
 
@@ -137,5 +191,6 @@ export function calculateDeliveryQuote(params: {
       : matchedRuleLabel,
     estimatedMinutes,
     outOfRange,
+    cityBlocked: false,
   };
 }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDeliveryStore } from '@/lib/server-store';
+import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import {
   getEvolutionEnvConfig,
   isPhoneOptedOut,
@@ -15,6 +15,11 @@ import {
   upsertCustomerAndAwardOrderPoints,
 } from '@/lib/crm-engine';
 import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
+import {
+  detectForeignCityInText,
+  isSameCity,
+  parseStoreLocation,
+} from '@/lib/brazil-cities';
 import {
   formatMenuItemDaysLabel,
   getStoreAvailability,
@@ -42,6 +47,8 @@ interface CreateOrderPayload {
   customerPhone: string;
   address: string;
   neighborhood: string;
+  city?: string;
+  cep?: string;
   complement?: string;
   deliveryMode: DeliveryMode;
   paymentMethod: PaymentMethod;
@@ -136,13 +143,75 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Enforce store city delivery restriction on delivery orders
+    if (body.deliveryMode === 'entrega') {
+      const storeLoc = parseStoreLocation(db.store);
+      if (storeLoc.restrictDeliveryToCity && storeLoc.city) {
+        let destCity = body.city?.trim() || '';
+        const cepDigits = (body.cep ?? '').replace(/\D/g, '');
+        if (!destCity && cepDigits.length === 8) {
+          try {
+            const cepRes = await fetch(
+              `https://viacep.com.br/ws/${cepDigits}/json/`,
+              { signal: AbortSignal.timeout(3500) },
+            );
+            if (cepRes.ok) {
+              const cepData = (await cepRes.json()) as {
+                erro?: boolean;
+                localidade?: string;
+              };
+              if (!cepData.erro && cepData.localidade) {
+                destCity = cepData.localidade;
+              }
+            }
+          } catch {
+            // Ignore ViaCEP timeout during order submission
+          }
+        }
+
+        const foreignExplicit =
+          destCity && !isSameCity(destCity, storeLoc.city) ? destCity : null;
+        const foreignInText =
+          !foreignExplicit
+            ? detectForeignCityInText(
+                [body.address, body.neighborhood].filter(Boolean).join(', '),
+                storeLoc.city,
+              )
+            : null;
+        const blockedCity = foreignExplicit || foreignInText;
+        if (blockedCity) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: `Entregamos apenas em ${storeLoc.formattedCity || storeLoc.city}. Não realizamos entregas para ${blockedCity}.`,
+            },
+            { status: 400 },
+          );
+        }
+      }
+    }
+
     const quote = calculateDeliveryQuote({
       store: db.store,
       subtotal,
       deliveryMode: body.deliveryMode,
       neighborhood: body.neighborhood,
       distanceKm: body.distanceKm,
+      destinationCity: body.city,
+      destinationAddress: body.address,
     });
+
+    if (quote.cityBlocked) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            quote.cityBlockedReason ||
+            'Endereço fora da cidade de entrega configurada.',
+        },
+        { status: 400 },
+      );
+    }
 
     let deliveryFee =
       typeof body.deliveryFee === 'number' &&
@@ -309,6 +378,8 @@ export async function POST(request: NextRequest) {
       };
       db.whatsappLogs = [createdLog, ...db.whatsappLogs];
     }
+
+    persistDeliveryStore();
 
     const activePriorityOrders = getActivePriorityOrders(db.orders);
     broadcastOrderEvent({
@@ -534,6 +605,8 @@ export async function PATCH(request: NextRequest) {
         });
       }
 
+      persistDeliveryStore();
+
       return NextResponse.json({
         ok: true,
         order,
@@ -542,6 +615,8 @@ export async function PATCH(request: NextRequest) {
         ingredients: db.ingredients,
       });
     }
+
+    persistDeliveryStore();
 
     const activePriorityOrders = getActivePriorityOrders(db.orders);
     broadcastOrderEvent({

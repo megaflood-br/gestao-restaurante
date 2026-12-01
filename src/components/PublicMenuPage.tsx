@@ -145,9 +145,12 @@ export function PublicMenuPage() {
         }
       }
 
+      const exists = prev.orders.some((o) => o.id === orderToStore.id);
       const next: DeliveryStoreState = {
         ...prev,
-        orders: [orderToStore, ...prev.orders],
+        orders: exists
+          ? prev.orders.map((o) => (o.id === orderToStore.id ? orderToStore : o))
+          : [orderToStore, ...prev.orders],
         coupons: newOrder.couponCode
           ? prev.coupons.map((c) =>
               c.code === newOrder.couponCode

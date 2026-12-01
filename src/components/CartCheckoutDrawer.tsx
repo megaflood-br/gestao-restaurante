@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
@@ -21,6 +21,12 @@ import {
   PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
 import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
+import {
+  getCuratedNeighborhoodsForCity,
+  isLegacySaoPauloSeedNeighborhoods,
+  isSameCity,
+  parseStoreLocation,
+} from '@/lib/brazil-cities';
 import { getStoreAvailability } from '@/lib/store-hours';
 import type {
   Coupon,
@@ -59,10 +65,21 @@ interface CartCheckoutDrawerProps {
   onOrderCreated: (order: Order, sideEffects?: OrderCreatedSideEffects) => void;
 }
 
-function buildPixPayload(orderNumber: number, amount: number, storeName: string): string {
+function buildPixPayload(
+  orderNumber: number,
+  amount: number,
+  storeName: string,
+  storeCity?: string,
+): string {
   const cleanStore = storeName.slice(0, 20).toUpperCase().replace(/[^A-Z0-9 ]/g, '');
+  const cleanCity = (storeCity || 'BRASIL')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .slice(0, 15)
+    .toUpperCase()
+    .replace(/[^A-Z0-9 ]/g, '');
   const valStr = amount.toFixed(2);
-  return `00020126580014BR.GOV.BCB.PIX0136casadotempero@pix.com.br520400005303986540${valStr.length}${valStr}5802BR5916${cleanStore || 'CASA DO TEMPERO'}6009SAO PAULO62120508PED${orderNumber}6304A1B2`;
+  return `00020126580014BR.GOV.BCB.PIX0136casadotempero@pix.com.br520400005303986540${valStr.length}${valStr}5802BR5916${cleanStore || 'RESTAURANTE'}60${String(cleanCity.length).padStart(2, '0')}${cleanCity || 'BRASIL'}62120508PED${orderNumber}6304A1B2`;
 }
 
 export function CartCheckoutDrawer({
@@ -80,10 +97,52 @@ export function CartCheckoutDrawer({
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('entrega');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [cep, setCep] = useState('');
+  const [cepLoading, setCepLoading] = useState(false);
+  const [cepCity, setCepCity] = useState('');
+  const [cepError, setCepError] = useState('');
   const [address, setAddress] = useState('');
   const [neighborhood, setNeighborhood] = useState('');
   const [complement, setComplement] = useState('');
   const [notes, setNotes] = useState('');
+
+  const storeLoc = useMemo(() => parseStoreLocation(store), [store]);
+  const [fallbackCityNeighborhoods, setFallbackCityNeighborhoods] = useState<string[]>(
+    () => getCuratedNeighborhoodsForCity(storeLoc.city),
+  );
+
+  useEffect(() => {
+    if (!open || !storeLoc.city) return;
+    let cancelled = false;
+    const params = new URLSearchParams({ city: storeLoc.city });
+    if (storeLoc.state) params.set('uf', storeLoc.state);
+    fetch(`/api/maps/neighborhoods?${params.toString()}`)
+      .then((res) => res.json())
+      .then((data: { ok?: boolean; neighborhoods?: string[] }) => {
+        if (!cancelled && data?.ok && Array.isArray(data.neighborhoods)) {
+          setFallbackCityNeighborhoods(data.neighborhoods);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, storeLoc.city, storeLoc.state]);
+
+  const neighborhoodOptions = useMemo(() => {
+    const useStoreRules =
+      Array.isArray(store.neighborhoodFees) &&
+      store.neighborhoodFees.length > 0 &&
+      !(
+        storeLoc.city &&
+        !isSameCity(storeLoc.city, 'São Paulo') &&
+        isLegacySaoPauloSeedNeighborhoods(store.neighborhoodFees)
+      );
+    const list = useStoreRules
+      ? store.neighborhoodFees!.map((r) => r.neighborhood)
+      : fallbackCityNeighborhoods;
+    return Array.from(new Set(list.filter((n) => n.trim().length > 0)));
+  }, [store.neighborhoodFees, storeLoc.city, fallbackCityNeighborhoods]);
 
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
@@ -132,8 +191,10 @@ export function CartCheckoutDrawer({
         deliveryMode,
         neighborhood,
         distanceKm: calculatedDistanceKm,
+        destinationCity: cepCity || undefined,
+        destinationAddress: address,
       }),
-    [store, subtotal, deliveryMode, neighborhood, calculatedDistanceKm],
+    [store, subtotal, deliveryMode, neighborhood, calculatedDistanceKm, cepCity, address],
   );
 
   const deliveryFee = quote.deliveryFee;
@@ -149,13 +210,64 @@ export function CartCheckoutDrawer({
 
   if (!open) return null;
 
+  const handleLookupCep = async (rawCep: string) => {
+    const digits = rawCep.replace(/\D/g, '');
+    setCepError('');
+    if (digits.length !== 8) {
+      setCepCity('');
+      return;
+    }
+    setCepLoading(true);
+    try {
+      const res = await fetch(`/api/maps/neighborhoods?cep=${digits}`);
+      const data = (await res.json()) as {
+        ok?: boolean;
+        address?: string;
+        neighborhood?: string;
+        city?: string;
+        uf?: string;
+        error?: string;
+      };
+      if (!res.ok || !data?.ok || !data.city) {
+        setCepError(data?.error || 'CEP não encontrado.');
+        setCepCity('');
+        return;
+      }
+      setCepCity(data.city);
+      if (data.address && !address.trim()) {
+        setAddress(data.address);
+      }
+      if (data.neighborhood) {
+        setNeighborhood(data.neighborhood);
+      }
+      if (
+        storeLoc.restrictDeliveryToCity &&
+        storeLoc.city &&
+        !isSameCity(data.city, storeLoc.city)
+      ) {
+        setCepError(
+          `Entregamos apenas em ${storeLoc.formattedCity || storeLoc.city}. O CEP informado pertence a ${data.city}${data.uf ? ` (${data.uf})` : ''}.`,
+        );
+      }
+    } catch {
+      setCepError('Não foi possível consultar o CEP.');
+    } finally {
+      setCepLoading(false);
+    }
+  };
+
   const handleCalculateDistanceFee = async () => {
     if (!address.trim()) return;
     setCalculatingDistance(true);
     setDistanceNote(null);
     setDistanceOutOfRange(false);
     try {
-      const fullDest = [address.trim(), neighborhood.trim(), 'São Paulo, Brasil']
+      const fullDest = [
+        address.trim(),
+        neighborhood.trim(),
+        cepCity || storeLoc.formattedCity || storeLoc.city,
+        'Brasil',
+      ]
         .filter(Boolean)
         .join(', ');
       const res = await fetch('/api/maps/distance', {
@@ -163,6 +275,8 @@ export function CartCheckoutDrawer({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           destinationAddress: fullDest,
+          destinationCity: cepCity || undefined,
+          cep: cep || undefined,
           neighborhood: neighborhood.trim(),
           subtotal,
           deliveryMode: 'entrega',
@@ -171,7 +285,14 @@ export function CartCheckoutDrawer({
       });
       const data = await res.json();
       if (data?.ok) {
-        if (typeof data.distanceKm === 'number') {
+        if (data.cityBlocked) {
+          setCalculatedDistanceKm(null);
+          setDistanceOutOfRange(true);
+          setDistanceNote(
+            data.cityBlockedReason ||
+              `Entregamos apenas em ${storeLoc.formattedCity || storeLoc.city}.`,
+          );
+        } else if (typeof data.distanceKm === 'number') {
           setCalculatedDistanceKm(data.distanceKm);
           setCalculatedDurationMin(data.routeDurationMinutes ?? data.estimatedMinutes ?? null);
           setDistanceOutOfRange(Boolean(data.outOfRange));
@@ -215,11 +336,20 @@ export function CartCheckoutDrawer({
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitError('');
 
     if (!isStoreOpen) {
       setSubmitError(
         availability.closedReason || 'A loja está fechada no momento.',
+      );
+      return;
+    }
+
+    if (deliveryMode === 'entrega' && quote.cityBlocked) {
+      setSubmitError(
+        quote.cityBlockedReason ||
+          `Entregamos apenas em ${storeLoc.formattedCity || storeLoc.city}.`,
       );
       return;
     }
@@ -251,7 +381,11 @@ export function CartCheckoutDrawer({
           customerPhone,
           address: deliveryMode === 'retirada' ? 'Retirada no Balcão' : address,
           neighborhood:
-            deliveryMode === 'retirada' ? store.neighborhood : neighborhood,
+            deliveryMode === 'retirada'
+              ? storeLoc.neighborhood || storeLoc.city || store.neighborhood
+              : neighborhood,
+          city: deliveryMode === 'entrega' ? cepCity || storeLoc.city || undefined : undefined,
+          cep: deliveryMode === 'entrega' && cep.trim() ? cep.trim() : undefined,
           complement,
           deliveryMode,
           paymentMethod,
@@ -317,7 +451,12 @@ export function CartCheckoutDrawer({
   };
 
   const pixCode = confirmedOrder
-    ? buildPixPayload(confirmedOrder.orderNumber, confirmedOrder.total, store.name)
+    ? buildPixPayload(
+        confirmedOrder.orderNumber,
+        confirmedOrder.total,
+        store.name,
+        storeLoc.city,
+      )
     : '';
 
   return (
@@ -599,33 +738,88 @@ export function CartCheckoutDrawer({
 
               {deliveryMode === 'entrega' ? (
                 <div className="space-y-3">
-                  <div>
-                    <label
-                      htmlFor="chk-address"
-                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                    >
-                      Endereço e Número
-                    </label>
-                    <input
-                      id="chk-address"
-                      required
-                      value={address}
-                      onChange={(e) => {
-                        setAddress(e.target.value);
-                        setCalculatedDistanceKm(null);
-                        setDistanceNote(null);
-                      }}
-                      placeholder="Rua, Avenida e número"
-                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
-                    />
+                  {storeLoc.city && storeLoc.restrictDeliveryToCity && (
+                    <div className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400 shrink-0" aria-hidden="true" />
+                        <span>
+                          Entregas apenas em{' '}
+                          <strong className="text-slate-900 dark:text-white">
+                            {storeLoc.formattedCity || storeLoc.city}
+                          </strong>
+                        </span>
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-12 gap-3">
+                    <div className="col-span-5">
+                      <label
+                        htmlFor="chk-cep"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        CEP (opcional)
+                      </label>
+                      <input
+                        id="chk-cep"
+                        value={cep}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/\D/g, '').slice(0, 8);
+                          const formatted =
+                            raw.length > 5
+                              ? `${raw.slice(0, 5)}-${raw.slice(5)}`
+                              : raw;
+                          setCep(formatted);
+                          setCepError('');
+                          if (raw.length === 8) {
+                            handleLookupCep(raw);
+                          } else {
+                            setCepCity('');
+                          }
+                        }}
+                        placeholder="00000-000"
+                        className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                    <div className="col-span-7">
+                      <label
+                        htmlFor="chk-address"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Endereço e Número
+                      </label>
+                      <input
+                        id="chk-address"
+                        required
+                        value={address}
+                        onChange={(e) => {
+                          setAddress(e.target.value);
+                          setCalculatedDistanceKm(null);
+                          setDistanceNote(null);
+                        }}
+                        placeholder="Rua, Avenida e número"
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
                   </div>
+
+                  {cepLoading && (
+                    <p className="text-[11px] text-slate-500">Consultando CEP...</p>
+                  )}
+
+                  {(cepError || quote.cityBlocked) && (
+                    <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-xs font-medium text-red-700 dark:text-red-300">
+                      {cepError || quote.cityBlockedReason}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label
                         htmlFor="chk-neighborhood"
                         className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                       >
-                        Bairro
+                        Bairro{storeLoc.city ? ` (${storeLoc.city})` : ''}
                       </label>
                       <input
                         id="chk-neighborhood"
@@ -637,13 +831,17 @@ export function CartCheckoutDrawer({
                           setCalculatedDistanceKm(null);
                           setDistanceNote(null);
                         }}
-                        placeholder="Ex.: Vila Mariana"
+                        placeholder={
+                          neighborhoodOptions[0]
+                            ? `Ex.: ${neighborhoodOptions[0]}`
+                            : 'Ex.: Centro'
+                        }
                         className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                       />
-                      {store.neighborhoodFees && store.neighborhoodFees.length > 0 && (
+                      {neighborhoodOptions.length > 0 && (
                         <datalist id="chk-neighborhood-options">
-                          {store.neighborhoodFees.map((rule) => (
-                            <option key={rule.id} value={rule.neighborhood} />
+                          {neighborhoodOptions.map((nb) => (
+                            <option key={nb} value={nb} />
                           ))}
                         </datalist>
                       )}
@@ -877,12 +1075,14 @@ export function CartCheckoutDrawer({
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || (deliveryMode === 'entrega' && Boolean(quote.cityBlocked))}
                 className="flex-1 py-2.5 px-4 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg font-mono-tabular disabled:opacity-60"
               >
                 {submitting
                   ? 'Enviando Pedido...'
-                  : `Confirmar · ${formatCurrencyBRL(total)}`}
+                  : deliveryMode === 'entrega' && quote.cityBlocked
+                    ? 'Fora da cidade atendida'
+                    : `Confirmar · ${formatCurrencyBRL(total)}`}
               </button>
             </div>
           </form>
