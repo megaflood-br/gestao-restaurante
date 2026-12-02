@@ -1,10 +1,11 @@
-import type { Order } from '@/types/delivery';
+import type { Courier, CourierLiveLocation, Order } from '@/types/delivery';
 
 export type OrderRealtimeEventType =
   | 'connected'
   | 'order:created'
   | 'order:priority_alert'
-  | 'order:updated';
+  | 'order:updated'
+  | 'courier:location';
 
 export interface OrderRealtimeEvent {
   id: string;
@@ -12,6 +13,8 @@ export interface OrderRealtimeEvent {
   timestamp: string;
   order?: Order;
   activePriorityOrders?: Order[];
+  courierLocation?: CourierLiveLocation;
+  activeCourierLocations?: CourierLiveLocation[];
   message?: string;
 }
 
@@ -32,6 +35,27 @@ function getBus(): OrderRealtimeBus {
     };
   }
   return globalThis.__orderRealtimeBus;
+}
+
+const LIVE_LOCATION_STALE_MS = 1000 * 60 * 15; // 15 minutes
+
+export function getActiveCourierLocations(
+  couriers: Courier[],
+): CourierLiveLocation[] {
+  const cutoff = Date.now() - LIVE_LOCATION_STALE_MS;
+  return couriers
+    .filter((c) => {
+      if (!c.lastLocation || c.lastLocation.offline) return false;
+      const t = new Date(c.lastLocation.updatedAt).getTime();
+      return Number.isFinite(t) && t >= cutoff;
+    })
+    .map((c) => ({
+      ...c.lastLocation!,
+      courierId: c.id,
+      courierName: c.name,
+      vehicle: c.vehicle,
+      plate: c.plate,
+    }));
 }
 
 export function getActivePriorityOrders(orders: Order[]): Order[] {

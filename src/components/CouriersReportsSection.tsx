@@ -18,6 +18,7 @@ import {
   PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
 import { CourierProfileView } from '@/components/CourierProfileView';
+import { LiveFleetMap } from '@/components/LiveFleetMap';
 import type {
   Courier,
   CourierSettlement,
@@ -597,6 +598,9 @@ export function CouriersReportsSection({
               </p>
             </div>
           </section>
+
+          {/* Real-Time Motorcycle Fleet Tracking Map */}
+          <LiveFleetMap />
 
           {/* Exclusive Courier GPS Portal Link Strip */}
           <section className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col lg:flex-row lg:items-center justify-between gap-3">

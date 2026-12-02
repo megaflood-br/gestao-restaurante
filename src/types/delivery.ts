@@ -287,6 +287,20 @@ export interface Coupon {
   usageCount: number;
 }
 
+export interface CourierLiveLocation {
+  courierId: string;
+  courierName?: string;
+  vehicle?: string;
+  plate?: string;
+  lat: number;
+  lng: number;
+  accuracy?: number;
+  heading?: number | null;
+  speedKmh?: number | null;
+  updatedAt: string;
+  offline?: boolean;
+}
+
 export interface Courier {
   id: string;
   name: string;
@@ -299,6 +313,7 @@ export interface Courier {
   pixKey?: string;
   feePerDelivery?: number;
   fixedDailyPay?: number;
+  lastLocation?: CourierLiveLocation;
 }
 
 export interface CourierSettlement {

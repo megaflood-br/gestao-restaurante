@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
 import {
+  getActiveCourierLocations,
   getActivePriorityOrders,
   subscribeOrderEvents,
   type OrderRealtimeEvent,
@@ -39,6 +40,7 @@ export async function GET(request: NextRequest) {
         type: 'connected',
         timestamp: now,
         activePriorityOrders: getActivePriorityOrders(db.orders),
+        activeCourierLocations: getActiveCourierLocations(db.couriers),
       });
 
       const unsubscribe = subscribeOrderEvents((event) => {

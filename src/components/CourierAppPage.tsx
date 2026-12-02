@@ -178,6 +178,8 @@ export function CourierAppPage() {
   const [gpsActive, setGpsActive] = useState(false);
   const [driverPosition, setDriverPosition] = useState<LatLngPoint | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsLastSentAt, setGpsLastSentAt] = useState<string | null>(null);
+  const lastGpsPublishMsRef = useRef<number>(0);
 
   const [optimizedRoute, setOptimizedRoute] =
     useState<OptimizedRouteResponse | null>(null);
@@ -390,7 +392,7 @@ export function CourierAppPage() {
     if (typeof EventSource !== 'undefined') {
       try {
         es = new EventSource('/api/orders/events');
-        es.onmessage = (msg) => {
+        const applyIncomingOrder = (msg: MessageEvent) => {
           try {
             const payload = JSON.parse(msg.data) as {
               type?: string;
@@ -415,6 +417,9 @@ export function CourierAppPage() {
             // ignore malformed event
           }
         };
+        es.onmessage = applyIncomingOrder;
+        es.addEventListener('order:created', applyIncomingOrder as EventListener);
+        es.addEventListener('order:updated', applyIncomingOrder as EventListener);
       } catch {
         // SSE optional
       }
@@ -427,9 +432,21 @@ export function CourierAppPage() {
     };
   }, [syncFromStorageOrServer, router, verifyCourierSessionWithServer]);
 
-  // Browser GPS watcher when activated by courier
+  // Browser GPS watcher + live server broadcast + Screen Wake Lock when activated by courier
+  const liveCourierId = selectedCourierId || courierFallback?.id || '';
   useEffect(() => {
-    if (!gpsActive) return;
+    if (!gpsActive) {
+      setGpsLastSentAt(null);
+      if (liveCourierId) {
+        void fetch('/api/couriers/location', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ courierId: liveCourierId, clear: true }),
+        }).catch(() => {});
+      }
+      return;
+    }
+
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsError('Geolocalização não suportada neste aparelho.');
       setGpsActive(false);
@@ -437,6 +454,57 @@ export function CourierAppPage() {
     }
 
     setGpsError(null);
+    lastGpsPublishMsRef.current = 0;
+
+    // Keep screen awake on handlebar mount while live GPS tracking is active
+    let wakeLockSentinel: { release: () => Promise<void> } | null = null;
+    const requestWakeLock = async () => {
+      try {
+        const navWithWakeLock = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (navWithWakeLock.wakeLock && document.visibilityState === 'visible') {
+          wakeLockSentinel = await navWithWakeLock.wakeLock.request('screen');
+        }
+      } catch {
+        // Wake Lock is optional (unsupported browsers or low battery mode)
+      }
+    };
+    void requestWakeLock();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void requestWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const publishLocation = async (coords: GeolocationCoordinates) => {
+      if (!liveCourierId) return;
+      const now = Date.now();
+      if (now - lastGpsPublishMsRef.current < 4000) return;
+      lastGpsPublishMsRef.current = now;
+      try {
+        const res = await fetch('/api/couriers/location', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            courierId: liveCourierId,
+            lat: coords.latitude,
+            lng: coords.longitude,
+            accuracy: coords.accuracy,
+            heading: coords.heading,
+            speed: coords.speed,
+          }),
+        });
+        if (res.ok) {
+          setGpsLastSentAt(new Date().toISOString());
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         setDriverPosition({
@@ -444,20 +512,25 @@ export function CourierAppPage() {
           lng: pos.coords.longitude,
         });
         setGpsError(null);
+        void publishLocation(pos.coords);
       },
       () => {
         setGpsError(
-          'Não foi possível obter sua localização GPS. Usando endereço da loja como origem.',
+          'Não foi possível obter sua localização GPS. Verifique a permissão de localização no navegador.',
         );
         setGpsActive(false);
       },
-      { enableHighAccuracy: true, maximumAge: 8000, timeout: 10000 },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 12000 },
     );
 
     return () => {
       navigator.geolocation.clearWatch(watchId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (wakeLockSentinel) {
+        void wakeLockSentinel.release().catch(() => {});
+      }
     };
-  }, [gpsActive]);
+  }, [gpsActive, liveCourierId]);
 
   const persistState = (
     updater: (prev: DeliveryStoreState) => DeliveryStoreState,
@@ -1777,8 +1850,14 @@ export function CourierAppPage() {
                         : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                     }`}
                   >
-                    <LocateFixed className="w-4 h-4" />
-                    {gpsActive ? 'GPS Ativo' : 'Ativar GPS'}
+                    <LocateFixed
+                      className={`w-4 h-4 ${gpsActive && gpsLastSentAt ? 'animate-pulse' : ''}`}
+                    />
+                    {gpsActive
+                      ? gpsLastSentAt
+                        ? 'GPS Ao Vivo'
+                        : 'Conectando GPS...'
+                      : 'Ativar GPS Ao Vivo'}
                   </button>
                 </div>
 
@@ -2078,14 +2157,23 @@ export function CourierAppPage() {
                             <button
                               type="button"
                               onClick={() => setGpsActive((v) => !v)}
-                              title={gpsActive ? 'Desativar GPS' : 'Ativar GPS'}
-                              className={`h-9 w-9 rounded-lg inline-flex items-center justify-center transition-colors ${
+                              title={
                                 gpsActive
-                                  ? 'bg-sky-500 text-white'
-                                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                  ? 'Desativar GPS ao vivo'
+                                  : 'Ativar GPS ao vivo para rastreamento'
+                              }
+                              className={`h-9 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                                gpsActive
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
                               }`}
                             >
-                              <LocateFixed className="w-4 h-4" />
+                              <LocateFixed
+                                className={`w-4 h-4 shrink-0 ${gpsActive && gpsLastSentAt ? 'animate-pulse' : ''}`}
+                              />
+                              <span>
+                                {gpsActive ? 'GPS Ao Vivo' : 'Ativar GPS'}
+                              </span>
                             </button>
                             <button
                               type="button"

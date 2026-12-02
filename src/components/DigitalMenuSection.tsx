@@ -12,9 +12,6 @@ import {
 } from 'lucide-react';
 import {
   formatCurrencyBRL,
-  formatTimeBR,
-  ORDER_STATUS_META,
-  PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
 import {
   WEEKDAY_OPTIONS,
@@ -26,6 +23,7 @@ import {
 } from '@/lib/store-hours';
 import { ProductCustomizeModal } from '@/components/ProductCustomizeModal';
 import { CartCheckoutDrawer, type OrderCreatedSideEffects } from '@/components/CartCheckoutDrawer';
+import { CustomerLiveTrackingMap } from '@/components/CustomerLiveTrackingMap';
 import type {
   DeliveryStoreState,
   MenuItem,
@@ -51,7 +49,7 @@ export function DigitalMenuSection({
 
   const [trackOpen, setTrackOpen] = useState(false);
   const [trackInput, setTrackInput] = useState('');
-  const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
+  const [trackedOrderNumber, setTrackedOrderNumber] = useState<number | null>(null);
   const [trackError, setTrackError] = useState('');
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -59,6 +57,21 @@ export function DigitalMenuSection({
   useEffect(() => {
     const timer = setInterval(() => setNowTick(Date.now()), 30000);
     return () => clearInterval(timer);
+  }, []);
+
+  // Support direct live tracking links like /cardapio?acompanhar=1046
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const trackParam = params.get('acompanhar') || params.get('pedido');
+    if (trackParam) {
+      const num = Number(trackParam.replace(/\D/g, ''));
+      if (Number.isFinite(num) && num > 0) {
+        setTrackOpen(true);
+        setTrackInput(String(num));
+        setTrackedOrderNumber(num);
+      }
+    }
   }, []);
 
   const availability = useMemo(
@@ -136,13 +149,12 @@ export function DigitalMenuSection({
     e.preventDefault();
     setTrackError('');
     const num = Number(trackInput.replace(/\D/g, ''));
-    const found = state.orders.find((o) => o.orderNumber === num);
-    if (!found) {
-      setTrackedOrder(null);
-      setTrackError('Pedido não encontrado. Verifique o número (ex.: 1041).');
+    if (!Number.isFinite(num) || num <= 0) {
+      setTrackedOrderNumber(null);
+      setTrackError('Informe um número de pedido válido (ex.: 1046).');
       return;
     }
-    setTrackedOrder(found);
+    setTrackedOrderNumber(num);
   };
 
   return (
@@ -276,24 +288,8 @@ export function DigitalMenuSection({
             <p className="text-xs text-red-600 dark:text-red-400">{trackError}</p>
           )}
 
-          {trackedOrder && (
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 text-xs">
-              <div>
-                <p className="font-mono-tabular font-bold text-slate-900 dark:text-white">
-                  Pedido #{trackedOrder.orderNumber} · {trackedOrder.customerName}
-                </p>
-                <p className="text-slate-500 dark:text-slate-400">
-                  {PAYMENT_METHOD_LABEL[trackedOrder.paymentMethod]} · Total{' '}
-                  {formatCurrencyBRL(trackedOrder.total)} · Feito às{' '}
-                  {formatTimeBR(trackedOrder.createdAt)}
-                </p>
-              </div>
-              <span
-                className={`font-semibold ${ORDER_STATUS_META[trackedOrder.status].textClass}`}
-              >
-                {ORDER_STATUS_META[trackedOrder.status].label}
-              </span>
-            </div>
+          {trackedOrderNumber !== null && (
+            <CustomerLiveTrackingMap orderNumber={trackedOrderNumber} />
           )}
         </section>
       )}
