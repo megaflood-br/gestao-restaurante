@@ -291,6 +291,7 @@ export function ManualOrderModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           destinationAddress: fullDest,
+          destinationStreet: address.trim(),
           neighborhood: neighborhood.trim(),
           subtotal,
           deliveryMode: 'entrega',

@@ -1,8 +1,15 @@
-import { normalizeLocationText } from '@/lib/brazil-cities';
+import { BRAZIL_UFS, normalizeLocationText } from '@/lib/brazil-cities';
 
 export interface LatLng {
   lat: number;
   lng: number;
+}
+
+interface CityAnchor {
+  center: LatLng;
+  /** [west, south, east, north] padded slightly for Nominatim viewbox */
+  viewbox?: [number, number, number, number];
+  maxRadiusKm: number;
 }
 
 export interface OsrmSingleRouteResult {
@@ -43,11 +50,18 @@ export interface OsrmOptimizedTripResult {
   fallbackReason?: string;
 }
 
-// In-memory geocoding cache (respects OSM/Nominatim caching best practices)
+// In-memory geocoding caches (respects OSM/Nominatim caching best practices)
 const GEOCODE_CACHE_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+const CITY_ANCHOR_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours
+
 const geocodeCache = new Map<
   string,
   { coords: LatLng | null; cachedAt: number }
+>();
+
+const cityAnchorCache = new Map<
+  string,
+  { anchor: CityAnchor | null; cachedAt: number }
 >();
 
 export function haversineKm(a: LatLng, b: LatLng): number {
@@ -67,22 +81,314 @@ function isWithinBrazilBounds(lat: number, lng: number): boolean {
   return lat >= -34.5 && lat <= 6.0 && lng >= -74.5 && lng <= -32.0;
 }
 
+function resolveBrazilStateName(state?: string): string {
+  const raw = (state ?? '').trim();
+  if (!raw) return '';
+  const upper = raw.toUpperCase();
+  const match = BRAZIL_UFS.find((u) => u.uf === upper);
+  return match ? match.name : raw;
+}
+
 function cleanStreetForGeocoding(raw: string): string {
   return raw
-    .replace(/\b(apto?|apartamento|bloco|bl|casa|fundos|sala|lj|loja|andar)\b[^,]*/gi, '')
+    .replace(
+      /\b(apto?|apartamento|bloco|bl|casa|fundos|sala|lj|loja|andar)\b[^,]*/gi,
+      '',
+    )
     .replace(/\([^)]*\)/g, '')
     .replace(/\s+/g, ' ')
     .replace(/,\s*,/g, ',')
+    .replace(/,\s*$/, '')
     .trim();
+}
+
+function stripStreetHouseNumber(street: string): string {
+  return street
+    .replace(/,\s*(n[°ºo.]?\s*)?\d+[a-z]?\b.*$/i, '')
+    .replace(/\s+(n[°ºo.]?\s*)?\d+[a-z]?\s*$/i, '')
+    .trim();
+}
+
+function extractPureStreet(
+  rawStreet: string | undefined,
+  neighborhood?: string,
+  city?: string,
+): string {
+  if (!rawStreet) return '';
+  let cleaned = cleanStreetForGeocoding(rawStreet);
+  // Remove trailing Brasil / state / city / neighborhood if caller passed a composite string
+  cleaned = cleaned.replace(/,\s*brasil\s*$/i, '').trim();
+  if (city) {
+    const escapedCity = city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    cleaned = cleaned
+      .replace(new RegExp(`,?\\s*${escapedCity}(\\s*[-,/]\\s*[a-z]{2})?\\s*$`, 'i'), '')
+      .trim();
+  }
+  if (neighborhood) {
+    const escapedNeigh = neighborhood.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    cleaned = cleaned
+      .replace(new RegExp(`,\\s*${escapedNeigh}\\s*$`, 'i'), '')
+      .trim();
+  }
+  return cleaned.replace(/,\s*$/, '').trim();
+}
+
+function municipalityMatches(candidate: string, normCity: string): boolean {
+  const normCandidate = normalizeLocationText(candidate);
+  if (!normCandidate || !normCity) return false;
+  if (normCandidate === normCity) return true;
+  if (normCity.length >= 4 && normCandidate.length >= 4) {
+    return (
+      normCandidate.includes(normCity) || normCity.includes(normCandidate)
+    );
+  }
+  return false;
+}
+
+function isCandidateValidForCity(params: {
+  point: LatLng;
+  municipalityNames: string[];
+  cityHint?: string;
+  anchor?: CityAnchor | null;
+}): boolean {
+  const { point, municipalityNames, cityHint, anchor } = params;
+  if (!isWithinBrazilBounds(point.lat, point.lng)) return false;
+  if (!cityHint) return true;
+
+  const normCity = normalizeLocationText(cityHint);
+  const nonEmptyCities = municipalityNames.filter((v) => Boolean(v?.trim()));
+
+  // Hard geographic guard: never accept coordinates far outside the target city
+  if (anchor) {
+    const distFromCityCenter = haversineKm(point, anchor.center);
+    if (distFromCityCenter > anchor.maxRadiusKm) {
+      return false;
+    }
+  }
+
+  // Hard municipality guard: if the geocoder identifies a city/municipality, it MUST match cityHint
+  if (nonEmptyCities.length > 0) {
+    return nonEmptyCities.some((name) => municipalityMatches(name, normCity));
+  }
+
+  // When geocoder omits municipality metadata (e.g. a suburb/street polygon), require anchor proximity
+  return Boolean(anchor);
+}
+
+async function getCityAnchor(
+  city?: string,
+  state?: string,
+): Promise<CityAnchor | null> {
+  const cleanCity = (city ?? '').trim();
+  if (!cleanCity) return null;
+
+  const cacheKey = normalizeLocationText(`${cleanCity}|${state ?? ''}`);
+  const cached = cityAnchorCache.get(cacheKey);
+  if (cached && Date.now() - cached.cachedAt < CITY_ANCHOR_TTL_MS) {
+    return cached.anchor;
+  }
+
+  const normCity = normalizeLocationText(cleanCity);
+  const stateName = resolveBrazilStateName(state);
+
+  // 1) Try Nominatim structured city search (gives exact center + boundingbox)
+  try {
+    const params = new URLSearchParams({
+      format: 'json',
+      addressdetails: '1',
+      countrycodes: 'br',
+      limit: '5',
+      city: cleanCity,
+      country: 'Brasil',
+    });
+    if (stateName) params.set('state', stateName);
+
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?${params.toString()}`,
+      {
+        headers: {
+          Accept: 'application/json',
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+          'User-Agent': 'MarmitariaDeliveryOSM/1.0 (local-delivery-routing)',
+        },
+        signal: AbortSignal.timeout(4500),
+      },
+    );
+
+    if (res.ok) {
+      const rows = (await res.json()) as Array<{
+        lat?: string;
+        lon?: string;
+        boundingbox?: [string, string, string, string];
+        class?: string;
+        type?: string;
+        display_name?: string;
+        address?: {
+          city?: string;
+          town?: string;
+          municipality?: string;
+          village?: string;
+          state?: string;
+        };
+      }>;
+
+      if (Array.isArray(rows) && rows.length > 0) {
+        const picked =
+          rows.find((r) => {
+            const names = [
+              r.address?.city,
+              r.address?.town,
+              r.address?.municipality,
+              r.address?.village,
+            ].filter(Boolean) as string[];
+            const cityOk =
+              names.length > 0
+                ? names.some((n) => municipalityMatches(n, normCity))
+                : normalizeLocationText(r.display_name ?? '').includes(normCity);
+            const isAdmin =
+              r.class === 'boundary' ||
+              r.type === 'administrative' ||
+              r.type === 'city' ||
+              r.type === 'town' ||
+              r.type === 'municipality';
+            return cityOk && isAdmin;
+          }) ??
+          rows.find((r) => {
+            const names = [
+              r.address?.city,
+              r.address?.town,
+              r.address?.municipality,
+              r.address?.village,
+            ].filter(Boolean) as string[];
+            return names.some((n) => municipalityMatches(n, normCity));
+          }) ??
+          rows[0];
+
+        const lat = Number(picked?.lat);
+        const lng = Number(picked?.lon);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && isWithinBrazilBounds(lat, lng)) {
+          let viewbox: [number, number, number, number] | undefined;
+          let maxRadiusKm = 32;
+
+          if (Array.isArray(picked.boundingbox) && picked.boundingbox.length === 4) {
+            const south = Number(picked.boundingbox[0]);
+            const north = Number(picked.boundingbox[1]);
+            const west = Number(picked.boundingbox[2]);
+            const east = Number(picked.boundingbox[3]);
+            if (
+              Number.isFinite(south) &&
+              Number.isFinite(north) &&
+              Number.isFinite(west) &&
+              Number.isFinite(east)
+            ) {
+              const pad = 0.04;
+              viewbox = [west - pad, south - pad, east + pad, north + pad];
+              const diagKm = haversineKm(
+                { lat: south, lng: west },
+                { lat: north, lng: east },
+              );
+              maxRadiusKm = Math.min(65, Math.max(24, Math.ceil(diagKm / 2 + 10)));
+            }
+          }
+
+          const anchor: CityAnchor = {
+            center: { lat, lng },
+            viewbox,
+            maxRadiusKm,
+          };
+          cityAnchorCache.set(cacheKey, { anchor, cachedAt: Date.now() });
+          return anchor;
+        }
+      }
+    }
+  } catch {
+    // Fall through to Photon city lookup
+  }
+
+  // 2) Fallback: Photon city lookup
+  try {
+    const q = stateName
+      ? `${cleanCity}, ${stateName}, Brasil`
+      : `${cleanCity}, Brasil`;
+    const res = await fetch(
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5`,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'MarmitariaDeliveryOSM/1.0',
+        },
+        signal: AbortSignal.timeout(4000),
+      },
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        features?: Array<{
+          geometry?: { coordinates?: [number, number] };
+          properties?: {
+            countrycode?: string;
+            name?: string;
+            city?: string;
+            town?: string;
+            municipality?: string;
+            osm_value?: string;
+          };
+        }>;
+      };
+      const feature = (data.features ?? []).find((f) => {
+        const coords = f.geometry?.coordinates;
+        if (!coords || coords.length < 2) return false;
+        const [lng, lat] = coords;
+        if (!isWithinBrazilBounds(lat, lng)) return false;
+        const cc = (f.properties?.countrycode ?? '').toUpperCase();
+        if (cc && cc !== 'BR') return false;
+        const names = [
+          f.properties?.city,
+          f.properties?.town,
+          f.properties?.municipality,
+          f.properties?.name,
+        ].filter(Boolean) as string[];
+        return names.some((n) => municipalityMatches(n, normCity));
+      });
+
+      if (feature?.geometry?.coordinates) {
+        const [lng, lat] = feature.geometry.coordinates;
+        const pad = 0.22;
+        const anchor: CityAnchor = {
+          center: { lat, lng },
+          viewbox: [lng - pad, lat - pad, lng + pad, lat + pad],
+          maxRadiusKm: 32,
+        };
+        cityAnchorCache.set(cacheKey, { anchor, cachedAt: Date.now() });
+        return anchor;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  cityAnchorCache.set(cacheKey, {
+    anchor: null,
+    cachedAt: Date.now() - CITY_ANCHOR_TTL_MS + 1000 * 60 * 5,
+  });
+  return null;
 }
 
 async function queryPhoton(
   query: string,
   cityHint?: string,
+  anchor?: CityAnchor | null,
 ): Promise<LatLng | null> {
   try {
-    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=5`;
-    const res = await fetch(url, {
+    const params = new URLSearchParams({
+      q: query,
+      limit: '6',
+    });
+    if (anchor) {
+      params.set('lat', String(anchor.center.lat));
+      params.set('lon', String(anchor.center.lng));
+    }
+
+    const res = await fetch(`https://photon.komoot.io/api/?${params.toString()}`, {
       headers: {
         Accept: 'application/json',
         'User-Agent': 'MarmitariaDeliveryOSM/1.0',
@@ -101,6 +407,7 @@ async function queryPhoton(
           municipality?: string;
           state?: string;
           name?: string;
+          osm_value?: string;
         };
       }>;
     };
@@ -116,72 +423,136 @@ async function queryPhoton(
 
     if (features.length === 0) return null;
 
-    if (cityHint) {
-      const normCity = normalizeLocationText(cityHint);
-      const cityMatched = features.find((f) => {
-        const props = f.properties ?? {};
-        const candidates = [
-          props.city,
-          props.town,
-          props.municipality,
-          props.county,
-          props.name,
-        ]
-          .filter(Boolean)
-          .map((v) => normalizeLocationText(v!));
-        return candidates.some(
-          (c) => c === normCity || c.includes(normCity) || normCity.includes(c),
-        );
-      });
-      if (cityMatched?.geometry?.coordinates) {
-        const [lng, lat] = cityMatched.geometry.coordinates;
-        return { lat, lng };
+    for (const f of features) {
+      const [lng, lat] = f.geometry!.coordinates!;
+      const props = f.properties ?? {};
+      const point: LatLng = { lat, lng };
+
+      const isAdminPlace =
+        props.osm_value === 'city' ||
+        props.osm_value === 'town' ||
+        props.osm_value === 'municipality' ||
+        props.osm_value === 'village' ||
+        props.osm_value === 'administrative';
+
+      const municipalityNames = [
+        props.city,
+        props.town,
+        props.municipality,
+        props.county,
+        isAdminPlace ? props.name : undefined,
+      ].filter(Boolean) as string[];
+
+      if (
+        isCandidateValidForCity({
+          point,
+          municipalityNames,
+          cityHint,
+          anchor,
+        })
+      ) {
+        return point;
       }
     }
 
-    const [lng, lat] = features[0].geometry!.coordinates!;
-    return { lat, lng };
+    // Strict: never return a result from another city!
+    return null;
   } catch {
     return null;
   }
 }
 
-async function queryNominatim(
-  query: string,
-  cityHint?: string,
-): Promise<LatLng | null> {
+async function queryNominatim(params: {
+  query?: string;
+  structured?: {
+    street?: string;
+    postalcode?: string;
+    city?: string;
+    state?: string;
+  };
+  cityHint?: string;
+  anchor?: CityAnchor | null;
+}): Promise<LatLng | null> {
+  const { query, structured, cityHint, anchor } = params;
   try {
-    const url = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=br&limit=3&q=${encodeURIComponent(query)}`;
-    const res = await fetch(url, {
-      headers: {
-        Accept: 'application/json',
-        'Accept-Language': 'pt-BR,pt;q=0.9',
-        'User-Agent': 'MarmitariaDeliveryOSM/1.0 (local-delivery-routing)',
-      },
-      signal: AbortSignal.timeout(5000),
+    const search = new URLSearchParams({
+      format: 'json',
+      addressdetails: '1',
+      countrycodes: 'br',
+      limit: '5',
     });
+
+    if (structured) {
+      if (structured.street) search.set('street', structured.street);
+      if (structured.postalcode) search.set('postalcode', structured.postalcode);
+      if (structured.city) search.set('city', structured.city);
+      if (structured.state) search.set('state', structured.state);
+      search.set('country', 'Brasil');
+    } else if (query) {
+      search.set('q', query);
+    } else {
+      return null;
+    }
+
+    if (anchor?.viewbox) {
+      const [west, south, east, north] = anchor.viewbox;
+      search.set('viewbox', `${west},${north},${east},${south}`);
+      search.set('bounded', '1');
+    }
+
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?${search.toString()}`,
+      {
+        headers: {
+          Accept: 'application/json',
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+          'User-Agent': 'MarmitariaDeliveryOSM/1.0 (local-delivery-routing)',
+        },
+        signal: AbortSignal.timeout(5000),
+      },
+    );
     if (!res.ok) return null;
     const rows = (await res.json()) as Array<{
       lat?: string;
       lon?: string;
       display_name?: string;
+      address?: {
+        city?: string;
+        town?: string;
+        municipality?: string;
+        village?: string;
+        county?: string;
+      };
     }>;
     if (!Array.isArray(rows) || rows.length === 0) return null;
 
-    let best = rows[0];
-    if (cityHint) {
-      const normCity = normalizeLocationText(cityHint);
-      const match = rows.find((r) =>
-        normalizeLocationText(r.display_name ?? '').includes(normCity),
-      );
-      if (match) best = match;
+    for (const row of rows) {
+      const lat = Number(row.lat);
+      const lng = Number(row.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      const point: LatLng = { lat, lng };
+      const addr = row.address ?? {};
+      const municipalityNames = [
+        addr.city,
+        addr.town,
+        addr.municipality,
+        addr.village,
+      ].filter(Boolean) as string[];
+
+      if (
+        isCandidateValidForCity({
+          point,
+          municipalityNames,
+          cityHint,
+          anchor,
+        })
+      ) {
+        return point;
+      }
     }
 
-    const lat = Number(best.lat);
-    const lng = Number(best.lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    if (!isWithinBrazilBounds(lat, lng)) return null;
-    return { lat, lng };
+    // Strict: never return a result from another city!
+    return null;
   } catch {
     return null;
   }
@@ -194,59 +565,154 @@ export async function geocodeAddressFree(
     neighborhood?: string;
     city?: string;
     state?: string;
+    cep?: string;
+    allowCityCenterFallback?: boolean;
   },
 ): Promise<LatLng | null> {
   const cleanFull = fullAddress.trim();
-  if (!cleanFull) return null;
+  const cepDigits = (options?.cep ?? '').replace(/\D/g, '');
+  if (!cleanFull && cepDigits.length !== 8 && !options?.neighborhood?.trim()) {
+    return null;
+  }
+
+  const cityHint = options?.city?.trim() || undefined;
+  const stateName = resolveBrazilStateName(options?.state);
+  const cityLabel =
+    cityHint && options?.state
+      ? `${cityHint}, ${options.state.trim().toUpperCase()}`
+      : cityHint || '';
 
   const cacheKey = normalizeLocationText(
-    `${cleanFull}|${options?.city ?? ''}|${options?.state ?? ''}`,
+    `${cleanFull}|${options?.street ?? ''}|${options?.neighborhood ?? ''}|${cityHint ?? ''}|${options?.state ?? ''}|${cepDigits}|${options?.allowCityCenterFallback ? '1' : '0'}`,
   );
   const cached = geocodeCache.get(cacheKey);
   if (cached && Date.now() - cached.cachedAt < GEOCODE_CACHE_TTL_MS) {
     return cached.coords;
   }
 
-  const cityHint = options?.city?.trim() || undefined;
-  const cityLabel =
-    options?.city && options?.state
-      ? `${options.city}, ${options.state}`
-      : options?.city || '';
+  // Anchor geocoding tightly to the target city bounding box + center
+  const anchor = cityHint ? await getCityAnchor(cityHint, options?.state) : null;
 
-  const candidateQueries: string[] = [cleanFull];
+  const pureStreet = extractPureStreet(
+    options?.street || cleanFull,
+    options?.neighborhood,
+    cityHint,
+  );
+  const streetNoNumber = pureStreet ? stripStreetHouseNumber(pureStreet) : '';
 
+  const saveAndReturn = (coords: LatLng): LatLng => {
+    geocodeCache.set(cacheKey, { coords, cachedAt: Date.now() });
+    return coords;
+  };
+
+  // Phase 1: Street-level search via fast Photon (biased + strictly locked to city)
+  const streetQueries: string[] = [];
+  const pushUnique = (list: string[], q: string) => {
+    const t = q.trim();
+    if (t && !list.includes(t)) list.push(t);
+  };
+
+  if (cleanFull) pushUnique(streetQueries, cleanFull);
   const simplifiedFull = cleanStreetForGeocoding(cleanFull);
   if (simplifiedFull && simplifiedFull !== cleanFull) {
-    candidateQueries.push(simplifiedFull);
+    pushUnique(streetQueries, simplifiedFull);
+  }
+  if (pureStreet && cityLabel) {
+    pushUnique(streetQueries, `${pureStreet}, ${cityLabel}, Brasil`);
+  }
+  if (streetNoNumber && streetNoNumber !== pureStreet && cityLabel) {
+    pushUnique(streetQueries, `${streetNoNumber}, ${cityLabel}, Brasil`);
   }
 
-  // Try street + city without neighborhood (Nominatim/Photon often match better without noisy neighborhood names)
-  if (options?.street && cityLabel) {
-    const streetOnly = `${cleanStreetForGeocoding(options.street)}, ${cityLabel}, Brasil`;
-    if (!candidateQueries.includes(streetOnly)) {
-      candidateQueries.push(streetOnly);
+  for (const q of streetQueries) {
+    const coords = await queryPhoton(q, cityHint, anchor);
+    if (coords) return saveAndReturn(coords);
+  }
+
+  // Phase 2: Street-level structured Nominatim search (bounded strictly to city viewbox)
+  if (pureStreet && cityHint) {
+    const nomStreet = await queryNominatim({
+      structured: {
+        street: pureStreet,
+        city: cityHint,
+        state: stateName || undefined,
+      },
+      cityHint,
+      anchor,
+    });
+    if (nomStreet) return saveAndReturn(nomStreet);
+
+    if (streetNoNumber && streetNoNumber !== pureStreet) {
+      const nomStreetNoNum = await queryNominatim({
+        structured: {
+          street: streetNoNumber,
+          city: cityHint,
+          state: stateName || undefined,
+        },
+        cityHint,
+        anchor,
+      });
+      if (nomStreetNoNum) return saveAndReturn(nomStreetNoNum);
+    }
+  } else if (cleanFull) {
+    const nomFree = await queryNominatim({
+      query: cleanFull,
+      cityHint,
+      anchor,
+    });
+    if (nomFree) return saveAndReturn(nomFree);
+  }
+
+  // Phase 3: CEP lookup (very accurate in Brazil when street number/name differs in OSM)
+  if (cepDigits.length === 8) {
+    const cepFormatted = `${cepDigits.slice(0, 5)}-${cepDigits.slice(5)}`;
+    const cepQuery = cityLabel
+      ? `${cepFormatted}, ${cityLabel}, Brasil`
+      : `${cepFormatted}, Brasil`;
+    const photonCep = await queryPhoton(cepQuery, cityHint, anchor);
+    if (photonCep) return saveAndReturn(photonCep);
+
+    const nomCep = await queryNominatim({
+      structured: {
+        postalcode: cepFormatted,
+        city: cityHint,
+        state: stateName || undefined,
+      },
+      cityHint,
+      anchor,
+    });
+    if (nomCep) return saveAndReturn(nomCep);
+  }
+
+  // Phase 4: Neighborhood + City fallback (keeps pin accurately inside the right neighborhood)
+  const rawNeighborhood = (options?.neighborhood ?? '').trim();
+  if (rawNeighborhood && cityLabel) {
+    const neighVariants: string[] = [rawNeighborhood];
+    const simplifiedNeigh = rawNeighborhood
+      .replace(/\b(das|dos|da|do|de)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (simplifiedNeigh && simplifiedNeigh !== rawNeighborhood) {
+      neighVariants.push(simplifiedNeigh);
+    }
+
+    for (const neigh of neighVariants) {
+      const neighQuery = `${neigh}, ${cityLabel}, Brasil`;
+      const photonNeigh = await queryPhoton(neighQuery, cityHint, anchor);
+      if (photonNeigh) return saveAndReturn(photonNeigh);
+
+      const nomNeigh = await queryNominatim({
+        query: neighQuery,
+        cityHint,
+        anchor,
+      });
+      if (nomNeigh) return saveAndReturn(nomNeigh);
     }
   }
 
-  // Try neighborhood + city as fallback so pin still lands in the right area of town
-  if (options?.neighborhood && cityLabel) {
-    const neighOnly = `${options.neighborhood}, ${cityLabel}, Brasil`;
-    if (!candidateQueries.includes(neighOnly)) {
-      candidateQueries.push(neighOnly);
-    }
-  }
-
-  for (const q of candidateQueries) {
-    const photonCoords = await queryPhoton(q, cityHint);
-    if (photonCoords) {
-      geocodeCache.set(cacheKey, { coords: photonCoords, cachedAt: Date.now() });
-      return photonCoords;
-    }
-    const nomCoords = await queryNominatim(q, cityHint);
-    if (nomCoords) {
-      geocodeCache.set(cacheKey, { coords: nomCoords, cachedAt: Date.now() });
-      return nomCoords;
-    }
+  // Phase 5: Optional city center anchor (for store origin safety only)
+  if (options?.allowCityCenterFallback && anchor) {
+    return saveAndReturn(anchor.center);
   }
 
   // Cache negative result briefly (5 min)
@@ -405,6 +871,7 @@ export async function computeOsrmOptimizedTrip(params: {
       neighborhood: storeNeighborhood,
       city: storeCity,
       state: storeState,
+      allowCityCenterFallback: true,
     }));
 
   // Geocode stops in small parallel batches of 3 for speed + courtesy

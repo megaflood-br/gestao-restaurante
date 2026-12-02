@@ -275,6 +275,7 @@ export function CartCheckoutDrawer({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           destinationAddress: fullDest,
+          destinationStreet: address.trim(),
           destinationCity: cepCity || undefined,
           cep: cep || undefined,
           neighborhood: neighborhood.trim(),

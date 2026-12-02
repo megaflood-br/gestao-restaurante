@@ -348,10 +348,13 @@ export async function POST(request: NextRequest) {
       db.store.evolution.autoNotifyOnStatus &&
       !isPhoneOptedOut(db.store.evolution, newOrder.customerPhone)
     ) {
+      const storeName = db.store.name?.trim() || 'nossa loja';
       const msg = db.store.evolution.templates.pendente
-        .replace('{cliente}', newOrder.customerName)
-        .replace('{numero}', String(newOrder.orderNumber))
-        .replace('{total}', formatCurrencyBRL(newOrder.total));
+        .replace(/Casa do Tempero(?:\s*[—-]\s*Cozinha Executiva)?/gi, storeName)
+        .replace(/\{loja\}/g, storeName)
+        .replace(/\{cliente\}/g, newOrder.customerName)
+        .replace(/\{numero\}/g, String(newOrder.orderNumber))
+        .replace(/\{total\}/g, formatCurrencyBRL(newOrder.total));
 
       const env = getEvolutionEnvConfig();
       let dispatchStatus: 'enviada' | 'simulada' | 'erro' = 'simulada';
@@ -549,14 +552,28 @@ export async function PATCH(request: NextRequest) {
         const templateKey = body.status;
         const rawTemplate = db.store.evolution.templates[templateKey];
         if (rawTemplate) {
+          const storeName = db.store.name?.trim() || 'nossa loja';
           const courierName =
             db.couriers.find((c) => c.id === order.courierId)?.name ??
             'nosso entregador';
-          const msg = rawTemplate
-            .replace('{cliente}', order.customerName)
-            .replace('{numero}', String(order.orderNumber))
-            .replace('{total}', formatCurrencyBRL(order.total))
-            .replace('{entregador}', courierName);
+          let msg = rawTemplate
+            .replace(/Casa do Tempero(?:\s*[—-]\s*Cozinha Executiva)?/gi, storeName)
+            .replace(/\{loja\}/g, storeName)
+            .replace(/\{cliente\}/g, order.customerName)
+            .replace(/\{numero\}/g, String(order.orderNumber))
+            .replace(/\{total\}/g, formatCurrencyBRL(order.total))
+            .replace(/\{entregador\}/g, courierName);
+
+          if (
+            body.status === 'pronto' &&
+            order.deliveryMode === 'retirada' &&
+            msg.includes('Logo sairá para entrega')
+          ) {
+            msg = msg.replace(
+              'Logo sairá para entrega.',
+              'Já pode passar para retirar no balcão!',
+            );
+          }
 
           const env = getEvolutionEnvConfig();
           let dispatchStatus: 'enviada' | 'simulada' | 'erro' = 'simulada';

@@ -61,9 +61,9 @@ export const INITIAL_DELIVERY_STATE: DeliveryStoreState = {
       optOutPhones: [],
       templates: {
         boasVindas:
-          'Olá, {cliente}! Bem-vindo à Casa do Tempero. Faça seu pedido rapidinho pelo nosso cardápio digital: {link_cardapio}',
+          'Olá, {cliente}! Bem-vindo à {loja}. Faça seu pedido rapidinho pelo nosso cardápio digital: {link_cardapio}',
         pendente:
-          'Recebemos seu pedido #{numero} na Casa do Tempero! Valor total: {total}. Em instantes confirmaremos na cozinha.',
+          'Recebemos seu pedido #{numero} na {loja}! Valor total: {total}. Em instantes confirmaremos na cozinha.',
         preparo:
           'Boas notícias, {cliente}! Seu pedido #{numero} já está em preparo na nossa cozinha.',
         pronto:
@@ -71,7 +71,7 @@ export const INITIAL_DELIVERY_STATE: DeliveryStoreState = {
         entrega:
           'Saiu para entrega! O entregador {entregador} está a caminho com seu pedido #{numero}.',
         finalizado:
-          'Pedido #{numero} entregue! Obrigado por pedir na Casa do Tempero. Bom apetite!',
+          'Pedido #{numero} entregue! Obrigado por pedir na {loja}. Bom apetite!',
       },
     },
   },

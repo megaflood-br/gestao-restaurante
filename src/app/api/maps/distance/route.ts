@@ -12,6 +12,7 @@ import type { DeliveryMode, StoreSettings } from '@/types/delivery';
 interface DistanceRequestBody {
   originAddress?: string;
   destinationAddress?: string;
+  destinationStreet?: string;
   destinationCity?: string;
   cep?: string;
   originCoords?: { lat: number; lng: number };
@@ -24,7 +25,7 @@ interface DistanceRequestBody {
 
 async function resolveCityFromCep(
   cep?: string,
-): Promise<{ city: string; uf: string } | null> {
+): Promise<{ city: string; uf: string; street?: string; neighborhood?: string } | null> {
   const digits = (cep ?? '').replace(/\D/g, '');
   if (digits.length !== 8) return null;
   try {
@@ -36,9 +37,16 @@ async function resolveCityFromCep(
       erro?: boolean;
       localidade?: string;
       uf?: string;
+      logradouro?: string;
+      bairro?: string;
     };
     if (data.erro || !data.localidade) return null;
-    return { city: data.localidade, uf: (data.uf ?? '').toUpperCase() };
+    return {
+      city: data.localidade,
+      uf: (data.uf ?? '').toUpperCase(),
+      street: data.logradouro?.trim() || undefined,
+      neighborhood: data.bairro?.trim() || undefined,
+    };
   } catch {
     return null;
   }
@@ -61,8 +69,8 @@ export async function POST(request: NextRequest) {
     ].filter(Boolean);
 
     const originAddress = body.originAddress?.trim() || originParts.join(', ');
-    const rawDestStreet = body.destinationAddress?.trim() || '';
-    let destinationAddress = rawDestStreet;
+    const rawDestAddress = body.destinationAddress?.trim() || '';
+    let destinationAddress = rawDestAddress;
 
     const deliveryMode: DeliveryMode = body.deliveryMode ?? 'entrega';
     const subtotal = Math.max(0, Number(body.subtotal) || 0);
@@ -78,12 +86,21 @@ export async function POST(request: NextRequest) {
 
     // Validate destination city (explicit, via CEP, or detected in address text)
     let resolvedDestCity = body.destinationCity?.trim() || '';
-    if (!resolvedDestCity && body.cep) {
+    let cepCityName = '';
+    let cepUf = '';
+    let cepStreet: string | undefined;
+    let cepNeighborhood: string | undefined;
+
+    if (body.cep) {
       const cepInfo = await resolveCityFromCep(body.cep);
       if (cepInfo?.city) {
-        resolvedDestCity = cepInfo.uf
-          ? `${cepInfo.city} (${cepInfo.uf})`
-          : cepInfo.city;
+        cepCityName = cepInfo.city;
+        cepUf = cepInfo.uf;
+        cepStreet = cepInfo.street;
+        cepNeighborhood = cepInfo.neighborhood;
+        if (!resolvedDestCity) {
+          resolvedDestCity = cepInfo.city;
+        }
         if (
           storeLoc.restrictDeliveryToCity &&
           storeLoc.city &&
@@ -93,7 +110,7 @@ export async function POST(request: NextRequest) {
             store,
             subtotal,
             deliveryMode,
-            neighborhood: body.neighborhood,
+            neighborhood: body.neighborhood || cepNeighborhood,
             destinationCity: cepInfo.city,
             destinationAddress,
           });
@@ -125,7 +142,7 @@ export async function POST(request: NextRequest) {
           store,
           subtotal,
           deliveryMode,
-          neighborhood: body.neighborhood,
+          neighborhood: body.neighborhood || cepNeighborhood,
           destinationCity: blockedCity,
           destinationAddress,
         });
@@ -146,7 +163,7 @@ export async function POST(request: NextRequest) {
       ) {
         destinationAddress = [
           destinationAddress,
-          body.neighborhood?.trim(),
+          (body.neighborhood || cepNeighborhood)?.trim(),
           storeLoc.formattedCity || storeLoc.city,
           'Brasil',
         ]
@@ -155,6 +172,21 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Determine target city/state for destination geocoding
+    const cleanedExplicitCity = body.destinationCity
+      ?.replace(/\s*\([A-Za-z]{2}\)\s*$/, '')
+      .trim();
+    const destGeoCity = storeLoc.restrictDeliveryToCity
+      ? storeLoc.city
+      : cepCityName || cleanedExplicitCity || storeLoc.city;
+    const destGeoState = storeLoc.restrictDeliveryToCity
+      ? storeLoc.state
+      : cepUf || storeLoc.state;
+    const effectiveDestStreet =
+      body.destinationStreet?.trim() || cepStreet || rawDestAddress;
+    const effectiveDestNeighborhood =
+      body.neighborhood?.trim() || cepNeighborhood || undefined;
+
     let distanceKm: number | null = null;
     let routeDurationMinutes: number | null = null;
     let destinationLat: number | undefined;
@@ -162,7 +194,12 @@ export async function POST(request: NextRequest) {
     let usedOsrm = false;
     let apiError: string | undefined;
 
-    if (destinationAddress || (body.destinationCoords && body.originCoords)) {
+    if (
+      destinationAddress ||
+      body.cep ||
+      effectiveDestNeighborhood ||
+      (body.destinationCoords && body.originCoords)
+    ) {
       try {
         const [originCoords, destCoords] = await Promise.all([
           body.originCoords
@@ -172,14 +209,16 @@ export async function POST(request: NextRequest) {
                 neighborhood: storeLoc.neighborhood,
                 city: storeLoc.city,
                 state: storeLoc.state,
+                allowCityCenterFallback: true,
               }),
           body.destinationCoords
             ? Promise.resolve(body.destinationCoords)
             : geocodeAddressFree(destinationAddress, {
-                street: rawDestStreet,
-                neighborhood: body.neighborhood,
-                city: storeLoc.city,
-                state: storeLoc.state,
+                street: effectiveDestStreet,
+                neighborhood: effectiveDestNeighborhood,
+                city: destGeoCity,
+                state: destGeoState,
+                cep: body.cep,
               }),
         ]);
 

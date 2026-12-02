@@ -543,9 +543,21 @@ export function inferUfFromCityName(city?: string): string {
   return getCuratedCityEntry(city)?.uf ?? '';
 }
 
+function stripTrailingUf(city: string): string {
+  const trimmed = city.trim();
+  const match = trimmed.match(/^(.*?)(?:\s*\(([A-Za-z]{2})\)|\s*[-/,]\s*([A-Za-z]{2}))\s*$/);
+  if (match) {
+    const uf = (match[2] || match[3] || '').toUpperCase();
+    if (VALID_UF_SET.has(uf) && match[1].trim()) {
+      return match[1].trim();
+    }
+  }
+  return trimmed;
+}
+
 export function isSameCity(cityA?: string, cityB?: string): boolean {
-  const a = normalizeLocationText(cityA ?? '');
-  const b = normalizeLocationText(cityB ?? '');
+  const a = normalizeLocationText(stripTrailingUf(cityA ?? ''));
+  const b = normalizeLocationText(stripTrailingUf(cityB ?? ''));
   if (!a || !b) return false;
   return a === b;
 }
