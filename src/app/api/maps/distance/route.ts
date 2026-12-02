@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDeliveryStore, getGoogleMapsApiKey } from '@/lib/server-store';
+import { getDeliveryStore } from '@/lib/server-store';
 import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
 import {
   detectForeignCityInText,
   isSameCity,
   parseStoreLocation,
 } from '@/lib/brazil-cities';
+import { computeOsrmRoute, geocodeAddressFree } from '@/lib/osm-routing';
 import type { DeliveryMode, StoreSettings } from '@/types/delivery';
 
 interface DistanceRequestBody {
@@ -19,29 +20,6 @@ interface DistanceRequestBody {
   subtotal?: number;
   deliveryMode?: DeliveryMode;
   storeOverride?: Partial<StoreSettings>;
-}
-
-interface RoutesApiResponse {
-  routes?: Array<{
-    distanceMeters?: number;
-    duration?: string;
-    legs?: Array<{
-      startLocation?: { latLng?: { latitude: number; longitude: number } };
-      endLocation?: { latLng?: { latitude: number; longitude: number } };
-    }>;
-  }>;
-  error?: {
-    code?: number;
-    status?: string;
-    message?: string;
-  };
-}
-
-function parseDurationMinutes(durationStr?: string): number | null {
-  if (!durationStr) return null;
-  const match = durationStr.match(/^(\d+(?:\.\d+)?)s$/);
-  if (!match) return null;
-  return Math.max(1, Math.round(Number(match[1]) / 60));
 }
 
 async function resolveCityFromCep(
@@ -83,7 +61,8 @@ export async function POST(request: NextRequest) {
     ].filter(Boolean);
 
     const originAddress = body.originAddress?.trim() || originParts.join(', ');
-    let destinationAddress = body.destinationAddress?.trim() || '';
+    const rawDestStreet = body.destinationAddress?.trim() || '';
+    let destinationAddress = rawDestStreet;
 
     const deliveryMode: DeliveryMode = body.deliveryMode ?? 'entrega';
     const subtotal = Math.max(0, Number(body.subtotal) || 0);
@@ -123,6 +102,7 @@ export async function POST(request: NextRequest) {
             distanceKm: null,
             routeDurationMinutes: null,
             usedGoogleRoutes: false,
+            usedOsrm: false,
             ...blockedQuote,
           });
         }
@@ -154,6 +134,7 @@ export async function POST(request: NextRequest) {
           distanceKm: null,
           routeDurationMinutes: null,
           usedGoogleRoutes: false,
+          usedOsrm: false,
           ...blockedQuote,
         });
       }
@@ -165,6 +146,7 @@ export async function POST(request: NextRequest) {
       ) {
         destinationAddress = [
           destinationAddress,
+          body.neighborhood?.trim(),
           storeLoc.formattedCity || storeLoc.city,
           'Brasil',
         ]
@@ -173,136 +155,47 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const apiKey = getGoogleMapsApiKey();
     let distanceKm: number | null = null;
     let routeDurationMinutes: number | null = null;
     let destinationLat: number | undefined;
     let destinationLng: number | undefined;
-    let quotaExceeded = false;
+    let usedOsrm = false;
     let apiError: string | undefined;
 
-    if (
-      apiKey &&
-      (destinationAddress || (body.destinationCoords && body.originCoords))
-    ) {
-      const originWaypoint = body.originCoords
-        ? {
-            location: {
-              latLng: {
-                latitude: body.originCoords.lat,
-                longitude: body.originCoords.lng,
-              },
-            },
-          }
-        : { address: originAddress };
-
-      const destinationWaypoint = body.destinationCoords
-        ? {
-            location: {
-              latLng: {
-                latitude: body.destinationCoords.lat,
-                longitude: body.destinationCoords.lng,
-              },
-            },
-          }
-        : { address: destinationAddress };
-
+    if (destinationAddress || (body.destinationCoords && body.originCoords)) {
       try {
-        const res = await fetch(
-          'https://routes.googleapis.com/directions/v2:computeRoutes',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Goog-Api-Key': apiKey,
-              'X-Goog-FieldMask':
-                'routes.distanceMeters,routes.duration,routes.legs.endLocation',
-              'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
-            },
-            body: JSON.stringify({
-              origin: originWaypoint,
-              destination: destinationWaypoint,
-              travelMode: 'TWO_WHEELER',
-              routingPreference: 'TRAFFIC_AWARE',
-              languageCode: 'pt-BR',
-              units: 'METRIC',
-            }),
-          },
-        );
-
-        const data = (await res.json()) as RoutesApiResponse;
-
-        if (
-          res.status === 429 ||
-          data?.error?.status === 'RESOURCE_EXHAUSTED'
-        ) {
-          quotaExceeded = true;
-          apiError = 'Cota do Google Maps excedida temporariamente.';
-        } else if (res.ok && data.routes && data.routes.length > 0) {
-          const primary = data.routes[0];
-          if (typeof primary.distanceMeters === 'number') {
-            distanceKm = Number((primary.distanceMeters / 1000).toFixed(2));
-          }
-          routeDurationMinutes = parseDurationMinutes(primary.duration);
-          const endLatLng = primary.legs?.[0]?.endLocation?.latLng;
-          if (endLatLng) {
-            destinationLat = endLatLng.latitude;
-            destinationLng = endLatLng.longitude;
-          }
-        } else if (data?.error?.message) {
-          // Retry once with DRIVE travelMode in case TWO_WHEELER is unsupported in region
-          const fallbackRes = await fetch(
-            'https://routes.googleapis.com/directions/v2:computeRoutes',
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Goog-Api-Key': apiKey,
-                'X-Goog-FieldMask':
-                  'routes.distanceMeters,routes.duration,routes.legs.endLocation',
-                'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
-              },
-              body: JSON.stringify({
-                origin: originWaypoint,
-                destination: destinationWaypoint,
-                travelMode: 'DRIVE',
-                routingPreference: 'TRAFFIC_AWARE',
-                languageCode: 'pt-BR',
-                units: 'METRIC',
+        const [originCoords, destCoords] = await Promise.all([
+          body.originCoords
+            ? Promise.resolve(body.originCoords)
+            : geocodeAddressFree(originAddress, {
+                street: store.address,
+                neighborhood: storeLoc.neighborhood,
+                city: storeLoc.city,
+                state: storeLoc.state,
               }),
-            },
-          );
-          const fallbackData = (await fallbackRes.json()) as RoutesApiResponse;
-          if (
-            fallbackRes.status === 429 ||
-            fallbackData?.error?.status === 'RESOURCE_EXHAUSTED'
-          ) {
-            quotaExceeded = true;
-            apiError = 'Cota do Google Maps excedida temporariamente.';
-          } else if (
-            fallbackRes.ok &&
-            fallbackData.routes &&
-            fallbackData.routes.length > 0
-          ) {
-            const primary = fallbackData.routes[0];
-            if (typeof primary.distanceMeters === 'number') {
-              distanceKm = Number((primary.distanceMeters / 1000).toFixed(2));
-            }
-            routeDurationMinutes = parseDurationMinutes(primary.duration);
-            const endLatLng = primary.legs?.[0]?.endLocation?.latLng;
-            if (endLatLng) {
-              destinationLat = endLatLng.latitude;
-              destinationLng = endLatLng.longitude;
-            }
-          } else {
-            apiError =
-              fallbackData?.error?.message ||
-              data.error.message ||
-              'Não foi possível calcular a rota para este endereço.';
-          }
+          body.destinationCoords
+            ? Promise.resolve(body.destinationCoords)
+            : geocodeAddressFree(destinationAddress, {
+                street: rawDestStreet,
+                neighborhood: body.neighborhood,
+                city: storeLoc.city,
+                state: storeLoc.state,
+              }),
+        ]);
+
+        if (originCoords && destCoords) {
+          destinationLat = destCoords.lat;
+          destinationLng = destCoords.lng;
+          const route = await computeOsrmRoute(originCoords, destCoords);
+          distanceKm = route.distanceKm;
+          routeDurationMinutes = route.durationMinutes;
+          usedOsrm = route.usedOsrm;
+        } else {
+          apiError =
+            'Não foi possível localizar o endereço exato no mapa gratuito; usando regra por bairro.';
         }
       } catch {
-        apiError = 'Falha de rede ao consultar Google Routes API.';
+        apiError = 'Falha temporária ao calcular distância via OpenStreetMap.';
       }
     }
 
@@ -318,12 +211,14 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       ok: true,
+      provider: 'openstreetmap-osrm',
       distanceKm,
       routeDurationMinutes,
       destinationLat,
       destinationLng,
-      quotaExceeded,
+      quotaExceeded: false,
       apiError,
+      usedOsrm,
       usedGoogleRoutes: distanceKm !== null,
       ...quote,
     });
