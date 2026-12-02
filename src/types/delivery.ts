@@ -117,8 +117,11 @@ export interface StoreSettings {
   phone: string;
   address: string;
   neighborhood: string;
+  cep?: string;
   city?: string;
   state?: string;
+  lat?: number | null;
+  lng?: number | null;
   restrictDeliveryToCity?: boolean;
   deliveryFee: number;
   deliveryFeeMode?: DeliveryFeeMode;

@@ -373,15 +373,116 @@ async function getCityAnchor(
   return null;
 }
 
+const GENERIC_ADDRESS_WORDS = new Set([
+  'rua',
+  'r',
+  'avenida',
+  'av',
+  'alameda',
+  'al',
+  'travessa',
+  'tv',
+  'estrada',
+  'est',
+  'rodovia',
+  'rod',
+  'praca',
+  'pca',
+  'largo',
+  'viela',
+  'passagem',
+  'beco',
+  'caminho',
+  'servidao',
+  'loteamento',
+  'condominio',
+  'jardim',
+  'jd',
+  'vila',
+  'vl',
+  'parque',
+  'pq',
+  'residencial',
+  'res',
+  'estancia',
+  'recreio',
+  'bairro',
+  'centro',
+  'de',
+  'da',
+  'do',
+  'das',
+  'dos',
+  'e',
+  's',
+  'n',
+  'sn',
+  'doutor',
+  'dr',
+  'dra',
+  'professor',
+  'prof',
+  'coronel',
+  'cel',
+  'general',
+  'gen',
+  'major',
+  'cap',
+  'capitao',
+  'santo',
+  'santa',
+  'sao',
+  'dom',
+  'dona',
+  'presidente',
+  'pres',
+  'prefeito',
+  'vereador',
+  'senador',
+  'deputado',
+]);
+
+function extractDistinctiveTokens(raw?: string): string[] {
+  if (!raw) return [];
+  const norm = normalizeLocationText(raw);
+  if (!norm) return [];
+  const words = norm
+    .split(' ')
+    .filter((w) => w.length >= 3 && !/^\d+[a-z]?$/.test(w));
+  const specific = words.filter((w) => !GENERIC_ADDRESS_WORDS.has(w));
+  if (specific.length > 0) return Array.from(new Set(specific));
+  // Fallback (e.g. neighborhood literally named "Centro")
+  return Array.from(new Set(words.filter((w) => w !== 'rua' && w !== 'avenida')));
+}
+
+function candidateMatchesTokens(
+  candidateText: string,
+  expectedTokens?: string[],
+): boolean {
+  if (!expectedTokens || expectedTokens.length === 0) return true;
+  const norm = normalizeLocationText(candidateText);
+  if (!norm) return false;
+  let matched = 0;
+  for (const token of expectedTokens) {
+    if (norm.includes(token)) matched += 1;
+  }
+  const required =
+    expectedTokens.length === 1
+      ? 1
+      : Math.max(1, Math.ceil(expectedTokens.length * 0.6));
+  return matched >= required;
+}
+
 async function queryPhoton(
   query: string,
   cityHint?: string,
   anchor?: CityAnchor | null,
+  expectedTokens?: string[],
 ): Promise<LatLng | null> {
   try {
     const params = new URLSearchParams({
       q: query,
-      limit: '6',
+      limit: '8',
     });
     if (anchor) {
       params.set('lat', String(anchor.center.lat));
@@ -405,6 +506,9 @@ async function queryPhoton(
           county?: string;
           town?: string;
           municipality?: string;
+          district?: string;
+          locality?: string;
+          street?: string;
           state?: string;
           name?: string;
           osm_value?: string;
@@ -444,18 +548,34 @@ async function queryPhoton(
       ].filter(Boolean) as string[];
 
       if (
-        isCandidateValidForCity({
+        !isCandidateValidForCity({
           point,
           municipalityNames,
           cityHint,
           anchor,
         })
       ) {
-        return point;
+        continue;
       }
+
+      if (expectedTokens && expectedTokens.length > 0) {
+        const labelText = [
+          props.name,
+          props.street,
+          props.district,
+          props.locality,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        if (!candidateMatchesTokens(labelText, expectedTokens)) {
+          continue;
+        }
+      }
+
+      return point;
     }
 
-    // Strict: never return a result from another city!
+    // Strict: never return a result from another city or an unrelated street!
     return null;
   } catch {
     return null;
@@ -472,8 +592,9 @@ async function queryNominatim(params: {
   };
   cityHint?: string;
   anchor?: CityAnchor | null;
+  expectedTokens?: string[];
 }): Promise<LatLng | null> {
-  const { query, structured, cityHint, anchor } = params;
+  const { query, structured, cityHint, anchor, expectedTokens } = params;
   try {
     const search = new URLSearchParams({
       format: 'json',
@@ -517,6 +638,10 @@ async function queryNominatim(params: {
       lon?: string;
       display_name?: string;
       address?: {
+        road?: string;
+        suburb?: string;
+        neighbourhood?: string;
+        quarter?: string;
         city?: string;
         town?: string;
         municipality?: string;
@@ -540,18 +665,35 @@ async function queryNominatim(params: {
       ].filter(Boolean) as string[];
 
       if (
-        isCandidateValidForCity({
+        !isCandidateValidForCity({
           point,
           municipalityNames,
           cityHint,
           anchor,
         })
       ) {
-        return point;
+        continue;
       }
+
+      if (expectedTokens && expectedTokens.length > 0) {
+        const labelText = [
+          addr.road,
+          addr.suburb,
+          addr.neighbourhood,
+          addr.quarter,
+          row.display_name,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        if (!candidateMatchesTokens(labelText, expectedTokens)) {
+          continue;
+        }
+      }
+
+      return point;
     }
 
-    // Strict: never return a result from another city!
+    // Strict: never return a result from another city or unrelated street!
     return null;
   } catch {
     return null;
@@ -583,7 +725,7 @@ export async function geocodeAddressFree(
       : cityHint || '';
 
   const cacheKey = normalizeLocationText(
-    `${cleanFull}|${options?.street ?? ''}|${options?.neighborhood ?? ''}|${cityHint ?? ''}|${options?.state ?? ''}|${cepDigits}|${options?.allowCityCenterFallback ? '1' : '0'}`,
+    `v2|${cleanFull}|${options?.street ?? ''}|${options?.neighborhood ?? ''}|${cityHint ?? ''}|${options?.state ?? ''}|${cepDigits}|${options?.allowCityCenterFallback ? '1' : '0'}`,
   );
   const cached = geocodeCache.get(cacheKey);
   if (cached && Date.now() - cached.cachedAt < GEOCODE_CACHE_TTL_MS) {
@@ -599,13 +741,14 @@ export async function geocodeAddressFree(
     cityHint,
   );
   const streetNoNumber = pureStreet ? stripStreetHouseNumber(pureStreet) : '';
+  const streetTokens = extractDistinctiveTokens(streetNoNumber || pureStreet);
 
   const saveAndReturn = (coords: LatLng): LatLng => {
     geocodeCache.set(cacheKey, { coords, cachedAt: Date.now() });
     return coords;
   };
 
-  // Phase 1: Street-level search via fast Photon (biased + strictly locked to city)
+  // Phase 1: Street-level search via fast Photon (strictly verified by city + street name tokens!)
   const streetQueries: string[] = [];
   const pushUnique = (list: string[], q: string) => {
     const t = q.trim();
@@ -625,7 +768,7 @@ export async function geocodeAddressFree(
   }
 
   for (const q of streetQueries) {
-    const coords = await queryPhoton(q, cityHint, anchor);
+    const coords = await queryPhoton(q, cityHint, anchor, streetTokens);
     if (coords) return saveAndReturn(coords);
   }
 
@@ -639,6 +782,7 @@ export async function geocodeAddressFree(
       },
       cityHint,
       anchor,
+      expectedTokens: streetTokens,
     });
     if (nomStreet) return saveAndReturn(nomStreet);
 
@@ -651,6 +795,7 @@ export async function geocodeAddressFree(
         },
         cityHint,
         anchor,
+        expectedTokens: streetTokens,
       });
       if (nomStreetNoNum) return saveAndReturn(nomStreetNoNum);
     }
@@ -659,6 +804,7 @@ export async function geocodeAddressFree(
       query: cleanFull,
       cityHint,
       anchor,
+      expectedTokens: streetTokens,
     });
     if (nomFree) return saveAndReturn(nomFree);
   }
@@ -687,6 +833,7 @@ export async function geocodeAddressFree(
   // Phase 4: Neighborhood + City fallback (keeps pin accurately inside the right neighborhood)
   const rawNeighborhood = (options?.neighborhood ?? '').trim();
   if (rawNeighborhood && cityLabel) {
+    const neighTokens = extractDistinctiveTokens(rawNeighborhood);
     const neighVariants: string[] = [rawNeighborhood];
     const simplifiedNeigh = rawNeighborhood
       .replace(/\b(das|dos|da|do|de)\b/gi, '')
@@ -698,13 +845,19 @@ export async function geocodeAddressFree(
 
     for (const neigh of neighVariants) {
       const neighQuery = `${neigh}, ${cityLabel}, Brasil`;
-      const photonNeigh = await queryPhoton(neighQuery, cityHint, anchor);
+      const photonNeigh = await queryPhoton(
+        neighQuery,
+        cityHint,
+        anchor,
+        neighTokens,
+      );
       if (photonNeigh) return saveAndReturn(photonNeigh);
 
       const nomNeigh = await queryNominatim({
         query: neighQuery,
         cityHint,
         anchor,
+        expectedTokens: neighTokens,
       });
       if (nomNeigh) return saveAndReturn(nomNeigh);
     }
@@ -720,6 +873,22 @@ export async function geocodeAddressFree(
     coords: null,
     cachedAt: Date.now() - GEOCODE_CACHE_TTL_MS + 1000 * 60 * 5,
   });
+  return null;
+}
+
+export function getSavedStoreLatLng(store: {
+  lat?: number | null;
+  lng?: number | null;
+}): LatLng | null {
+  if (
+    typeof store.lat === 'number' &&
+    typeof store.lng === 'number' &&
+    Number.isFinite(store.lat) &&
+    Number.isFinite(store.lng) &&
+    isWithinBrazilBounds(store.lat, store.lng)
+  ) {
+    return { lat: store.lat, lng: store.lng };
+  }
   return null;
 }
 

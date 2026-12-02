@@ -50,6 +50,7 @@ import {
   parseOpeningHoursString,
   WEEKDAY_OPTIONS,
 } from '@/lib/store-hours';
+import { StoreLocationPickerMap } from '@/components/StoreLocationPickerMap';
 import type {
   BotTone,
   DeliveryFeeMode,
@@ -263,6 +264,13 @@ export function SettingsSection({
   const initialLocation = parseStoreLocation(store);
   const [phone, setPhone] = useState(store.phone);
   const [address, setAddress] = useState(store.address);
+  const [storeCep, setStoreCep] = useState(store.cep ?? '');
+  const [storeLat, setStoreLat] = useState<number | null>(
+    typeof store.lat === 'number' && Number.isFinite(store.lat) ? store.lat : null,
+  );
+  const [storeLng, setStoreLng] = useState<number | null>(
+    typeof store.lng === 'number' && Number.isFinite(store.lng) ? store.lng : null,
+  );
   const [neighborhood, setNeighborhood] = useState(initialLocation.neighborhood);
   const [city, setCity] = useState(initialLocation.city);
   const [storeState, setStoreState] = useState(initialLocation.state || 'SP');
@@ -635,9 +643,12 @@ export function SettingsSection({
         },
         phone: phone.trim(),
         address: address.trim(),
+        cep: storeCep.trim() || undefined,
         neighborhood: neighborhood.trim(),
         city: nextCity,
         state: nextState,
+        lat: storeLat,
+        lng: storeLng,
         restrictDeliveryToCity,
         deliveryFee: Math.max(0, Number(deliveryFee) || 0),
         deliveryFeeMode,
@@ -854,9 +865,12 @@ export function SettingsSection({
           storeOverride: {
             ...store,
             address: address.trim(),
+            cep: storeCep.trim() || undefined,
             neighborhood: neighborhood.trim(),
             city: city.trim(),
             state: storeState.trim().toUpperCase(),
+            lat: storeLat ?? undefined,
+            lng: storeLng ?? undefined,
             restrictDeliveryToCity,
             deliveryFee: Math.max(0, Number(deliveryFee) || 0),
             deliveryFeeMode,
@@ -1308,7 +1322,7 @@ export function SettingsSection({
                 </div>
 
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div>
                       <label
                         htmlFor="cfg-store-phone"
@@ -1320,6 +1334,21 @@ export function SettingsSection({
                         id="cfg-store-phone"
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="cfg-store-cep"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        CEP da Cozinha (opcional)
+                      </label>
+                      <input
+                        id="cfg-store-cep"
+                        value={storeCep}
+                        onChange={(e) => setStoreCep(e.target.value)}
+                        placeholder="Ex.: 12951-000"
                         className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                       />
                     </div>
@@ -1431,6 +1460,19 @@ export function SettingsSection({
                       </label>
                     </div>
                   </div>
+                  <StoreLocationPickerMap
+                    address={address}
+                    neighborhood={neighborhood}
+                    city={city}
+                    stateUf={storeState}
+                    cep={storeCep}
+                    lat={storeLat}
+                    lng={storeLng}
+                    onChangeCoords={(nextLat, nextLng) => {
+                      setStoreLat(nextLat);
+                      setStoreLng(nextLng);
+                    }}
+                  />
                 </div>
 
                 <div className="pt-2 flex justify-end">

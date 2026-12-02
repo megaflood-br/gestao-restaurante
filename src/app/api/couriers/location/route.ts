@@ -4,6 +4,7 @@ import { parseStoreLocation } from '@/lib/brazil-cities';
 import {
   computeOsrmRoute,
   geocodeAddressFree,
+  getSavedStoreLatLng,
   type LatLng,
 } from '@/lib/osm-routing';
 import {
@@ -24,6 +25,9 @@ function isFreshLocation(loc?: CourierLiveLocation): loc is CourierLiveLocation 
 
 async function resolveStoreLatLng(): Promise<LatLng | null> {
   const db = getDeliveryStore();
+  const saved = getSavedStoreLatLng(db.store);
+  if (saved) return saved;
+
   const storeLoc = parseStoreLocation(db.store);
   const full = [
     db.store.address?.trim(),
@@ -39,6 +43,7 @@ async function resolveStoreLatLng(): Promise<LatLng | null> {
     neighborhood: storeLoc.neighborhood,
     city: storeLoc.city,
     state: storeLoc.state,
+    cep: db.store.cep,
     allowCityCenterFallback: true,
   });
 }

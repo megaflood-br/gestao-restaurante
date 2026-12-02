@@ -6,6 +6,7 @@ import {
 } from '@/lib/brazil-cities';
 import {
   computeOsrmOptimizedTrip,
+  getSavedStoreLatLng,
   type LatLng,
 } from '@/lib/osm-routing';
 import type { StoreSettings } from '@/types/delivery';
@@ -137,8 +138,9 @@ export async function POST(request: NextRequest) {
       ),
     }));
 
+    const savedStoreOrigin = getSavedStoreLatLng(store);
     const trip = await computeOsrmOptimizedTrip({
-      originCoords: hasOriginCoords ? body.originCoords : null,
+      originCoords: hasOriginCoords ? body.originCoords : savedStoreOrigin,
       originFullAddress: originAddress,
       storeCity: storeLoc.city,
       storeState: storeLoc.state,

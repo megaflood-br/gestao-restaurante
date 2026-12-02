@@ -6,7 +6,11 @@ import {
   isSameCity,
   parseStoreLocation,
 } from '@/lib/brazil-cities';
-import { computeOsrmRoute, geocodeAddressFree } from '@/lib/osm-routing';
+import {
+  computeOsrmRoute,
+  geocodeAddressFree,
+  getSavedStoreLatLng,
+} from '@/lib/osm-routing';
 import type { DeliveryMode, StoreSettings } from '@/types/delivery';
 
 interface DistanceRequestBody {
@@ -201,16 +205,20 @@ export async function POST(request: NextRequest) {
       (body.destinationCoords && body.originCoords)
     ) {
       try {
+        const savedStoreOrigin = getSavedStoreLatLng(store);
         const [originCoords, destCoords] = await Promise.all([
           body.originCoords
             ? Promise.resolve(body.originCoords)
-            : geocodeAddressFree(originAddress, {
-                street: store.address,
-                neighborhood: storeLoc.neighborhood,
-                city: storeLoc.city,
-                state: storeLoc.state,
-                allowCityCenterFallback: true,
-              }),
+            : savedStoreOrigin
+              ? Promise.resolve(savedStoreOrigin)
+              : geocodeAddressFree(originAddress, {
+                  street: store.address,
+                  neighborhood: storeLoc.neighborhood,
+                  city: storeLoc.city,
+                  state: storeLoc.state,
+                  cep: store.cep,
+                  allowCityCenterFallback: true,
+                }),
           body.destinationCoords
             ? Promise.resolve(body.destinationCoords)
             : geocodeAddressFree(destinationAddress, {
