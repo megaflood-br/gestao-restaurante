@@ -142,7 +142,6 @@ export function CourierGpsMap({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         originCoords: courierCoords,
-        originAddress: storeAddress,
         returnToStore: false,
         stops: [
           {

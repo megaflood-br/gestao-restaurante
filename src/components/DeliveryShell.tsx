@@ -463,7 +463,13 @@ export function DeliveryShell() {
             serverWasReset &&
             (!localCleanResetAt ||
               String(serverData.cleanResetAt) > String(localCleanResetAt));
-          if (!cancelled && (!loadedFromLocal || serverResetIsNewer)) {
+          const serverIsUntouchedDefault =
+            !serverWasReset &&
+            serverData.store?.name === INITIAL_DELIVERY_STATE.store.name;
+          if (
+            !cancelled &&
+            (!loadedFromLocal || serverResetIsNewer || !serverIsUntouchedDefault)
+          ) {
             setState(serverData);
             try {
               localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));

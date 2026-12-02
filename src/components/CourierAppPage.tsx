@@ -266,15 +266,13 @@ export function CourierAppPage() {
 
   const syncFromStorageOrServer = useCallback(
     async (forceServer = false, skipSavedPhoneVerify = false) => {
-      let localParsed: DeliveryStoreState | null = null;
       try {
         if (!forceServer) {
           const localRaw = localStorage.getItem(STORAGE_KEY);
           if (localRaw) {
             const parsed = JSON.parse(localRaw) as DeliveryStoreState;
             if (parsed.store && parsed.orders && parsed.couriers) {
-              localParsed = hydrateDeliveryState(parsed);
-              setState(localParsed);
+              setState(hydrateDeliveryState(parsed));
             }
           }
         }
@@ -283,17 +281,11 @@ export function CourierAppPage() {
           const serverData = hydrateDeliveryState(
             (await res.json()) as DeliveryStoreState,
           );
-          const serverWasReset =
-            Boolean(serverData.cleanResetAt) &&
-            (!localParsed?.cleanResetAt ||
-              serverData.cleanResetAt! > localParsed.cleanResetAt);
-          if (forceServer || !localParsed || serverWasReset) {
-            setState(serverData);
-            try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));
-            } catch {
-              // ignore
-            }
+          setState(serverData);
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));
+          } catch {
+            // ignore
           }
         }
         if (!skipSavedPhoneVerify) {
@@ -624,9 +616,7 @@ export function CourierAppPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             originCoords: driverPosition,
-            originAddress: storeFullOrigin,
             returnToStore: true,
-            storeOverride: state.store,
             stops: myActiveOrders.map((o) => ({
               orderId: o.id,
               orderNumber: o.orderNumber,
@@ -652,8 +642,6 @@ export function CourierAppPage() {
       myActiveOrders,
       activeRouteSignature,
       driverPosition,
-      storeFullOrigin,
-      state.store,
     ],
   );
 

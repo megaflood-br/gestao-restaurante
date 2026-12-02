@@ -26,15 +26,11 @@ export function PublicMenuPage() {
 
     let cancelled = false;
     async function load() {
-      let localCleanResetAt: string | undefined;
-      let loadedFromLocal = false;
       try {
         const localRaw = localStorage.getItem(STORAGE_KEY);
         if (localRaw) {
           const parsed = JSON.parse(localRaw) as DeliveryStoreState;
           if (!cancelled && parsed.store && parsed.menuItems && parsed.orders) {
-            localCleanResetAt = parsed.cleanResetAt;
-            loadedFromLocal = true;
             const isClean = Boolean(parsed.cleanResetAt);
             setState({
               ...INITIAL_DELIVERY_STATE,
@@ -64,12 +60,7 @@ export function PublicMenuPage() {
         const res = await fetch('/api/delivery', { cache: 'no-store' });
         if (res.ok) {
           const serverData = (await res.json()) as DeliveryStoreState;
-          const serverWasReset = Boolean(serverData.cleanResetAt);
-          const serverResetIsNewer =
-            serverWasReset &&
-            (!localCleanResetAt ||
-              String(serverData.cleanResetAt) > String(localCleanResetAt));
-          if (!cancelled && (!loadedFromLocal || serverResetIsNewer)) {
+          if (!cancelled && serverData?.store) {
             setState(serverData);
             try {
               localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));
