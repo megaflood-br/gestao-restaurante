@@ -3,7 +3,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Minus, Plus, UtensilsCrossed, X } from 'lucide-react';
 import { formatCurrencyBRL } from '@/lib/formatters';
-import type { MenuItem, OrderItem, SelectedAddon } from '@/types/delivery';
+import type { AddonGroup, MenuItem, OrderItem, SelectedAddon } from '@/types/delivery';
+
+function formatAddonRuleLabel(group: AddonGroup): string {
+  const max = Math.max(1, group.maxSelect || 1);
+  const min = group.required ? Math.max(1, Math.min(group.minSelect || 1, max)) : 0;
+  if (group.required) {
+    if (max === 1) return 'Obrigatório · Escolha 1 opção';
+    if (min === max) return `Obrigatório · Escolha ${max} opções`;
+    if (min <= 1) return `Obrigatório · Escolha até ${max} opções`;
+    return `Obrigatório · Escolha de ${min} a ${max} opções`;
+  }
+  if (max === 1) return 'Opcional · Escolha até 1 opção';
+  return `Opcional · Escolha até ${max} opções`;
+}
 
 interface ProductCustomizeModalProps {
   item: MenuItem | null;
@@ -25,7 +38,7 @@ export function ProductCustomizeModal({
     if (!item) return;
     const defaults: Record<string, string[]> = {};
     for (const group of item.addonGroups) {
-      if (group.required && group.options.length > 0) {
+      if (group.required && Math.max(1, group.maxSelect) === 1 && group.options.length > 0) {
         const firstAvailable = group.options.find((o) => o.available);
         defaults[group.id] = firstAvailable ? [firstAvailable.id] : [];
       } else {
@@ -82,16 +95,21 @@ export function ProductCustomizeModal({
     groupId: string,
     optionId: string,
     maxSelect: number,
+    required: boolean,
   ) => {
+    const limit = Math.max(1, maxSelect || 1);
     setSelections((prev) => {
       const current = prev[groupId] ?? [];
-      if (maxSelect === 1) {
+      if (limit === 1) {
+        if (!required && current.includes(optionId)) {
+          return { ...prev, [groupId]: [] };
+        }
         return { ...prev, [groupId]: [optionId] };
       }
       if (current.includes(optionId)) {
         return { ...prev, [groupId]: current.filter((id) => id !== optionId) };
       }
-      if (current.length >= maxSelect) {
+      if (current.length >= limit) {
         return prev;
       }
       return { ...prev, [groupId]: [...current, optionId] };
@@ -191,19 +209,19 @@ export function ProductCustomizeModal({
                       {group.title}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {group.required
-                        ? `Obrigatório · Escolha ${group.maxSelect} opção`
-                        : `Opcional · Até ${group.maxSelect} opções`}
+                      {formatAddonRuleLabel(group)}
                     </p>
                   </div>
                   <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                    {picked.length}/{group.maxSelect}
+                    {picked.length}/{Math.max(1, group.maxSelect || 1)}
                   </span>
                 </div>
 
                 <div className="divide-y divide-slate-100 dark:divide-slate-800/80 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
                   {group.options.map((option) => {
                     const isSelected = picked.includes(option.id);
+                    const isSingleRequired =
+                      group.required && Math.max(1, group.maxSelect || 1) === 1;
                     return (
                       <label
                         key={option.id}
@@ -215,12 +233,17 @@ export function ProductCustomizeModal({
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <input
-                            type={group.maxSelect === 1 ? 'radio' : 'checkbox'}
+                            type={isSingleRequired ? 'radio' : 'checkbox'}
                             name={group.id}
                             disabled={!option.available}
                             checked={isSelected}
                             onChange={() =>
-                              toggleOption(group.id, option.id, group.maxSelect)
+                              toggleOption(
+                                group.id,
+                                option.id,
+                                group.maxSelect,
+                                group.required,
+                              )
                             }
                             className="accent-brand-600 w-4 h-4 shrink-0"
                           />

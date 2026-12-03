@@ -245,18 +245,82 @@ export function CatalogCouponsSection({
     );
   };
 
+  const formatAddonGroupRule = (grp: AddonGroup) => {
+    const max = Math.max(1, grp.maxSelect || 1);
+    const min = grp.required ? Math.max(1, Math.min(grp.minSelect || 1, max)) : 0;
+    if (grp.required) {
+      if (max === 1) return 'Obrigatório · Escolha 1 opção';
+      if (min === max) return `Obrigatório · Escolha ${max} opções`;
+      if (min <= 1) return `Obrigatório · Escolha até ${max} opções`;
+      return `Obrigatório · Escolha de ${min} a ${max} opções`;
+    }
+    return max === 1
+      ? 'Opcional · Escolha até 1 opção'
+      : `Opcional · Escolha até ${max} opções`;
+  };
+
   const handleAddQuickAddonGroup = () => {
     const newGroup: AddonGroup = {
       id: `grp-${Date.now()}`,
       title: 'Adicionais do Prato',
       required: false,
       minSelect: 0,
-      maxSelect: 2,
+      maxSelect: 1,
       options: [
         { id: `opt-${Date.now()}-1`, name: 'Porção extra', price: 5, available: true },
       ],
     };
     setItemAddonGroups((prev) => [...prev, newGroup]);
+  };
+
+  const handleRemoveAddonGroup = (groupId: string) => {
+    setItemAddonGroups((prev) => prev.filter((grp) => grp.id !== groupId));
+  };
+
+  const handleSetGroupRequired = (groupId: string, required: boolean) => {
+    setItemAddonGroups((prev) =>
+      prev.map((grp) => {
+        if (grp.id !== groupId) return grp;
+        const max = Math.max(1, grp.maxSelect || 1);
+        return {
+          ...grp,
+          required,
+          minSelect: required ? Math.max(1, Math.min(grp.minSelect || 1, max)) : 0,
+          maxSelect: max,
+        };
+      }),
+    );
+  };
+
+  const handleSetGroupMaxSelect = (groupId: string, rawValue: string) => {
+    const parsed = Math.max(1, Math.min(20, Math.floor(Number(rawValue) || 1)));
+    setItemAddonGroups((prev) =>
+      prev.map((grp) => {
+        if (grp.id !== groupId) return grp;
+        return {
+          ...grp,
+          maxSelect: parsed,
+          minSelect: grp.required
+            ? Math.max(1, Math.min(grp.minSelect || 1, parsed))
+            : 0,
+        };
+      }),
+    );
+  };
+
+  const handleSetGroupMinSelect = (groupId: string, rawValue: string) => {
+    setItemAddonGroups((prev) =>
+      prev.map((grp) => {
+        if (grp.id !== groupId) return grp;
+        const max = Math.max(1, grp.maxSelect || 1);
+        const parsed = Math.max(1, Math.min(max, Math.floor(Number(rawValue) || 1)));
+        return {
+          ...grp,
+          required: true,
+          minSelect: parsed,
+        };
+      }),
+    );
   };
 
   const handleAddOptionToGroup = (groupId: string) => {
@@ -275,6 +339,19 @@ export function CatalogCouponsSection({
                   available: true,
                 },
               ],
+            },
+      ),
+    );
+  };
+
+  const handleRemoveOptionFromGroup = (groupId: string, optionId: string) => {
+    setItemAddonGroups((prev) =>
+      prev.map((grp) =>
+        grp.id !== groupId
+          ? grp
+          : {
+              ...grp,
+              options: grp.options.filter((opt) => opt.id !== optionId),
             },
       ),
     );
@@ -301,6 +378,20 @@ export function CatalogCouponsSection({
         ? undefined
         : normalizeMenuItemDays(itemAvailableDays);
 
+    const normalizedAddonGroups: AddonGroup[] = itemAddonGroups.map((grp) => {
+      const maxSelect = Math.max(1, Math.min(20, Math.floor(Number(grp.maxSelect) || 1)));
+      const minSelect = grp.required
+        ? Math.max(1, Math.min(Math.floor(Number(grp.minSelect) || 1), maxSelect))
+        : 0;
+      return {
+        ...grp,
+        title: grp.title.trim() || 'Adicionais',
+        required: Boolean(grp.required),
+        minSelect,
+        maxSelect,
+      };
+    });
+
     const payload = {
       categoryId: itemCategory,
       name: itemName.trim(),
@@ -311,7 +402,7 @@ export function CatalogCouponsSection({
       prepMinutes: Math.max(1, Number(itemPrepMinutes) || 20),
       serves: itemServes.trim() || 'Serve 1 pessoa',
       image: itemImage.trim() || IMAGE_PRESETS[0].url,
-      addonGroups: itemAddonGroups,
+      addonGroups: normalizedAddonGroups,
     };
 
     try {
@@ -1498,6 +1589,7 @@ export function CatalogCouponsSection({
                       <div className="flex items-center gap-2">
                         <input
                           value={grp.title}
+                          placeholder="Ex.: Ponto da carne, Acompanhamento, Molho..."
                           onChange={(e) =>
                             setItemAddonGroups((prev) =>
                               prev.map((g) =>
@@ -1505,21 +1597,101 @@ export function CatalogCouponsSection({
                               ),
                             )
                           }
-                          className="flex-1 px-2.5 py-1 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                          className="flex-1 px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
                         />
                         <button
                           type="button"
                           onClick={() => handleAddOptionToGroup(grp.id)}
-                          className="px-2 py-1 text-[11px] font-medium text-brand-600 dark:text-brand-400 hover:underline"
+                          className="px-2 py-1 text-[11px] font-medium text-brand-600 dark:text-brand-400 hover:underline whitespace-nowrap"
                         >
                           + Opção
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveAddonGroup(grp.id)}
+                          aria-label={`Remover grupo ${grp.title}`}
+                          title="Remover grupo"
+                          className="p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
                       </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/80 dark:border-slate-800/80 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div
+                            role="group"
+                            aria-label={`Regra de obrigatoriedade de ${grp.title}`}
+                            className="inline-flex items-center gap-0.5 p-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleSetGroupRequired(grp.id, false)}
+                              className={`px-2 py-1 text-[11px] font-medium rounded transition-colors ${
+                                !grp.required
+                                  ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              Opcional
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSetGroupRequired(grp.id, true)}
+                              className={`px-2 py-1 text-[11px] font-medium rounded transition-colors ${
+                                grp.required
+                                  ? 'bg-brand-600 text-white'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              Obrigatório
+                            </button>
+                          </div>
+
+                          {grp.required && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                              <span>Mín.</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={Math.max(1, grp.maxSelect)}
+                                value={Math.max(1, grp.minSelect || 1)}
+                                onChange={(e) =>
+                                  handleSetGroupMinSelect(grp.id, e.target.value)
+                                }
+                                aria-label={`Mínimo de opções em ${grp.title}`}
+                                className="w-14 px-2 py-1 text-xs font-mono-tabular bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                              />
+                            </label>
+                          )}
+
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                            <span>Máx. opções</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={20}
+                              value={Math.max(1, grp.maxSelect || 1)}
+                              onChange={(e) =>
+                                handleSetGroupMaxSelect(grp.id, e.target.value)
+                              }
+                              aria-label={`Máximo de opções em ${grp.title}`}
+                              className="w-14 px-2 py-1 text-xs font-mono-tabular bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                            />
+                          </label>
+                        </div>
+
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatAddonGroupRule(grp)}
+                        </span>
+                      </div>
+
                       <div className="space-y-1.5">
                         {grp.options.map((opt) => (
                           <div key={opt.id} className="flex items-center gap-2 text-xs">
                             <input
                               value={opt.name}
+                              placeholder="Nome da opção"
                               onChange={(e) =>
                                 setItemAddonGroups((prev) =>
                                   prev.map((g) =>
@@ -1543,6 +1715,7 @@ export function CatalogCouponsSection({
                               step="0.5"
                               min="0"
                               value={opt.price}
+                              aria-label={`Preço adicional de ${opt.name}`}
                               onChange={(e) =>
                                 setItemAddonGroups((prev) =>
                                   prev.map((g) =>
@@ -1579,6 +1752,17 @@ export function CatalogCouponsSection({
                               }`}
                             >
                               {opt.available ? 'Ativo' : 'Pausado'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleRemoveOptionFromGroup(grp.id, opt.id)
+                              }
+                              aria-label={`Remover opção ${opt.name}`}
+                              title="Remover opção"
+                              className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-md"
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           </div>
                         ))}
