@@ -105,6 +105,8 @@ export interface StoreWeeklySchedule {
   shifts: StoreHourShift[];
 }
 
+export type StorePixKeyType = 'cnpj' | 'cpf' | 'telefone' | 'email' | 'aleatoria';
+
 export interface StoreSettings {
   name: string;
   segment: string;
@@ -130,6 +132,11 @@ export interface StoreSettings {
   maxDeliveryKm?: number;
   freeDeliveryMin: number;
   estimatedMinutes: number;
+  pixKeyType?: StorePixKeyType;
+  pixKey?: string;
+  pixRecipientName?: string;
+  pixBankName?: string;
+  pixInstructions?: string;
   heroImage: string;
   logoImage?: string;
   evolution: EvolutionConfig;

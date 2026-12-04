@@ -81,9 +81,45 @@ export async function PATCH(request: NextRequest) {
           previousName,
         );
       }
+
+      const validPixTypes = ['cnpj', 'cpf', 'telefone', 'email', 'aleatoria'] as const;
+      const sanitizedPixUpdates: Partial<StoreSettings> = {};
+      if ('pixKeyType' in body.updates) {
+        const candidate = body.updates.pixKeyType;
+        sanitizedPixUpdates.pixKeyType =
+          candidate && (validPixTypes as readonly string[]).includes(candidate)
+            ? candidate
+            : undefined;
+      }
+      if ('pixKey' in body.updates) {
+        sanitizedPixUpdates.pixKey =
+          typeof body.updates.pixKey === 'string'
+            ? body.updates.pixKey.trim().slice(0, 140) || undefined
+            : undefined;
+      }
+      if ('pixRecipientName' in body.updates) {
+        sanitizedPixUpdates.pixRecipientName =
+          typeof body.updates.pixRecipientName === 'string'
+            ? body.updates.pixRecipientName.trim().slice(0, 100) || undefined
+            : undefined;
+      }
+      if ('pixBankName' in body.updates) {
+        sanitizedPixUpdates.pixBankName =
+          typeof body.updates.pixBankName === 'string'
+            ? body.updates.pixBankName.trim().slice(0, 80) || undefined
+            : undefined;
+      }
+      if ('pixInstructions' in body.updates) {
+        sanitizedPixUpdates.pixInstructions =
+          typeof body.updates.pixInstructions === 'string'
+            ? body.updates.pixInstructions.trim().slice(0, 240) || undefined
+            : undefined;
+      }
+
       db.store = {
         ...db.store,
         ...body.updates,
+        ...sanitizedPixUpdates,
         name: nextName,
         evolution: nextEvolution,
       };

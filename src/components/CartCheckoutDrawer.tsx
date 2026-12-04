@@ -65,21 +65,79 @@ interface CartCheckoutDrawerProps {
   onOrderCreated: (order: Order, sideEffects?: OrderCreatedSideEffects) => void;
 }
 
+function emvField(id: string, value: string): string {
+  const len = String(value.length).padStart(2, '0');
+  return `${id}${len}${value}`;
+}
+
+function computeCrc16Ccitt(payload: string): string {
+  let crc = 0xffff;
+  for (let i = 0; i < payload.length; i++) {
+    crc ^= payload.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j++) {
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc.toString(16).toUpperCase().padStart(4, '0');
+}
+
+function normalizePixKeyForEmv(rawKey: string, keyType?: StoreSettings['pixKeyType']): string {
+  const trimmed = rawKey.trim();
+  if (keyType === 'cpf' || keyType === 'cnpj') {
+    return trimmed.replace(/\D/g, '');
+  }
+  if (keyType === 'telefone') {
+    const digits = trimmed.replace(/\D/g, '');
+    if (!digits) return trimmed;
+    return digits.startsWith('55') ? `+${digits}` : `+55${digits}`;
+  }
+  return trimmed;
+}
+
 function buildPixPayload(
   orderNumber: number,
   amount: number,
-  storeName: string,
+  store: StoreSettings,
   storeCity?: string,
 ): string {
-  const cleanStore = storeName.slice(0, 20).toUpperCase().replace(/[^A-Z0-9 ]/g, '');
+  const rawPixKey = store.pixKey?.trim();
+  if (!rawPixKey) return '';
+
+  const pixKey = normalizePixKeyForEmv(rawPixKey, store.pixKeyType);
+  const cleanRecipient = (store.pixRecipientName?.trim() || store.name || 'RESTAURANTE')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9 ]/g, '')
+    .trim()
+    .slice(0, 25) || 'RESTAURANTE';
   const cleanCity = (storeCity || 'BRASIL')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .slice(0, 15)
     .toUpperCase()
-    .replace(/[^A-Z0-9 ]/g, '');
-  const valStr = amount.toFixed(2);
-  return `00020126580014BR.GOV.BCB.PIX0136casadotempero@pix.com.br520400005303986540${valStr.length}${valStr}5802BR5916${cleanStore || 'RESTAURANTE'}60${String(cleanCity.length).padStart(2, '0')}${cleanCity || 'BRASIL'}62120508PED${orderNumber}6304A1B2`;
+    .replace(/[^A-Z0-9 ]/g, '')
+    .trim()
+    .slice(0, 15) || 'BRASIL';
+  const txid = `PED${orderNumber}`.replace(/[^A-Za-z0-9]/g, '').slice(0, 25) || '***';
+  const merchantAccount = emvField(
+    '26',
+    `${emvField('00', 'br.gov.bcb.pix')}${emvField('01', pixKey)}`,
+  );
+  const amountField = amount > 0 ? emvField('54', amount.toFixed(2)) : '';
+  const additionalData = emvField('62', emvField('05', txid));
+  const bodyWithoutCrc =
+    emvField('00', '01') +
+    merchantAccount +
+    emvField('52', '0000') +
+    emvField('53', '986') +
+    amountField +
+    emvField('58', 'BR') +
+    emvField('59', cleanRecipient) +
+    emvField('60', cleanCity) +
+    additionalData +
+    '6304';
+
+  return `${bodyWithoutCrc}${computeCrc16Ccitt(bodyWithoutCrc)}`;
 }
 
 export function CartCheckoutDrawer({
@@ -455,7 +513,7 @@ export function CartCheckoutDrawer({
     ? buildPixPayload(
         confirmedOrder.orderNumber,
         confirmedOrder.total,
-        store.name,
+        store,
         storeLoc.city,
       )
     : '';
@@ -1112,21 +1170,45 @@ export function CartCheckoutDrawer({
                     {formatCurrencyBRL(confirmedOrder.total)}
                   </span>
                 </div>
-                <p className="text-[11px] font-mono-tabular break-all p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-600 dark:text-slate-400">
-                  {pixCode}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(pixCode).catch(() => {});
-                    setCopiedPix(true);
-                    setTimeout(() => setCopiedPix(false), 2500);
-                  }}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 text-xs font-semibold text-white bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 rounded-lg"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>{copiedPix ? 'Código Pix Copiado!' : 'Copiar Código Pix'}</span>
-                </button>
+                {pixCode ? (
+                  <>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
+                      <p>
+                        <strong>Chave Pix:</strong>{' '}
+                        <span className="font-mono-tabular">{store.pixKey}</span>
+                      </p>
+                      <p>
+                        <strong>Favorecido:</strong>{' '}
+                        {store.pixRecipientName?.trim() || store.name}
+                        {store.pixBankName?.trim() ? ` · ${store.pixBankName.trim()}` : ''}
+                      </p>
+                      {store.pixInstructions?.trim() && (
+                        <p className="text-slate-500 dark:text-slate-400">
+                          {store.pixInstructions.trim()}
+                        </p>
+                      )}
+                    </div>
+                    <p className="text-[11px] font-mono-tabular break-all p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-600 dark:text-slate-400">
+                      {pixCode}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(pixCode).catch(() => {});
+                        setCopiedPix(true);
+                        setTimeout(() => setCopiedPix(false), 2500);
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 text-xs font-semibold text-white bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 rounded-lg"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{copiedPix ? 'Código Pix Copiado!' : 'Copiar Código Pix'}</span>
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    A chave Pix da loja ainda não foi cadastrada. Enviaremos os dados de pagamento pelo WhatsApp em instantes.
+                  </p>
+                )}
               </div>
             )}
 

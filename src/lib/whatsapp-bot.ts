@@ -149,6 +149,34 @@ function normalizeForMatch(text: string): string {
     .trim();
 }
 
+const PIX_KEY_TYPE_LABEL: Record<string, string> = {
+  cnpj: 'CNPJ',
+  cpf: 'CPF',
+  telefone: 'Telefone',
+  email: 'E-mail',
+  aleatoria: 'Chave Aleatória',
+};
+
+function formatStorePixBlock(store: DeliveryStoreState['store']): string {
+  const key = store.pixKey?.trim();
+  if (!key) return '';
+  const typeLabel = store.pixKeyType
+    ? PIX_KEY_TYPE_LABEL[store.pixKeyType] ?? ''
+    : '';
+  const recipient = store.pixRecipientName?.trim() || store.name;
+  const bank = store.pixBankName?.trim();
+  const instructions =
+    store.pixInstructions?.trim() ||
+    'Assim que efetuar o pagamento, envie o comprovante por aqui!';
+  const lines = [
+    `• Chave Pix${typeLabel ? ` (${typeLabel})` : ''}: *${key}*`,
+    `• Favorecido: *${recipient}*`,
+    ...(bank ? [`• Banco: ${bank}`] : []),
+    instructions,
+  ];
+  return lines.join('\n');
+}
+
 interface CreateWhatsappOrderArgs {
   items: Array<{
     menuItemId: string;
@@ -579,6 +607,21 @@ function buildStoreContextPrompt(
     `- Taxa de entrega: ${formatCurrencyBRL(state.store.deliveryFee)} (grátis acima de ${formatCurrencyBRL(state.store.freeDeliveryMin)})`,
     `- Previsão média: ${state.store.estimatedMinutes} minutos`,
     `- Pagamentos: Pix, Cartão na entrega, Dinheiro e Pagamento Online.`,
+    state.store.pixKey?.trim()
+      ? `- Dados Pix cadastrados da loja (SEMPRE informe exatamente estes dados quando o cliente pedir a chave Pix ou escolher pagar via Pix — nunca invente outra chave): Chave${
+          state.store.pixKeyType
+            ? ` (${PIX_KEY_TYPE_LABEL[state.store.pixKeyType] ?? state.store.pixKeyType})`
+            : ''
+        }: ${state.store.pixKey.trim()} | Favorecido: ${state.store.pixRecipientName?.trim() || state.store.name}${
+          state.store.pixBankName?.trim()
+            ? ` | Banco: ${state.store.pixBankName.trim()}`
+            : ''
+        }${
+          state.store.pixInstructions?.trim()
+            ? ` | Instrução: ${state.store.pixInstructions.trim()}`
+            : ' | Instrução: Peça ao cliente para enviar o comprovante por aqui.'
+        }`
+      : `- Dados Pix da loja: Chave Pix ainda não cadastrada nas configurações. Se o cliente pedir o Pix, informe que aceitamos Pix e que a equipe enviará a chave em seguida (nunca invente uma chave Pix).`,
     ``,
     `Cardápio atual (consulte internamente; só liste ao cliente pratos marcados como "Disponível hoje" e avise os dias corretos se o cliente pedir algo indisponível hoje):`,
     menuSummary,
@@ -1166,9 +1209,12 @@ function generateLocalBrendiFallback(params: {
 
       if (created.ok && created.order) {
         delete drafts[cleanPhone];
+        const pixBlock = formatStorePixBlock(state.store);
         const paymentLine =
           created.order.paymentMethod === 'pix'
-            ? 'Pagamento via *Pix* (enviaremos os dados para confirmação).'
+            ? pixBlock
+              ? `Pagamento via *Pix*:\n${pixBlock}`
+              : 'Pagamento via *Pix* (nossa equipe enviará a chave Pix em instantes).'
             : `Pagamento: *${created.order.paymentMethod.replace('_', ' ')}*.`;
 
         const rewardLine = created.order.loyaltyRewardTitle
@@ -1321,9 +1367,27 @@ function generateLocalBrendiFallback(params: {
     };
   }
 
-  if (askedPayment && !askedDelivery && !askedHours) {
+  const askedPixSpecifically = normMsg.includes('pix');
+
+  if (askedPixSpecifically && !askedDelivery && !askedHours) {
+    const pixBlock = formatStorePixBlock(state.store);
+    if (pixBlock) {
+      return {
+        reply: `Claro, ${firstName}! Aceitamos *Pix* sim. Seguem os dados para pagamento:\n\n${pixBlock}`,
+      };
+    }
     return {
-      reply: `Aceitamos *Pix*, *Cartão na entrega* (crédito/débito), *Dinheiro* e *Pagamento Online*, ${firstName}! Quer ver o cardápio ou já fazer seu pedido?`,
+      reply: `Aceitamos *Pix* sim, ${firstName}! Nossa chave Pix está sendo atualizada no sistema — já vou confirmar os dados certinhos para você por aqui.`,
+    };
+  }
+
+  if (askedPayment && !askedDelivery && !askedHours) {
+    const pixBlock = formatStorePixBlock(state.store);
+    const pixHint = pixBlock
+      ? `\n\nSe preferir pagar via *Pix*:\n${pixBlock}`
+      : '';
+    return {
+      reply: `Aceitamos *Pix*, *Cartão na entrega* (crédito/débito), *Dinheiro* e *Pagamento Online*, ${firstName}!${pixHint}\n\nQuer ver o cardápio ou já fazer seu pedido?`,
     };
   }
 
@@ -1653,10 +1717,27 @@ export async function generateBrendiBotReply(params: {
                     orderNumber: result.order.orderNumber,
                     total: result.order.total,
                     deliveryMode: result.order.deliveryMode,
+                    paymentMethod: result.order.paymentMethod,
                     estimatedMinutes: state.store.estimatedMinutes,
                     pointsEarned: result.pointsEarned ?? 0,
                     newPointsBalance: result.newPointsBalance ?? null,
                     appliedRewardTitle: result.order.loyaltyRewardTitle ?? null,
+                    ...(result.order.paymentMethod === 'pix' &&
+                    state.store.pixKey?.trim()
+                      ? {
+                          pixKey: state.store.pixKey.trim(),
+                          pixKeyType: state.store.pixKeyType
+                            ? PIX_KEY_TYPE_LABEL[state.store.pixKeyType]
+                            : undefined,
+                          pixRecipientName:
+                            state.store.pixRecipientName?.trim() ||
+                            state.store.name,
+                          pixBankName: state.store.pixBankName?.trim() || undefined,
+                          pixInstructions:
+                            state.store.pixInstructions?.trim() ||
+                            'Envie o comprovante por aqui para confirmarmos seu pedido.',
+                        }
+                      : {}),
                   }),
                 });
               } else {

@@ -303,6 +303,17 @@ export function SettingsSection({
   const [estimatedMinutes, setEstimatedMinutes] = useState(
     String(store.estimatedMinutes),
   );
+  const [pixKeyType, setPixKeyType] = useState<
+    'cnpj' | 'cpf' | 'telefone' | 'email' | 'aleatoria'
+  >(store.pixKeyType ?? 'cnpj');
+  const [pixKey, setPixKey] = useState(store.pixKey ?? '');
+  const [pixRecipientName, setPixRecipientName] = useState(
+    store.pixRecipientName ?? '',
+  );
+  const [pixBankName, setPixBankName] = useState(store.pixBankName ?? '');
+  const [pixInstructions, setPixInstructions] = useState(
+    store.pixInstructions ?? '',
+  );
   const [heroImage, setHeroImage] = useState(store.heroImage);
   const [logoImage, setLogoImage] = useState(store.logoImage ?? '');
   const [logoImgFailed, setLogoImgFailed] = useState(false);
@@ -431,6 +442,11 @@ export function SettingsSection({
     setNeighborhoodFees(store.neighborhoodFees ?? []);
     setFreeDeliveryMin(String(store.freeDeliveryMin));
     setEstimatedMinutes(String(store.estimatedMinutes));
+    setPixKeyType(store.pixKeyType ?? 'cnpj');
+    setPixKey(store.pixKey ?? '');
+    setPixRecipientName(store.pixRecipientName ?? '');
+    setPixBankName(store.pixBankName ?? '');
+    setPixInstructions(store.pixInstructions ?? '');
     setHeroImage(store.heroImage);
     setLogoImage(store.logoImage ?? '');
     setHeroImgFailed(false);
@@ -747,6 +763,11 @@ export function SettingsSection({
         neighborhoodFees: cleanedNeighborhoods,
         freeDeliveryMin: Math.max(0, Number(freeDeliveryMin) || 0),
         estimatedMinutes: Math.max(5, Number(estimatedMinutes) || 30),
+        pixKeyType: pixKey.trim() ? pixKeyType : undefined,
+        pixKey: pixKey.trim() || undefined,
+        pixRecipientName: pixRecipientName.trim() || undefined,
+        pixBankName: pixBankName.trim() || undefined,
+        pixInstructions: pixInstructions.trim() || undefined,
         heroImage: heroImage.trim() || COVER_PRESETS[0].url,
         logoImage: logoImage.trim(),
       });
@@ -1580,6 +1601,142 @@ export function SettingsSection({
                       setStoreLng(nextLng);
                     }}
                   />
+                </div>
+
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Pagamento via Pix
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Quando o cliente pedir para pagar no Pix pelo WhatsApp ou no Cardápio Online, a {assistantName || 'Brenda'} enviará automaticamente os dados abaixo.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+                    <div className="sm:col-span-3">
+                      <label
+                        htmlFor="cfg-pix-type"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Tipo de Chave
+                      </label>
+                      <select
+                        id="cfg-pix-type"
+                        value={pixKeyType}
+                        onChange={(e) =>
+                          setPixKeyType(
+                            e.target.value as
+                              | 'cnpj'
+                              | 'cpf'
+                              | 'telefone'
+                              | 'email'
+                              | 'aleatoria',
+                          )
+                        }
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      >
+                        <option value="cnpj">CNPJ</option>
+                        <option value="cpf">CPF</option>
+                        <option value="telefone">Telefone</option>
+                        <option value="email">E-mail</option>
+                        <option value="aleatoria">Chave Aleatória</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="cfg-pix-key"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Chave Pix da Loja
+                      </label>
+                      <input
+                        id="cfg-pix-key"
+                        value={pixKey}
+                        onChange={(e) => setPixKey(e.target.value)}
+                        placeholder="Ex.: 12.345.678/0001-90 ou pix@bellabistro.com.br"
+                        maxLength={140}
+                        className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor="cfg-pix-recipient"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Favorecido / Titular
+                      </label>
+                      <input
+                        id="cfg-pix-recipient"
+                        value={pixRecipientName}
+                        onChange={(e) => setPixRecipientName(e.target.value)}
+                        placeholder={name || 'Nome na conta Pix'}
+                        maxLength={100}
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor="cfg-pix-bank"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Banco / Instituição (opcional)
+                      </label>
+                      <input
+                        id="cfg-pix-bank"
+                        value={pixBankName}
+                        onChange={(e) => setPixBankName(e.target.value)}
+                        placeholder="Ex.: Nubank, Inter, Itaú"
+                        maxLength={80}
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                    <div className="sm:col-span-8">
+                      <label
+                        htmlFor="cfg-pix-instructions"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      >
+                        Instrução enviada ao cliente (opcional)
+                      </label>
+                      <input
+                        id="cfg-pix-instructions"
+                        value={pixInstructions}
+                        onChange={(e) => setPixInstructions(e.target.value)}
+                        placeholder="Ex.: Assim que efetuar o pagamento, envie o comprovante por aqui!"
+                        maxLength={240}
+                        className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  {pixKey.trim() && (
+                    <div className="p-3 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/60 text-xs text-slate-700 dark:text-slate-300 space-y-1">
+                      <p className="font-semibold text-emerald-800 dark:text-emerald-300">
+                        Prévia da resposta no WhatsApp:
+                      </p>
+                      <p className="whitespace-pre-line leading-relaxed">
+                        {`• Chave Pix (${
+                          pixKeyType === 'cnpj'
+                            ? 'CNPJ'
+                            : pixKeyType === 'cpf'
+                              ? 'CPF'
+                              : pixKeyType === 'telefone'
+                                ? 'Telefone'
+                                : pixKeyType === 'email'
+                                  ? 'E-mail'
+                                  : 'Chave Aleatória'
+                        }): ${pixKey.trim()}\n• Favorecido: ${pixRecipientName.trim() || name || store.name}${
+                          pixBankName.trim() ? `\n• Banco: ${pixBankName.trim()}` : ''
+                        }\n${
+                          pixInstructions.trim() ||
+                          'Assim que efetuar o pagamento, envie o comprovante por aqui!'
+                        }`}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-2 flex justify-end">
