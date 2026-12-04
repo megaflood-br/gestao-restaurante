@@ -67,6 +67,16 @@ export interface PostClosingReviewConfig {
   lastRunSummary?: string;
 }
 
+export type DailyMenuDeliveryFormat = 'texto' | 'imagem';
+
+export interface DailyMenuDispatchConfig {
+  format: DailyMenuDeliveryFormat;
+  /** Legenda opcional enviada junto da imagem do cardápio ({cliente}, {loja}, {dia}, {link_cardapio}) */
+  imageCaption?: string;
+  /** Imagem por dia da semana ('0'=Dom .. '6'=Sáb), salva como data:image/... ou https://... */
+  imagesByDay: Partial<Record<string, string>>;
+}
+
 export interface EvolutionConfig {
   instanceName: string;
   connectionStatus: EvolutionConnectionStatus;
@@ -88,6 +98,7 @@ export interface EvolutionConfig {
   disableLinkPreview?: boolean;
   optOutEnabled?: boolean;
   optOutPhones?: string[];
+  dailyMenuDispatch?: DailyMenuDispatchConfig;
   postClosingReview?: PostClosingReviewConfig;
   templates: EvolutionTemplates;
 }

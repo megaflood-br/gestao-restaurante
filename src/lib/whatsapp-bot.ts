@@ -1075,6 +1075,97 @@ function extractDeliveryAndPayment(
   };
 }
 
+export const DEFAULT_DAILY_MENU_IMAGE_CAPTION =
+  'Aqui está o cardápio de hoje ({dia}) da *{loja}*, {cliente}! Me diga aqui o que vai querer que eu já anoto pra você.';
+
+function isExplicitMenuRequest(userMessage: string): boolean {
+  const normMsg = normalizeForMatch(userMessage);
+  return (
+    normMsg.includes('cardapio') ||
+    normMsg.includes('menu') ||
+    normMsg.includes('o que tem') ||
+    normMsg.includes('o que voces tem') ||
+    normMsg.includes('o que vcs tem') ||
+    normMsg.includes('quais pratos') ||
+    normMsg.includes('quais os pratos') ||
+    normMsg.includes('quais opcoes') ||
+    normMsg.includes('opcoes de hoje') ||
+    normMsg.includes('pratos de hoje') ||
+    normMsg.includes('manda as opcoes') ||
+    normMsg.includes('ver opcoes') ||
+    normMsg.includes('ver os pratos')
+  );
+}
+
+function buildDailyTextMenuReply(
+  state: DeliveryStoreState,
+  firstName: string,
+  dayIndex: number,
+  appUrl: string,
+): string {
+  const availableDishes = state.menuItems
+    .filter((i) => i.available && isMenuItemAvailableOnDay(i, dayIndex))
+    .map((i) => formatDishMenuLine(i))
+    .join('\n');
+
+  const menuLinkTail = appUrl
+    ? `\n\nSe preferir ver fotos e montar adicionais, acesse: ${appUrl}\nOu me diga aqui o que vai querer que eu já anoto pra você!`
+    : `\n\nMe diga aqui o que vai querer que eu já anoto pra você!`;
+  const emptyMenuReply = appUrl
+    ? `Oi, ${firstName}! No momento não há pratos ativos no cardápio de hoje. Confira mais detalhes em: ${appUrl}`
+    : `Oi, ${firstName}! No momento não há pratos ativos no cardápio de hoje. Em breve atualizaremos as opções por aqui!`;
+
+  return availableDishes
+    ? `Claro, ${firstName}! Aqui estão as opções disponíveis hoje (${getWeekdayLabel(dayIndex)}):\n\n${availableDishes}${menuLinkTail}`
+    : emptyMenuReply;
+}
+
+export interface BotMenuMediaPayload {
+  media: string;
+  caption: string;
+  fileName: string;
+  dayLabel: string;
+  fallbackText: string;
+}
+
+function resolveDailyMenuImagePayload(
+  state: DeliveryStoreState,
+  firstName: string,
+  dayIndex: number,
+  appUrl: string,
+): BotMenuMediaPayload | null {
+  const cfg = state.store.evolution.dailyMenuDispatch;
+  if (!cfg || cfg.format !== 'imagem') return null;
+
+  const rawImage = cfg.imagesByDay?.[String(dayIndex)]?.trim();
+  if (!rawImage) return null;
+
+  const dayLabel = getWeekdayLabel(dayIndex);
+  const template =
+    cfg.imageCaption?.trim() || DEFAULT_DAILY_MENU_IMAGE_CAPTION;
+
+  let caption = template
+    .replaceAll('{cliente}', firstName)
+    .replaceAll('{loja}', state.store.name)
+    .replaceAll('{dia}', dayLabel)
+    .replaceAll('{link_cardapio}', appUrl || '');
+
+  // Clean up extra spaces/lines if {link_cardapio} was empty
+  caption = caption.replace(/\n{3,}/g, '\n\n').trim();
+  if (appUrl && !template.includes('{link_cardapio}') && !caption.includes(appUrl)) {
+    caption = `${caption}\n\nCardápio online: ${appUrl}`;
+  }
+
+  const slug = normalizeForMatch(dayLabel).replace(/\s+/g, '-') || 'dia';
+  return {
+    media: rawImage,
+    caption,
+    fileName: `cardapio-${slug}.jpg`,
+    dayLabel,
+    fallbackText: buildDailyTextMenuReply(state, firstName, dayIndex, appUrl),
+  };
+}
+
 function isGoogleReviewConfirmation(text: string): boolean {
   const norm = normalizeForMatch(text);
   return /(ja avaliei|acabei de avaliar|fiz a avaliacao|fiz minha avaliacao|deixei.*avaliacao|avaliei la|avaliei no google|dei 5 estrelas|dei cinco estrelas|avaliacao feita|ja deixei.*estrela|ja dei.*estrela|ja fiz.*avaliacao|avaliei vcs|avaliei voces)/i.test(
@@ -1143,41 +1234,14 @@ function generateLocalBrendiFallback(params: {
   }
 
   // 3. Explicit Menu request (ONLY send menu when customer asks for it!)
-  const askedForMenu =
-    normMsg.includes('cardapio') ||
-    normMsg.includes('menu') ||
-    normMsg.includes('o que tem') ||
-    normMsg.includes('o que voces tem') ||
-    normMsg.includes('o que vcs tem') ||
-    normMsg.includes('quais pratos') ||
-    normMsg.includes('quais os pratos') ||
-    normMsg.includes('quais opcoes') ||
-    normMsg.includes('opcoes de hoje') ||
-    normMsg.includes('manda as opcoes') ||
-    normMsg.includes('ver opcoes') ||
-    normMsg.includes('ver os pratos');
-
-  if (askedForMenu) {
-    const availableDishes = state.menuItems
-      .filter(
-        (i) =>
-          i.available &&
-          isMenuItemAvailableOnDay(i, availability.currentDayIndex),
-      )
-      .map((i) => formatDishMenuLine(i))
-      .join('\n');
-
-    const menuLinkTail = appUrl
-      ? `\n\nSe preferir ver fotos e montar adicionais, acesse: ${appUrl}\nOu me diga aqui o que vai querer que eu já anoto pra você!`
-      : `\n\nMe diga aqui o que vai querer que eu já anoto pra você!`;
-    const emptyMenuReply = appUrl
-      ? `Oi, ${firstName}! No momento não há pratos ativos no cardápio de hoje. Confira mais detalhes em: ${appUrl}`
-      : `Oi, ${firstName}! No momento não há pratos ativos no cardápio de hoje. Em breve atualizaremos as opções por aqui!`;
-
+  if (isExplicitMenuRequest(userMessage)) {
     return {
-      reply: availableDishes
-        ? `Claro, ${firstName}! Aqui estão as opções disponíveis hoje (${getWeekdayLabel(availability.currentDayIndex)}):\n\n${availableDishes}${menuLinkTail}`
-        : emptyMenuReply,
+      reply: buildDailyTextMenuReply(
+        state,
+        firstName,
+        availability.currentDayIndex,
+        appUrl,
+      ),
     };
   }
 
@@ -1993,6 +2057,7 @@ export async function generateBrendiBotReply(params: {
   handoffTriggered?: boolean;
   pausedForHuman?: boolean;
   optOutTriggered?: boolean;
+  mediaImage?: BotMenuMediaPayload;
 }> {
   const { state, phone, customerName, userMessage, requestOrigin } = params;
   const cleanPhone = phone.replace(/\D/g, '') || 'anonimo';
@@ -2061,6 +2126,39 @@ export async function generateBrendiBotReply(params: {
 
   const memory = getSessionMemory();
   const history = memory[cleanPhone] ?? [];
+
+  // Daily Image Menu shortcut: when configured as 'imagem' and today has an image,
+  // send today's artwork directly (with caption) on explicit menu requests.
+  const storeAvailability = getStoreAvailability(state.store);
+  if (storeAvailability.isOpen && isExplicitMenuRequest(userMessage)) {
+    const firstName =
+      resolvedCustomerName.trim().split(/\s+/)[0] || 'cliente';
+    const appUrl = resolvePublicMenuUrl(state, requestOrigin);
+    const mediaPayload = resolveDailyMenuImagePayload(
+      state,
+      firstName,
+      storeAvailability.currentDayIndex,
+      appUrl,
+    );
+    if (mediaPayload) {
+      const now = new Date().toISOString();
+      memory[cleanPhone] = [
+        ...history.slice(-10),
+        { role: 'user', content: userMessage, at: now },
+        {
+          role: 'assistant',
+          content: `[Enviei a imagem do cardápio de ${mediaPayload.dayLabel}] ${mediaPayload.caption}`,
+          at: now,
+        },
+      ];
+      return {
+        reply: mediaPayload.caption,
+        engine: 'assistente_local',
+        mediaImage: mediaPayload,
+      };
+    }
+  }
+
   const systemPrompt = buildStoreContextPrompt(
     state,
     phone,

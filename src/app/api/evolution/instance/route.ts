@@ -16,6 +16,7 @@ import {
   getWebhookTelemetry,
   isPhoneOptedOut,
   logoutEvolutionInstance,
+  sanitizeMenuImageInput,
   sendEvolutionText,
   setEvolutionWebhook,
   type EvolutionWebhookInfo,
@@ -38,6 +39,7 @@ import {
 } from '@/lib/review-campaign';
 import type {
   BotTone,
+  DailyMenuDispatchConfig,
   EvolutionTemplates,
   PostClosingReviewConfig,
 } from '@/types/delivery';
@@ -279,6 +281,7 @@ export async function POST(request: NextRequest) {
       disableLinkPreview?: boolean;
       optOutEnabled?: boolean;
       templates?: Partial<EvolutionTemplates>;
+      dailyMenuDispatch?: Partial<DailyMenuDispatchConfig>;
       postClosingReview?: Partial<PostClosingReviewConfig>;
       phone?: string;
       customerName?: string;
@@ -642,6 +645,54 @@ export async function POST(request: NextRequest) {
         db.store.evolution.templates = {
           ...db.store.evolution.templates,
           ...body.templates,
+        };
+      }
+      if (body.dailyMenuDispatch) {
+        const currentDaily: DailyMenuDispatchConfig =
+          db.store.evolution.dailyMenuDispatch ?? {
+            format: 'texto',
+            imageCaption: '',
+            imagesByDay: {},
+          };
+        const incoming = body.dailyMenuDispatch;
+        const nextFormat =
+          incoming.format === 'imagem' || incoming.format === 'texto'
+            ? incoming.format
+            : currentDaily.format;
+        const nextCaption =
+          typeof incoming.imageCaption === 'string'
+            ? incoming.imageCaption.trim().slice(0, 600)
+            : (currentDaily.imageCaption ?? '');
+        const nextImagesByDay: Partial<Record<string, string>> = {
+          ...(currentDaily.imagesByDay ?? {}),
+        };
+        if (incoming.imagesByDay && typeof incoming.imagesByDay === 'object') {
+          const validDayKeys = ['0', '1', '2', '3', '4', '5', '6'];
+          for (const key of validDayKeys) {
+            if (!(key in incoming.imagesByDay)) continue;
+            const rawVal = incoming.imagesByDay[key];
+            if (!rawVal || !rawVal.trim()) {
+              delete nextImagesByDay[key];
+            } else {
+              const safeImg = sanitizeMenuImageInput(rawVal);
+              if (!safeImg) {
+                return NextResponse.json(
+                  {
+                    ok: false,
+                    error:
+                      'Imagem do cardápio inválida ou acima do limite permitido. Use JPG, PNG ou WebP.',
+                  },
+                  { status: 400 },
+                );
+              }
+              nextImagesByDay[key] = safeImg;
+            }
+          }
+        }
+        db.store.evolution.dailyMenuDispatch = {
+          format: nextFormat,
+          imageCaption: nextCaption,
+          imagesByDay: nextImagesByDay,
         };
       }
       if (body.postClosingReview) {

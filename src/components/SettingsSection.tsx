@@ -56,6 +56,7 @@ import {
 import { StoreLocationPickerMap } from '@/components/StoreLocationPickerMap';
 import type {
   BotTone,
+  DailyMenuDeliveryFormat,
   DeliveryFeeMode,
   DeliveryStoreState,
   DistanceFeeTier,
@@ -100,6 +101,19 @@ const DEFAULT_REVIEW_MSG_WITH_GOOGLE =
 
 const DEFAULT_REVIEW_MSG_WITHOUT_GOOGLE =
   'Oi, {cliente}! Tudo bem? Obrigado pelo seu pedido hoje na *{loja}*! Como estava tudo por aí? Conta pra gente por aqui o que achou do seu pedido — adoramos ouvir seu feedback!';
+
+const DEFAULT_DAILY_MENU_CAPTION =
+  'Aqui está o cardápio de hoje ({dia}) da *{loja}*, {cliente}! Me diga aqui o que vai querer que eu já anoto pra você.';
+
+const DAILY_MENU_WEEKDAYS: Array<{ key: string; dayIndex: number; label: string; short: string }> = [
+  { key: '1', dayIndex: 1, label: 'Segunda-feira', short: 'Seg' },
+  { key: '2', dayIndex: 2, label: 'Terça-feira', short: 'Ter' },
+  { key: '3', dayIndex: 3, label: 'Quarta-feira', short: 'Qua' },
+  { key: '4', dayIndex: 4, label: 'Quinta-feira', short: 'Qui' },
+  { key: '5', dayIndex: 5, label: 'Sexta-feira', short: 'Sex' },
+  { key: '6', dayIndex: 6, label: 'Sábado', short: 'Sáb' },
+  { key: '0', dayIndex: 0, label: 'Domingo', short: 'Dom' },
+];
 
 const COVER_PRESETS = [
   {
@@ -602,6 +616,18 @@ export function SettingsSection({
     };
   } | null>(null);
 
+  const [dailyMenuFormat, setDailyMenuFormat] =
+    useState<DailyMenuDeliveryFormat>(
+      evolution.dailyMenuDispatch?.format === 'imagem' ? 'imagem' : 'texto',
+    );
+  const [dailyMenuCaption, setDailyMenuCaption] = useState(
+    evolution.dailyMenuDispatch?.imageCaption || DEFAULT_DAILY_MENU_CAPTION,
+  );
+  const [dailyMenuImagesByDay, setDailyMenuImagesByDay] = useState<
+    Partial<Record<string, string>>
+  >(evolution.dailyMenuDispatch?.imagesByDay ?? {});
+  const [uploadingMenuDay, setUploadingMenuDay] = useState<string | null>(null);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const currentOrigin = window.location.origin;
@@ -652,6 +678,13 @@ export function SettingsSection({
       evolution.postClosingReview?.messageWithoutGoogleLink ||
         DEFAULT_REVIEW_MSG_WITHOUT_GOOGLE,
     );
+    setDailyMenuFormat(
+      evolution.dailyMenuDispatch?.format === 'imagem' ? 'imagem' : 'texto',
+    );
+    setDailyMenuCaption(
+      evolution.dailyMenuDispatch?.imageCaption || DEFAULT_DAILY_MENU_CAPTION,
+    );
+    setDailyMenuImagesByDay(evolution.dailyMenuDispatch?.imagesByDay ?? {});
   }, [evolution]);
 
   const refreshEvolutionInstanceStatus = async (manual = false) => {
@@ -1132,6 +1165,10 @@ export function SettingsSection({
             messageWithGoogleLink: reviewMsgWithGoogle,
             messageWithoutGoogleLink: reviewMsgWithoutGoogle,
           },
+          dailyMenuDispatch: {
+            format: dailyMenuFormat,
+            imageCaption: dailyMenuCaption,
+          },
         }),
       });
       const data = (await res.json()) as {
@@ -1153,6 +1190,126 @@ export function SettingsSection({
         setFeedback({
           type: 'error',
           message: data.error || 'Não foi possível salvar as configurações.',
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUploadDailyMenuImage = async (
+    dayKey: string,
+    file?: File | null,
+  ) => {
+    if (!file) return;
+    setUploadingMenuDay(dayKey);
+    setFeedback(null);
+    try {
+      const compressed = await readAndCompressImage(file, {
+        maxWidth: 1080,
+        maxHeight: 1440,
+        quality: 0.78,
+      });
+      setDailyMenuImagesByDay((prev) => ({
+        ...prev,
+        [dayKey]: compressed,
+      }));
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível carregar a imagem do cardápio.',
+      });
+    } finally {
+      setUploadingMenuDay(null);
+    }
+  };
+
+  const handleSaveDailyMenuConfig = async () => {
+    setBusyAction('save_daily_menu');
+    setFeedback(null);
+    try {
+      const prevImages = evolution.dailyMenuDispatch?.imagesByDay ?? {};
+      const changedDayKeys = DAILY_MENU_WEEKDAYS.map((d) => d.key).filter(
+        (key) => (dailyMenuImagesByDay[key] ?? '') !== (prevImages[key] ?? ''),
+      );
+
+      let latestEvolution: EvolutionConfig | undefined;
+
+      // 1) Save format & caption first (tiny payload)
+      const metaRes = await authFetch('/api/evolution/instance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_config',
+          dailyMenuDispatch: {
+            format: dailyMenuFormat,
+            imageCaption: dailyMenuCaption,
+          },
+        }),
+      });
+      const metaData = (await metaRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        evolution?: EvolutionConfig;
+        error?: string;
+      };
+      if (!metaRes.ok || !metaData.ok) {
+        setFeedback({
+          type: 'error',
+          message:
+            metaData.error ||
+            'Não foi possível salvar a configuração do cardápio diário.',
+        });
+        return;
+      }
+      latestEvolution = metaData.evolution;
+
+      // 2) Send each added/updated/removed day image individually to stay well under proxy upload limits
+      for (const dayKey of changedDayKeys) {
+        const dayRes = await authFetch('/api/evolution/instance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'update_config',
+            dailyMenuDispatch: {
+              imagesByDay: {
+                [dayKey]: dailyMenuImagesByDay[dayKey] ?? '',
+              },
+            },
+          }),
+        });
+        const dayData = (await dayRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          evolution?: EvolutionConfig;
+          error?: string;
+        };
+        if (!dayRes.ok || !dayData.ok) {
+          setFeedback({
+            type: 'error',
+            message:
+              dayData.error ||
+              'Erro ao salvar uma das imagens do cardápio diário.',
+          });
+          return;
+        }
+        if (dayData.evolution) {
+          latestEvolution = dayData.evolution;
+        }
+      }
+
+      if (latestEvolution) {
+        onUpdateEvolution(latestEvolution);
+        const daysCount = Object.values(
+          latestEvolution.dailyMenuDispatch?.imagesByDay ?? {},
+        ).filter(Boolean).length;
+        setFeedback({
+          type: 'ok',
+          message:
+            dailyMenuFormat === 'imagem'
+              ? `Cardápio diário salvo em modo Imagem (${daysCount}/7 dias com imagem cadastrada).`
+              : 'Cardápio diário salvo em modo Texto automático.',
         });
       }
     } finally {
@@ -3671,6 +3828,243 @@ export function SettingsSection({
                     </div>
                   </div>
                 )}
+              </section>
+
+              {/* Daily Menu Format (Text vs Per-Weekday Image) */}
+              <section className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <ImageIcon
+                        className="w-4 h-4 text-brand-600 dark:text-brand-400"
+                        aria-hidden="true"
+                      />
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                        Cardápio Diário no WhatsApp (Texto ou Imagem)
+                      </h2>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Escolha como a atendente envia o cardápio quando o cliente
+                      pede as opções do dia: lista automática em texto ou uma
+                      imagem diferente para cada dia da semana.
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400 shrink-0">
+                    {
+                      DAILY_MENU_WEEKDAYS.filter((d) =>
+                        Boolean(dailyMenuImagesByDay[d.key]),
+                      ).length
+                    }
+                    /7 dias com imagem
+                  </span>
+                </div>
+
+                {/* Format selector */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setDailyMenuFormat('texto')}
+                    aria-pressed={dailyMenuFormat === 'texto'}
+                    className={`text-left p-4 rounded-xl border transition-colors ${
+                      dailyMenuFormat === 'texto'
+                        ? 'border-brand-600 bg-brand-50/70 dark:bg-brand-950/30 dark:border-brand-500'
+                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                        <MessageSquare
+                          className="w-4 h-4 text-brand-600 dark:text-brand-400"
+                          aria-hidden="true"
+                        />
+                        Enviar em Texto
+                      </span>
+                      {dailyMenuFormat === 'texto' && (
+                        <CheckCircle2
+                          className="w-4 h-4 text-brand-600 dark:text-brand-400"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Lista automaticamente os pratos ativos de hoje com
+                      tamanhos, valores e link do cardápio digital.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDailyMenuFormat('imagem')}
+                    aria-pressed={dailyMenuFormat === 'imagem'}
+                    className={`text-left p-4 rounded-xl border transition-colors ${
+                      dailyMenuFormat === 'imagem'
+                        ? 'border-brand-600 bg-brand-50/70 dark:bg-brand-950/30 dark:border-brand-500'
+                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                        <ImageIcon
+                          className="w-4 h-4 text-brand-600 dark:text-brand-400"
+                          aria-hidden="true"
+                        />
+                        Enviar como Imagem do Dia
+                      </span>
+                      {dailyMenuFormat === 'imagem' && (
+                        <CheckCircle2
+                          className="w-4 h-4 text-brand-600 dark:text-brand-400"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Envia a arte/foto configurada para o dia da semana atual.
+                      Se algum dia estiver sem imagem, envia em texto
+                      automaticamente.
+                    </p>
+                  </button>
+                </div>
+
+                {/* Caption & 7-day image slots */}
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="cfg-daily-menu-caption"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Legenda enviada junto com a imagem do cardápio
+                    </label>
+                    <textarea
+                      id="cfg-daily-menu-caption"
+                      rows={2}
+                      value={dailyMenuCaption}
+                      onChange={(e) => setDailyMenuCaption(e.target.value)}
+                      placeholder={DEFAULT_DAILY_MENU_CAPTION}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Variáveis: <code className="font-mono">{'{cliente}'}</code>,{' '}
+                      <code className="font-mono">{'{loja}'}</code>,{' '}
+                      <code className="font-mono">{'{dia}'}</code> e{' '}
+                      <code className="font-mono">{'{link_cardapio}'}</code>.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    {DAILY_MENU_WEEKDAYS.map((day) => {
+                      const imgSrc = dailyMenuImagesByDay[day.key] || '';
+                      const isToday =
+                        getStoreAvailability(state.store).currentDayIndex ===
+                        day.dayIndex;
+                      const isUploading = uploadingMenuDay === day.key;
+                      return (
+                        <div
+                          key={day.key}
+                          className={`rounded-xl border p-3 flex flex-col gap-2.5 ${
+                            isToday
+                              ? 'border-brand-400 dark:border-brand-600 bg-brand-50/40 dark:bg-brand-950/20'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white">
+                              {day.label}
+                            </span>
+                            {isToday && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-brand-600 text-white">
+                                Hoje
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="relative aspect-[4/5] w-full rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-center">
+                            {imgSrc ? (
+                              <img
+                                src={imgSrc}
+                                alt={`Cardápio de ${day.label}`}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="text-center px-3 space-y-1">
+                                <ImageIcon
+                                  className="w-6 h-6 mx-auto text-slate-300 dark:text-slate-700"
+                                  aria-hidden="true"
+                                />
+                                <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                                  Sem imagem
+                                  <br />
+                                  (usa texto)
+                                </p>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 mt-auto">
+                            <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer">
+                              <Upload
+                                className="w-3 h-3"
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {isUploading
+                                  ? 'Enviando...'
+                                  : imgSrc
+                                    ? 'Trocar'
+                                    : 'Enviar'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                className="sr-only"
+                                disabled={isUploading}
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  void handleUploadDailyMenuImage(day.key, f);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            {imgSrc && (
+                              <button
+                                type="button"
+                                aria-label={`Remover imagem de ${day.label}`}
+                                onClick={() =>
+                                  setDailyMenuImagesByDay((prev) => {
+                                    const next = { ...prev };
+                                    delete next[day.key];
+                                    return next;
+                                  })
+                                }
+                                className="p-1.5 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg border border-transparent hover:border-red-200 dark:hover:border-red-900"
+                              >
+                                <Trash2
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null || uploadingMenuDay !== null}
+                    onClick={() => void handleSaveDailyMenuConfig()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {busyAction === 'save_daily_menu'
+                        ? 'Salvando...'
+                        : 'Salvar Cardápio Diário'}
+                    </span>
+                  </button>
+                </div>
               </section>
 
               {/* Anti-Ban + Templates Form */}

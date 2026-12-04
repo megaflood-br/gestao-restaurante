@@ -8,6 +8,7 @@ import {
   calculateHumanTypingDelayMs,
   getEvolutionEnvConfig,
   recordWebhookTelemetry,
+  sendEvolutionImage,
   sendEvolutionText,
 } from '@/lib/evolution-client';
 import {
@@ -658,21 +659,51 @@ export async function handleEvolutionWebhookPost(
 
     let outboundStatus: 'enviada' | 'simulada' | 'erro' = 'simulada';
     let sendError: string | undefined;
+    let sentAsImage = Boolean(botRes.mediaImage);
     if (!body.simulated && env.isConfigured) {
       const targetInstance =
         body.instance?.trim() || db.store.evolution.instanceName;
-      const sendRes = await sendEvolutionText(
-        targetInstance,
-        replyTarget || cleanPhone,
-        botRes.reply,
-        {
-          delayMs: typingDelayMs,
-          bypassOptOut: Boolean(botRes.optOutTriggered),
-        },
-      );
-      outboundStatus = sendRes.ok ? 'enviada' : 'erro';
-      if (!sendRes.ok) {
-        sendError = sendRes.error;
+      if (botRes.mediaImage) {
+        const imgRes = await sendEvolutionImage(
+          targetInstance,
+          replyTarget || cleanPhone,
+          botRes.mediaImage.media,
+          botRes.mediaImage.caption,
+          {
+            fileName: botRes.mediaImage.fileName,
+            delayMs: typingDelayMs,
+          },
+        );
+        if (imgRes.ok) {
+          outboundStatus = 'enviada';
+        } else {
+          // Graceful fallback to text menu if image dispatch fails
+          sentAsImage = false;
+          const fallbackRes = await sendEvolutionText(
+            targetInstance,
+            replyTarget || cleanPhone,
+            botRes.mediaImage.fallbackText,
+            { delayMs: 600 },
+          );
+          outboundStatus = fallbackRes.ok ? 'enviada' : 'erro';
+          if (!fallbackRes.ok) {
+            sendError = imgRes.error || fallbackRes.error;
+          }
+        }
+      } else {
+        const sendRes = await sendEvolutionText(
+          targetInstance,
+          replyTarget || cleanPhone,
+          botRes.reply,
+          {
+            delayMs: typingDelayMs,
+            bypassOptOut: Boolean(botRes.optOutTriggered),
+          },
+        );
+        outboundStatus = sendRes.ok ? 'enviada' : 'erro';
+        if (!sendRes.ok) {
+          sendError = sendRes.error;
+        }
       }
     }
 
@@ -681,14 +712,19 @@ export async function handleEvolutionWebhookPost(
       direction: 'outbound' as const,
       phone: cleanPhone,
       customerName,
-      message: botRes.reply,
+      message:
+        sentAsImage && botRes.mediaImage
+          ? `[Imagem do cardápio · ${botRes.mediaImage.dayLabel}] ${botRes.reply}`
+          : botRes.reply,
       event: botRes.optOutTriggered
         ? 'AI_OPT_OUT'
         : botRes.createdOrder
           ? 'AI_ORDER_CREATED'
           : botRes.handoffTriggered
             ? 'AI_HUMAN_HANDOFF'
-            : 'AUTO_REPLY_BOT',
+            : sentAsImage && botRes.mediaImage
+              ? 'AUTO_REPLY_MENU_IMAGE'
+              : 'AUTO_REPLY_BOT',
       status: outboundStatus,
       engine: botRes.engine,
       orderNumber: botRes.createdOrder?.orderNumber,

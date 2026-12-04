@@ -173,7 +173,11 @@ export function getEvolutionEnvConfig(): EvolutionEnvConfig {
 
 async function evolutionRequest<T>(
   path: string,
-  options: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {},
+  options: {
+    method?: 'GET' | 'POST' | 'DELETE';
+    body?: unknown;
+    timeoutMs?: number;
+  } = {},
 ): Promise<{ ok: boolean; data?: T; error?: string; status?: number }> {
   const cfg = getEvolutionEnvConfig();
   if (!cfg.isConfigured) {
@@ -188,7 +192,7 @@ async function evolutionRequest<T>(
         apikey: cfg.apiKey,
       },
       body: options.body ? JSON.stringify(options.body) : undefined,
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(options.timeoutMs ?? 8000),
     });
 
     const data = (await res.json().catch(() => ({}))) as T & {
@@ -463,6 +467,152 @@ export async function sendEvolutionText(
         text,
         delay: Math.min(1200, Math.round(typingDelayMs * 0.25)),
         linkPreview: !(evo.disableLinkPreview !== false),
+      },
+    },
+  );
+
+  return {
+    ...res,
+    delayMs: typingDelayMs,
+  };
+}
+
+const DATA_IMAGE_RE =
+  /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+/**
+ * Validates and normalizes a daily menu image value.
+ * Accepts safe compressed base64 data URLs (JPG/PNG/WebP, max ~2.5 MB encoded)
+ * or public http/https URLs (blocking localhost, loopback, and private IP ranges).
+ */
+export function sanitizeMenuImageInput(raw?: string | null): string {
+  const value = (raw ?? '').trim();
+  if (!value) return '';
+
+  if (DATA_IMAGE_RE.test(value)) {
+    if (value.length > 2_600_000) return '';
+    return value;
+  }
+
+  if (/^https?:\/\//i.test(value) && value.length <= 1000) {
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return '';
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (
+        !host ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '0.0.0.0' ||
+        host === '::1' ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        host.startsWith('169.254.') ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      ) {
+        return '';
+      }
+      return parsed.toString();
+    } catch {
+      return '';
+    }
+  }
+
+  return '';
+}
+
+/**
+ * Sends a WhatsApp image with optional caption via Evolution API v2
+ * (/message/sendMedia/{instanceName}), honoring opt-out, anti-ban pacing,
+ * and typing presence. Strips data:image/...;base64, prefix as required by Evolution v2.
+ */
+export async function sendEvolutionImage(
+  instanceName: string,
+  number: string,
+  mediaInput: string,
+  caption: string,
+  options?: {
+    fileName?: string;
+    delayMs?: number;
+    bypassOptOut?: boolean;
+  },
+): Promise<{
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+  delayMs: number;
+  blockedByOptOut?: boolean;
+}> {
+  const db = getDeliveryStore();
+  const evo = db.store.evolution;
+  const formattedNumber = formatWhatsAppNumber(number);
+
+  if (!formattedNumber) {
+    return { ok: false, error: 'Número inválido para envio de imagem.', delayMs: 0 };
+  }
+
+  if (!options?.bypassOptOut && isPhoneOptedOut(evo, number)) {
+    return {
+      ok: false,
+      error: 'Contato solicitou opt-out de mensagens automáticas.',
+      delayMs: 0,
+      blockedByOptOut: true,
+    };
+  }
+
+  const sanitizedMedia = sanitizeMenuImageInput(mediaInput);
+  if (!sanitizedMedia) {
+    return { ok: false, error: 'Imagem do cardápio inválida ou muito grande.', delayMs: 0 };
+  }
+
+  let mediaPayload = sanitizedMedia;
+  let mimetype = 'image/jpeg';
+  const dataMatch = sanitizedMedia.match(DATA_IMAGE_RE);
+  if (dataMatch) {
+    const rawMime = dataMatch[1].toLowerCase();
+    mimetype = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    mediaPayload = dataMatch[2].replace(/\s+/g, '');
+  } else if (/\.png(\?|$)/i.test(sanitizedMedia)) {
+    mimetype = 'image/png';
+  } else if (/\.webp(\?|$)/i.test(sanitizedMedia)) {
+    mimetype = 'image/webp';
+  }
+
+  const ext =
+    mimetype === 'image/png' ? 'png' : mimetype === 'image/webp' ? 'webp' : 'jpg';
+  const fileName = options?.fileName?.trim() || `cardapio.${ext}`;
+
+  const typingDelayMs =
+    options?.delayMs ?? calculateHumanTypingDelayMs(caption || 'cardapio', evo);
+  const pacingMs = evo.antiBanPacingMs ?? 2200;
+
+  await enforceAntiBanPacing(instanceName, pacingMs);
+
+  if (evo.typingPresenceEnabled !== false) {
+    await sendEvolutionPresence(
+      instanceName,
+      formattedNumber,
+      'composing',
+      typingDelayMs,
+    ).catch(() => {});
+    await sleep(typingDelayMs);
+  }
+
+  const res = await evolutionRequest(
+    `/message/sendMedia/${encodeURIComponent(instanceName)}`,
+    {
+      method: 'POST',
+      timeoutMs: 20000,
+      body: {
+        number: formattedNumber,
+        mediatype: 'image',
+        mimetype,
+        caption: caption.trim(),
+        media: mediaPayload,
+        fileName,
+        delay: Math.min(1200, Math.round(typingDelayMs * 0.25)),
       },
     },
   );
