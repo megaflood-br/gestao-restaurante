@@ -368,6 +368,19 @@ export async function handleEvolutionWebhookPost(
         (body.simulated ? 'MESSAGES_UPSERT' : ''),
     );
 
+    if (!body.simulated) {
+      const previewItem = pickPrimaryMessageItem(body.data);
+      logWebhookDebug({
+        event: eventName || 'UNKNOWN',
+        instance: body.instance,
+        fromMe: previewItem?.key?.fromMe,
+        remoteJid: previewItem?.key?.remoteJid,
+        remoteJidAlt: previewItem?.key?.remoteJidAlt,
+        outcome: 'received_raw',
+        detail: `keys=${Object.keys(body).slice(0, 6).join(',')}`,
+      });
+    }
+
     if (eventName === 'CONNECTION_UPDATE') {
       const dataObj =
         body.data && !Array.isArray(body.data)
@@ -681,17 +694,25 @@ export async function handleEvolutionWebhookPost(
     persistDeliveryStore();
 
     if (!body.simulated) {
+      const outcomeLabel =
+        outboundStatus === 'enviada'
+          ? `replied_${botRes.engine}`
+          : sendError
+            ? 'send_error'
+            : outboundStatus;
       recordWebhookTelemetry({
         event: eventName || 'MESSAGES_UPSERT',
         phone: cleanPhone,
-        outcome:
-          outboundStatus === 'enviada'
-            ? `replied_${botRes.engine}`
-            : sendError
-              ? `send_error`
-              : outboundStatus,
+        outcome: outcomeLabel,
         error: sendError,
         detail: sendError || inboundText.slice(0, 80),
+      });
+      logWebhookDebug({
+        event: eventName || 'MESSAGES_UPSERT',
+        instance: body.instance,
+        phone: cleanPhone,
+        outcome: outcomeLabel,
+        detail: sendError || `reply_len=${botRes.reply.length}`,
       });
     }
 
@@ -748,7 +769,11 @@ export async function handleEvolutionWebhookPost(
       crmCustomer: crmCustomer ?? null,
       evolution: db.store.evolution,
     });
-  } catch {
+  } catch (err) {
+    console.error(
+      '[evolution-webhook] error:',
+      err instanceof Error ? err.message : String(err),
+    );
     return NextResponse.json(
       { ok: false, error: 'Falha ao processar webhook da Evolution API.' },
       { status: 400 },

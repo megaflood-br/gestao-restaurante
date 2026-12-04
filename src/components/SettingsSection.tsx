@@ -584,28 +584,62 @@ export function SettingsSection({
     setTemplates(evolution.templates);
   }, [evolution]);
 
-  const refreshEvolutionInstanceStatus = () => {
-    authFetch('/api/evolution/instance', { cache: 'no-store' })
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.envStatus) {
-          setEnvStatus(data.envStatus);
-          if (data.envStatus.evolutionApiUrl) {
-            setEvolutionApiUrlInput(data.envStatus.evolutionApiUrl);
-          }
-          if (data.envStatus.openAiModel) {
-            setOpenAiModelInput(data.envStatus.openAiModel);
-          }
+  const refreshEvolutionInstanceStatus = async (manual = false) => {
+    if (manual) {
+      setBusyAction('refresh_status');
+      setFeedback(null);
+    }
+    try {
+      const res = await authFetch('/api/evolution/instance', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (manual || res.status === 401) {
+          setFeedback({
+            type: 'error',
+            message:
+              res.status === 401
+                ? 'Sessão expirada após reinício do servidor. Recarregue a página (F5) e faça login novamente.'
+                : data?.error || `Falha ao consultar status da Evolution (HTTP ${res.status}).`,
+          });
         }
-        if (data?.webhookStatus) {
-          setWebhookStatus(data.webhookStatus);
+        return;
+      }
+      if (data?.envStatus) {
+        setEnvStatus(data.envStatus);
+        if (data.envStatus.evolutionApiUrl) {
+          setEvolutionApiUrlInput(data.envStatus.evolutionApiUrl);
         }
-      })
-      .catch(() => {});
+        if (data.envStatus.openAiModel) {
+          setOpenAiModelInput(data.envStatus.openAiModel);
+        }
+      }
+      if (data?.webhookStatus) {
+        setWebhookStatus(data.webhookStatus);
+      }
+      if (data?.evolution) {
+        onUpdateEvolution(data.evolution);
+      }
+      if (manual) {
+        const total = data?.webhookStatus?.telemetry?.totalReceived ?? 0;
+        setFeedback({
+          type: 'ok',
+          message: `Status atualizado! Eventos recebidos no webhook desde o último reinício: ${total}.`,
+        });
+      }
+    } catch {
+      if (manual) {
+        setFeedback({
+          type: 'error',
+          message: 'Erro de conexão ao consultar o status da Evolution API.',
+        });
+      }
+    } finally {
+      if (manual) setBusyAction(null);
+    }
   };
 
   useEffect(() => {
-    refreshEvolutionInstanceStatus();
+    void refreshEvolutionInstanceStatus(false);
   }, []);
 
   const handleSaveStore = async (
@@ -3250,11 +3284,15 @@ export function SettingsSection({
                   <button
                     type="button"
                     disabled={busyAction !== null}
-                    onClick={() => refreshEvolutionInstanceStatus()}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+                    onClick={() => void refreshEvolutionInstanceStatus(true)}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg disabled:opacity-60"
                   >
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Atualizar Status</span>
+                    <span>
+                      {busyAction === 'refresh_status'
+                        ? 'Atualizando...'
+                        : 'Atualizar Status'}
+                    </span>
                   </button>
 
                   {evolution.connectionStatus === 'conectado' && (
