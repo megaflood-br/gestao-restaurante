@@ -10,7 +10,10 @@ import {
   recordWebhookTelemetry,
   sendEvolutionText,
 } from '@/lib/evolution-client';
-import { generateBrendiBotReply } from '@/lib/whatsapp-bot';
+import {
+  generateBrendiBotReply,
+  resolvePublicOriginFromHeaders,
+} from '@/lib/whatsapp-bot';
 import { findCustomerByPhone } from '@/lib/crm-engine';
 import {
   broadcastOrderEvent,
@@ -599,6 +602,7 @@ export async function handleEvolutionWebhookPost(
       });
     }
 
+    const requestOrigin = resolvePublicOriginFromHeaders(request.headers);
     let botRes: Awaited<ReturnType<typeof generateBrendiBotReply>>;
     try {
       botRes = await generateBrendiBotReply({
@@ -606,6 +610,7 @@ export async function handleEvolutionWebhookPost(
         phone: cleanPhone,
         customerName,
         userMessage: inboundText,
+        requestOrigin,
       });
     } catch (err) {
       const errMsg =

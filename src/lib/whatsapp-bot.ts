@@ -74,6 +74,81 @@ export function isOpenAiConfigured(): boolean {
   return getOpenAiRuntimeConfig().isConfigured;
 }
 
+const PLACEHOLDER_URL_PATTERN = /(MY_APP_URL|pedidofacil\.local|example\.com)/i;
+const LOCALHOST_HOSTNAME_PATTERN =
+  /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|::1)$/i;
+
+export function sanitizePublicOrigin(raw?: string | null): string {
+  const value = (raw ?? '').trim();
+  if (!value || PLACEHOLDER_URL_PATTERN.test(value)) return '';
+  if (!/^https?:\/\//i.test(value)) return '';
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!parsed.hostname || LOCALHOST_HOSTNAME_PATTERN.test(parsed.hostname)) {
+      return '';
+    }
+    return parsed.origin.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function resolvePublicOriginFromHeaders(headers: {
+  get(name: string): string | null;
+}): string {
+  const forwardedHost = headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const hostHeader = headers.get('host')?.split(',')[0]?.trim();
+  const candidateHost = forwardedHost || hostHeader || '';
+
+  if (
+    candidateHost &&
+    /^[a-z0-9.-]+(:\d{1,5})?$/i.test(candidateHost) &&
+    !candidateHost.includes('..')
+  ) {
+    const forwardedProto = headers
+      .get('x-forwarded-proto')
+      ?.split(',')[0]
+      ?.trim()
+      .toLowerCase();
+    const proto =
+      forwardedProto === 'http' || forwardedProto === 'https'
+        ? forwardedProto
+        : 'https';
+    const candidateOrigin = sanitizePublicOrigin(`${proto}://${candidateHost}`);
+    if (candidateOrigin) return candidateOrigin;
+  }
+
+  return sanitizePublicOrigin(headers.get('origin'));
+}
+
+export function resolvePublicMenuUrl(
+  state: DeliveryStoreState,
+  requestOrigin?: string,
+): string {
+  const candidates = [
+    process.env.APP_URL,
+    process.env.NEXT_PUBLIC_APP_URL,
+    requestOrigin,
+    state.store.evolution.webhookUrl,
+  ];
+  for (const candidate of candidates) {
+    const origin = sanitizePublicOrigin(candidate);
+    if (origin) {
+      return `${origin}/cardapio`;
+    }
+  }
+  return '';
+}
+
+function normalizeForMatch(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
 interface CreateWhatsappOrderArgs {
   items: Array<{
     menuItemId: string;
@@ -333,6 +408,7 @@ function buildStoreContextPrompt(
   state: DeliveryStoreState,
   customerPhone: string,
   customerName: string,
+  requestOrigin?: string,
 ): string {
   const evo = state.store.evolution;
   const assistantName = evo.assistantName?.trim() || 'Brenda';
@@ -449,12 +525,7 @@ function buildStoreContextPrompt(
         .join('\n')
     : `Cliente ainda não cadastrado no CRM: ${resolvedName} (${customerPhone}).`;
 
-  const rawBaseUrl = (process.env.APP_URL ?? 'https://pedidofacil.local')
-    .trim()
-    .replace(/\/+$/, '');
-  const appUrl = rawBaseUrl.endsWith('/cardapio')
-    ? rawBaseUrl
-    : `${rawBaseUrl}/cardapio`;
+  const appUrl = resolvePublicMenuUrl(state, requestOrigin);
 
   return [
     `Você é ${assistantName}, atendente virtual humana e natural no WhatsApp do restaurante "${state.store.name}" (${state.store.segment}).`,
@@ -462,14 +533,18 @@ function buildStoreContextPrompt(
     `Regras obrigatórias de conversa:`,
     `1. Responda sempre em português do Brasil, em mensagens curtas e naturais de WhatsApp (1 a 3 frases curtas por vez).`,
     `2. NUNCA envie lista de pratos, destaques do dia, preços ou links logo na saudação ("oi", "olá", "bom dia", "tudo bem"). Cumprimente pelo primeiro nome (${resolvedName.split(' ')[0]}) naturalmente e pergunte como pode ajudar.`,
-    `3. SÓ envie o cardápio (lista de pratos disponíveis e link ${appUrl}) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços.`,
+    appUrl
+      ? `3. SÓ envie o cardápio (lista de pratos disponíveis e link ${appUrl}) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços.`
+      : `3. SÓ envie o cardápio (lista de pratos disponíveis) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços.`,
     `4. Conduza a conversa passo a passo: quando o cliente falar o que quer pedir, confirme o item e pergunte apenas a próxima informação que falta (entrega/retirada, endereço ou pagamento), sem despejar textos longos.`,
     `5. Você JÁ CONHECE o histórico, endereço salvo e saldo de fidelidade deste cliente na Ficha CRM abaixo. Se for entrega e o cliente já tiver endereço cadastrado, pergunte se pode entregar no endereço salvo ("${crmCustomer?.address || 'cadastrado'}") em vez de pedir tudo do zero.`,
     `6. Se o cliente tiver prêmios disponíveis para resgate ou perguntar sobre pontos/fidelidade/promoções, informe o saldo atual e ofereça os prêmios compatíveis. Se ele aceitar resgatar um prêmio no pedido, envie o loyaltyRewardId na chamada da função.`,
     `7. Nunca invente pratos, preços ou promoções que não estejam nos dados abaixo.`,
     evo.allowAiOrderCreation !== false
       ? `8. Assim que o cliente informar os pratos desejados, modalidade (entrega com endereço ou retirada) e forma de pagamento (pix, cartao_entrega, dinheiro ou pagamento_online), chame a função "create_whatsapp_order" para registrar o pedido real na cozinha e informe o número do pedido.`
-      : `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`,
+      : appUrl
+        ? `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`
+        : `8. Quando o cliente quiser finalizar um pedido, anote os itens, endereço e forma de pagamento para encaminhar à equipe.`,
     evo.upsellEnabled !== false
       ? `9. Durante o pedido (sem ser repetitivo), sugira de forma sutil uma bebida ou acompanhamento se o cliente ainda não tiver pedido.`
       : `9. Mantenha o foco apenas nos itens solicitados pelo cliente.`,
@@ -487,14 +562,19 @@ function buildStoreContextPrompt(
     (() => {
       const loc = parseStoreLocation(state.store);
       const cityLabel = loc.formattedCity || loc.city || state.store.neighborhood;
-      const addrLabel = [state.store.address, loc.neighborhood, loc.formattedCity]
+      const addrLabel = [
+        state.store.address,
+        loc.neighborhood,
+        loc.formattedCity,
+        state.store.cep ? `CEP ${state.store.cep}` : '',
+      ]
         .filter(Boolean)
         .join(', ');
       const restrictionNote =
         loc.restrictDeliveryToCity && loc.city
           ? `ATENÇÃO: Entregamos SOMENTE na cidade de ${cityLabel}. Se o cliente pedir entrega em outra cidade ou cidade vizinha, recuse educadamente a entrega e ofereça retirada no balcão.`
           : `Cidade base: ${cityLabel}.`;
-      return `- Endereço para retirada: ${addrLabel}\n- Área de entrega: ${restrictionNote}`;
+      return `- Endereço da loja (localização e retirada): ${addrLabel}\n- Telefone/WhatsApp da loja: ${state.store.phone}\n- Área de entrega: ${restrictionNote}`;
     })(),
     `- Taxa de entrega: ${formatCurrencyBRL(state.store.deliveryFee)} (grátis acima de ${formatCurrencyBRL(state.store.freeDeliveryMin)})`,
     `- Previsão média: ${state.store.estimatedMinutes} minutos`,
@@ -641,23 +721,20 @@ function generateLocalBrendiFallback(params: {
   customerPhone: string;
   customerName: string;
   userMessage: string;
+  requestOrigin?: string;
 }): {
   reply: string;
   createdOrder?: Order;
   stockMovements?: StockMovement[];
   handoffTriggered?: boolean;
 } {
-  const { state, customerPhone, customerName, userMessage } = params;
+  const { state, customerPhone, customerName, userMessage, requestOrigin } = params;
   const msg = userMessage.toLowerCase().trim();
+  const normMsg = normalizeForMatch(userMessage);
   const evo = state.store.evolution;
   const assistantName = evo.assistantName?.trim() || 'Brenda';
   const tone = evo.tone || 'acolhedor';
-  const rawBaseUrl = (process.env.APP_URL ?? 'https://pedidofacil.local')
-    .trim()
-    .replace(/\/+$/, '');
-  const appUrl = rawBaseUrl.endsWith('/cardapio')
-    ? rawBaseUrl
-    : `${rawBaseUrl}/cardapio`;
+  const appUrl = resolvePublicMenuUrl(state, requestOrigin);
   const cleanPhone = customerPhone.replace(/\D/g, '') || 'anonimo';
   const drafts = getOrderDrafts();
 
@@ -701,18 +778,18 @@ function generateLocalBrendiFallback(params: {
 
   // 3. Explicit Menu request (ONLY send menu when customer asks for it!)
   const askedForMenu =
-    msg.includes('cardapio') ||
-    msg.includes('cardápio') ||
-    msg.includes('menu') ||
-    msg.includes('o que tem') ||
-    msg.includes('quais pratos') ||
-    msg.includes('quais os pratos') ||
-    msg.includes('quais opções') ||
-    msg.includes('quais opcoes') ||
-    msg.includes('opções de hoje') ||
-    msg.includes('opcoes de hoje') ||
-    msg.includes('manda as opções') ||
-    msg.includes('manda as opcoes');
+    normMsg.includes('cardapio') ||
+    normMsg.includes('menu') ||
+    normMsg.includes('o que tem') ||
+    normMsg.includes('o que voces tem') ||
+    normMsg.includes('o que vcs tem') ||
+    normMsg.includes('quais pratos') ||
+    normMsg.includes('quais os pratos') ||
+    normMsg.includes('quais opcoes') ||
+    normMsg.includes('opcoes de hoje') ||
+    normMsg.includes('manda as opcoes') ||
+    normMsg.includes('ver opcoes') ||
+    normMsg.includes('ver os pratos');
 
   if (askedForMenu) {
     const availableDishes = state.menuItems
@@ -726,10 +803,17 @@ function generateLocalBrendiFallback(params: {
       )
       .join('\n');
 
+    const menuLinkTail = appUrl
+      ? `\n\nSe preferir ver fotos e montar adicionais, acesse: ${appUrl}\nOu me diga aqui o que vai querer que eu já anoto pra você!`
+      : `\n\nMe diga aqui o que vai querer que eu já anoto pra você!`;
+    const emptyMenuReply = appUrl
+      ? `Oi, ${firstName}! No momento não há pratos ativos no cardápio de hoje. Confira mais detalhes em: ${appUrl}`
+      : `Oi, ${firstName}! No momento não há pratos ativos no cardápio de hoje. Em breve atualizaremos as opções por aqui!`;
+
     return {
       reply: availableDishes
-        ? `Claro, ${firstName}! Aqui estão as opções disponíveis hoje (${getWeekdayLabel(availability.currentDayIndex)}):\n\n${availableDishes}\n\nSe preferir ver fotos e montar adicionais, acesse: ${appUrl}\nOu me diga aqui o que vai querer que eu já anoto pra você!`
-        : `Oi, ${firstName}! No momento não há pratos ativos no cardápio de hoje. Confira mais detalhes em: ${appUrl}`,
+        ? `Claro, ${firstName}! Aqui estão as opções disponíveis hoje (${getWeekdayLabel(availability.currentDayIndex)}):\n\n${availableDishes}${menuLinkTail}`
+        : emptyMenuReply,
     };
   }
 
@@ -1084,7 +1168,7 @@ function generateLocalBrendiFallback(params: {
         delete drafts[cleanPhone];
         const paymentLine =
           created.order.paymentMethod === 'pix'
-            ? 'Pagamento via *Pix* (chave: casadotempero@pix.com.br).'
+            ? 'Pagamento via *Pix* (enviaremos os dados para confirmação).'
             : `Pagamento: *${created.order.paymentMethod.replace('_', ' ')}*.`;
 
         const rewardLine = created.order.loyaltyRewardTitle
@@ -1138,18 +1222,120 @@ function generateLocalBrendiFallback(params: {
     };
   }
 
-  // 9. Delivery fee / hours / payment info
+  // 8.5. Store location / address / how to get there
+  const isGivingOwnAddress =
+    normMsg.includes('meu endereco') ||
+    normMsg.includes('mesmo endereco') ||
+    normMsg.includes('entregar na ') ||
+    normMsg.includes('entregar no ') ||
+    normMsg.includes('entrega na ') ||
+    normMsg.includes('entrega no ') ||
+    /^(rua|av\.?|avenida|travessa|alameda)\s+/i.test(normMsg);
+
+  const askedStoreLocation =
+    !isGivingOwnAddress &&
+    (normMsg.includes('onde fica') ||
+      normMsg.includes('onde voces ficam') ||
+      normMsg.includes('onde vcs ficam') ||
+      normMsg.includes('onde e a loja') ||
+      normMsg.includes('onde e o restaurante') ||
+      normMsg.includes('onde voces estao') ||
+      normMsg.includes('onde vcs estao') ||
+      normMsg.includes('localizacao') ||
+      normMsg.includes('como chegar') ||
+      normMsg.includes('qual a rua') ||
+      normMsg.includes('qual rua') ||
+      normMsg.includes('qual bairro') ||
+      normMsg.includes('qual cidade') ||
+      normMsg.includes('onde retiro') ||
+      normMsg.includes('onde retirar') ||
+      normMsg.includes('retirar onde') ||
+      normMsg.includes('ponto de referencia') ||
+      /\b(endereco|local|mapa)\b/.test(normMsg));
+
+  if (askedStoreLocation) {
+    const loc = parseStoreLocation(state.store);
+    const fullAddress = [
+      state.store.address,
+      loc.neighborhood,
+      loc.formattedCity,
+      state.store.cep ? `CEP ${state.store.cep}` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const mapsLine =
+      typeof state.store.lat === 'number' &&
+      typeof state.store.lng === 'number' &&
+      Number.isFinite(state.store.lat) &&
+      Number.isFinite(state.store.lng)
+        ? `\nMapa: https://maps.google.com/?q=${state.store.lat},${state.store.lng}`
+        : '';
+    const cityLabel = loc.formattedCity || loc.city;
+    const deliveryNote =
+      loc.restrictDeliveryToCity && cityLabel
+        ? `Fazemos entregas em *${cityLabel}* e também retirada no balcão.`
+        : `Fazemos entregas e também retirada no balcão.`;
+
+    return {
+      reply: `Ficamos em *${fullAddress || state.store.address}*!${mapsLine}\n${deliveryNote} Atendemos *${state.store.openingHours}*. Quer ver o cardápio ou fazer um pedido?`,
+    };
+  }
+
+  // 8.6. Store phone / contact info
   if (
-    msg.includes('entrega') ||
-    msg.includes('taxa') ||
-    msg.includes('frete') ||
-    msg.includes('horário') ||
-    msg.includes('horario') ||
-    msg.includes('pagamento') ||
-    msg.includes('pix')
+    normMsg.includes('telefone') ||
+    normMsg.includes('contato') ||
+    normMsg.includes('numero da loja') ||
+    normMsg.includes('ligar')
   ) {
     return {
-      reply: `Atendemos *${state.store.openingHours}*. A taxa de entrega é *${formatCurrencyBRL(state.store.deliveryFee)}* (grátis acima de *${formatCurrencyBRL(state.store.freeDeliveryMin)}*) com previsão média de *${state.store.estimatedMinutes} min*. Aceitamos Pix, Cartão, Dinheiro e Pagamento Online. Posso anotar seu pedido ou te mandar o cardápio?`,
+      reply: `Nosso telefone/WhatsApp é *${state.store.phone}*, ${firstName}! Se preferir, pode tirar suas dúvidas ou fazer seu pedido por aqui mesmo.`,
+    };
+  }
+
+  // 9. Opening hours / delivery fee / payment info
+  const askedHours =
+    normMsg.includes('horario') ||
+    normMsg.includes('que horas') ||
+    normMsg.includes('abre') ||
+    normMsg.includes('fecha') ||
+    normMsg.includes('abert') ||
+    normMsg.includes('funciona');
+  const askedPayment =
+    normMsg.includes('pagamento') ||
+    normMsg.includes('pix') ||
+    normMsg.includes('cartao') ||
+    normMsg.includes('credito') ||
+    normMsg.includes('debito') ||
+    normMsg.includes('dinheiro') ||
+    normMsg.includes('vale');
+  const askedDelivery =
+    normMsg.includes('entrega') ||
+    normMsg.includes('entregam') ||
+    normMsg.includes('taxa') ||
+    normMsg.includes('frete');
+
+  if (askedHours && !askedDelivery && !askedPayment) {
+    return {
+      reply: `Estamos *abertos agora*! Nosso horário de atendimento é *${state.store.openingHours}*, com previsão média de *${state.store.estimatedMinutes} min*. Posso te mandar o cardápio ou anotar seu pedido?`,
+    };
+  }
+
+  if (askedPayment && !askedDelivery && !askedHours) {
+    return {
+      reply: `Aceitamos *Pix*, *Cartão na entrega* (crédito/débito), *Dinheiro* e *Pagamento Online*, ${firstName}! Quer ver o cardápio ou já fazer seu pedido?`,
+    };
+  }
+
+  if (askedDelivery || askedHours || askedPayment) {
+    const loc = parseStoreLocation(state.store);
+    const cityLabel = loc.formattedCity || loc.city;
+    const areaNote =
+      loc.restrictDeliveryToCity && cityLabel
+        ? ` Entregamos em *${cityLabel}* (e também temos retirada no balcão).`
+        : '';
+    return {
+      reply: `Atendemos *${state.store.openingHours}*. A taxa de entrega é *${formatCurrencyBRL(state.store.deliveryFee)}* (grátis acima de *${formatCurrencyBRL(state.store.freeDeliveryMin)}*) com previsão média de *${state.store.estimatedMinutes} min*.${areaNote} Aceitamos Pix, Cartão, Dinheiro e Pagamento Online. Posso anotar seu pedido ou te mandar o cardápio?`,
     };
   }
 
@@ -1231,6 +1417,7 @@ export async function generateBrendiBotReply(params: {
   phone: string;
   customerName: string;
   userMessage: string;
+  requestOrigin?: string;
 }): Promise<{
   reply: string;
   engine: 'openai' | 'assistente_local';
@@ -1240,7 +1427,7 @@ export async function generateBrendiBotReply(params: {
   pausedForHuman?: boolean;
   optOutTriggered?: boolean;
 }> {
-  const { state, phone, customerName, userMessage } = params;
+  const { state, phone, customerName, userMessage, requestOrigin } = params;
   const cleanPhone = phone.replace(/\D/g, '') || 'anonimo';
   const evo = state.store.evolution;
   const normalizedMsg = userMessage.toLowerCase().trim();
@@ -1299,7 +1486,12 @@ export async function generateBrendiBotReply(params: {
 
   const memory = getSessionMemory();
   const history = memory[cleanPhone] ?? [];
-  const systemPrompt = buildStoreContextPrompt(state, phone, resolvedCustomerName);
+  const systemPrompt = buildStoreContextPrompt(
+    state,
+    phone,
+    resolvedCustomerName,
+    requestOrigin,
+  );
   const recentTurns = history.slice(-8).map((m) => ({
     role: m.role,
     content: m.content,
@@ -1522,9 +1714,17 @@ export async function generateBrendiBotReply(params: {
           reply = msgChoice.content.trim();
           engine = 'openai';
         }
+      } else {
+        console.warn(
+          '[whatsapp-bot] OpenAI HTTP error, using local assistant:',
+          firstRes.status,
+        );
       }
-    } catch {
-      // Fall through to natural local Brendi assistant
+    } catch (err) {
+      console.warn(
+        '[whatsapp-bot] OpenAI request failed, using local assistant:',
+        err instanceof Error ? err.message : String(err),
+      );
     }
   }
 
@@ -1534,6 +1734,7 @@ export async function generateBrendiBotReply(params: {
       customerPhone: phone,
       customerName: resolvedCustomerName,
       userMessage,
+      requestOrigin,
     });
     reply = localRes.reply;
     engine = 'assistente_local';

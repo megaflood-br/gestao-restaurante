@@ -20,7 +20,12 @@ import {
   type EvolutionWebhookInfo,
 } from '@/lib/evolution-client';
 import { formatCurrencyBRL } from '@/lib/formatters';
-import { getOpenAiRuntimeConfig } from '@/lib/whatsapp-bot';
+import {
+  getOpenAiRuntimeConfig,
+  resolvePublicMenuUrl,
+  resolvePublicOriginFromHeaders,
+  sanitizePublicOrigin,
+} from '@/lib/whatsapp-bot';
 import { broadcastOrderEvent } from '@/lib/realtime-bus';
 import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
 import type { BotTone, EvolutionTemplates } from '@/types/delivery';
@@ -32,43 +37,16 @@ function isLocalhostUrl(url: string): boolean {
 }
 
 function resolvePublicAppOrigin(request: NextRequest): string {
-  const forwardedHost = request.headers
-    .get('x-forwarded-host')
-    ?.split(',')[0]
-    ?.trim();
-  const hostHeader = request.headers.get('host')?.split(',')[0]?.trim();
-  const candidateHost = forwardedHost || hostHeader || '';
-
-  if (
-    candidateHost &&
-    !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(candidateHost)
-  ) {
-    const forwardedProto = request.headers
-      .get('x-forwarded-proto')
-      ?.split(',')[0]
-      ?.trim()
-      .toLowerCase();
-    const proto =
-      forwardedProto === 'http' || forwardedProto === 'https'
-        ? forwardedProto
-        : 'https';
-    return `${proto}://${candidateHost}`.replace(/\/+$/, '');
+  const fromHeaders = resolvePublicOriginFromHeaders(request.headers);
+  if (fromHeaders) {
+    return fromHeaders;
   }
 
-  const envUrl = (
-    process.env.APP_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    ''
-  )
-    .trim()
-    .replace(/\/+$/, '');
-  if (envUrl && !isLocalhostUrl(envUrl)) {
+  const envUrl =
+    sanitizePublicOrigin(process.env.APP_URL) ||
+    sanitizePublicOrigin(process.env.NEXT_PUBLIC_APP_URL);
+  if (envUrl) {
     return envUrl;
-  }
-
-  const originHeader = request.headers.get('origin')?.trim().replace(/\/+$/, '');
-  if (originHeader && !isLocalhostUrl(originHeader)) {
-    return originHeader;
   }
 
   return (request.nextUrl.origin || 'http://localhost:3000').replace(/\/+$/, '');
@@ -679,11 +657,8 @@ export async function POST(request: NextRequest) {
               c.code.toUpperCase() === body.couponCode.toUpperCase()),
         ) ?? db.coupons.find((c) => c.active);
 
-      const appUrl = (
-        process.env.APP_URL ||
-        request.nextUrl.origin ||
-        'https://pedidofacil.local'
-      ).replace(/\/+$/, '');
+      const requestOrigin = resolvePublicOriginFromHeaders(request.headers);
+      const menuUrl = resolvePublicMenuUrl(db, requestOrigin);
 
       const benefitText = activeCoupon
         ? `use o cupom *${activeCoupon.code}* (${
@@ -693,7 +668,9 @@ export async function POST(request: NextRequest) {
           })`
         : `aproveite *entrega grátis* a partir de ${formatCurrencyBRL(db.store.freeDeliveryMin)}`;
 
-      const recoveryMessage = `Oi, ${customerName}! Aqui é a ${assistantName} da *${db.store.name}*. Vi que você começou a escolher seu almoço hoje e separei uma vantagem especial para fechar seu pedido: ${benefitText}! Se preferir, me responda por aqui mesmo ou acesse ${appUrl}.`;
+      const recoveryMessage = menuUrl
+        ? `Oi, ${customerName}! Aqui é a ${assistantName} da *${db.store.name}*. Vi que você começou a escolher seu almoço hoje e separei uma vantagem especial para fechar seu pedido: ${benefitText}! Se preferir, me responda por aqui mesmo ou acesse ${menuUrl}.`
+        : `Oi, ${customerName}! Aqui é a ${assistantName} da *${db.store.name}*. Vi que você começou a escolher seu almoço hoje e separei uma vantagem especial para fechar seu pedido: ${benefitText}! É só me responder por aqui mesmo que eu anoto pra você.`;
 
       let status: 'enviada' | 'simulada' | 'erro' = 'simulada';
       if (env.isConfigured && db.store.evolution.connectionStatus === 'conectado') {
