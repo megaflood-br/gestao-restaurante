@@ -188,6 +188,7 @@ async function evolutionRequest<T>(
         apikey: cfg.apiKey,
       },
       body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: AbortSignal.timeout(8000),
     });
 
     const data = (await res.json().catch(() => ({}))) as T & {

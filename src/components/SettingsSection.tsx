@@ -534,6 +534,14 @@ export function SettingsSection({
       lastOutcome: string | null;
       lastError?: string | null;
       totalReceived: number;
+      recentEvents?: Array<{
+        at: string;
+        event: string;
+        phone?: string;
+        fromMe?: boolean;
+        outcome: string;
+        detail?: string;
+      }>;
     };
   } | null>(null);
 
@@ -3149,30 +3157,68 @@ export function SettingsSection({
                       placeholder="https://seu-dominio.com.br/api/evolution/webhook"
                       className="w-full px-3 py-2 text-xs font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200"
                     />
-                    {envStatus.evolutionConfigured && webhookStatus && (
+                    {webhookStatus && (
                       <div className="mt-1.5 space-y-1 text-[11px]">
-                        <p
-                          className={
-                            webhookStatus.webhookMatchesApp
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-amber-700 dark:text-amber-400'
-                          }
-                        >
-                          {webhookStatus.webhookMatchesApp
-                            ? `Ativo na Evolution (${webhookStatus.remoteWebhook?.url}) · eventos: ${webhookStatus.remoteWebhook?.events.join(', ')}`
-                            : webhookStatus.remoteWebhook?.url
-                              ? `Na Evolution: ${webhookStatus.remoteWebhook.url} (${webhookStatus.remoteWebhook.enabled ? 'ativo' : 'desativado'} · eventos: ${webhookStatus.remoteWebhook.events.length > 0 ? webhookStatus.remoteWebhook.events.join(', ') : 'nenhum'}) — clique em "Registrar Webhook"`
-                              : webhookStatus.webhookCheckError
-                                ? `Falha ao consultar Evolution: ${webhookStatus.webhookCheckError}`
-                                : 'Ainda não registrado na Evolution — clique em "Registrar Webhook"'}
-                        </p>
+                        {envStatus.evolutionConfigured ? (
+                          <p
+                            className={
+                              webhookStatus.webhookMatchesApp
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }
+                          >
+                            {webhookStatus.webhookMatchesApp
+                              ? `Ativo na Evolution (${webhookStatus.remoteWebhook?.url}) · eventos: ${webhookStatus.remoteWebhook?.events.join(', ')}`
+                              : webhookStatus.remoteWebhook?.url
+                                ? `Na Evolution: ${webhookStatus.remoteWebhook.url} (${webhookStatus.remoteWebhook.enabled ? 'ativo' : 'desativado'} · eventos: ${webhookStatus.remoteWebhook.events.length > 0 ? webhookStatus.remoteWebhook.events.join(', ') : 'nenhum'}) — clique em "Registrar Webhook"`
+                                : webhookStatus.webhookCheckError
+                                  ? `Falha ao consultar Evolution: ${webhookStatus.webhookCheckError}`
+                                  : 'Ainda não registrado na Evolution — clique em "Registrar Webhook"'}
+                          </p>
+                        ) : (
+                          <p className="text-amber-700 dark:text-amber-400">
+                            Evolution API ainda não está configurada na aba &ldquo;Credenciais e APIs&rdquo; (ou no arquivo .env do servidor).
+                          </p>
+                        )}
                         {webhookStatus.telemetry && (
                           <p className="text-slate-500 dark:text-slate-400">
                             {webhookStatus.telemetry.totalReceived > 0
                               ? `Recebidos neste servidor: ${webhookStatus.telemetry.totalReceived} · último: ${webhookStatus.telemetry.lastEvent || '-'} (${webhookStatus.telemetry.lastOutcome || '-'})${webhookStatus.telemetry.lastReceivedAt ? ` às ${formatTimeBR(webhookStatus.telemetry.lastReceivedAt)}` : ''}`
-                              : 'Nenhum evento recebido da Evolution ainda. Se a Evolution rodar na mesma VPS em Docker e não alcançar o domínio HTTPS, teste registrar com http://172.17.0.1:3000/api/evolution/webhook ou http://127.0.0.1:3000/api/evolution/webhook.'}
+                              : 'Nenhum evento recebido da Evolution desde o último reinício.'}
                           </p>
                         )}
+                        {webhookStatus.telemetry?.recentEvents &&
+                          webhookStatus.telemetry.recentEvents.length > 0 && (
+                            <div className="mt-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                Últimos eventos no Webhook
+                              </p>
+                              {webhookStatus.telemetry.recentEvents
+                                .slice(0, 5)
+                                .map((ev, idx) => (
+                                  <div
+                                    key={`${ev.at}-${idx}`}
+                                    className="text-[11px] font-mono-tabular text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-x-2"
+                                  >
+                                    <span className="text-slate-400">
+                                      {formatTimeBR(ev.at)}
+                                    </span>
+                                    <span className="font-semibold">
+                                      {ev.event}
+                                    </span>
+                                    <span className="text-brand-700 dark:text-brand-400">
+                                      {ev.outcome}
+                                    </span>
+                                    {ev.phone && <span>· {ev.phone}</span>}
+                                    {ev.detail && (
+                                      <span className="text-slate-500 font-sans">
+                                        ({ev.detail})
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                            </div>
+                          )}
                       </div>
                     )}
                   </div>
@@ -3199,6 +3245,16 @@ export function SettingsSection({
                   >
                     <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Registrar Webhook</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => refreshEvolutionInstanceStatus()}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Atualizar Status</span>
                   </button>
 
                   {evolution.connectionStatus === 'conectado' && (

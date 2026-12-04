@@ -205,7 +205,30 @@ function extractMessageItems(
   if ('messages' in data && Array.isArray(data.messages)) {
     return data.messages.filter(Boolean);
   }
+  if (
+    'data' in data &&
+    !('key' in data) &&
+    (data as { data?: unknown }).data &&
+    typeof (data as { data?: unknown }).data === 'object'
+  ) {
+    return extractMessageItems(
+      (data as { data?: EvolutionWebhookPayload['data'] }).data,
+    );
+  }
   return [data as RawEvolutionMessageItem];
+}
+
+function logWebhookDebug(info: {
+  event: string;
+  instance?: string;
+  outcome: string;
+  fromMe?: boolean;
+  remoteJid?: string;
+  remoteJidAlt?: string;
+  phone?: string;
+  detail?: string;
+}) {
+  console.info('[evolution-webhook]', JSON.stringify(info));
 }
 
 function pickPrimaryMessageItem(
@@ -398,6 +421,11 @@ export async function handleEvolutionWebhookPost(
         event: eventName,
         outcome: `ignored_event:${eventName}`,
       });
+      logWebhookDebug({
+        event: eventName,
+        instance: body.instance,
+        outcome: `ignored_event:${eventName}`,
+      });
       return NextResponse.json({ ok: true, ignored: `event:${eventName}` });
     }
 
@@ -408,12 +436,24 @@ export async function handleEvolutionWebhookPost(
     if (isFromMe) {
       if (!body.simulated) {
         const jid = msgItem?.key?.remoteJid || '';
+        const phoneDigits = jid
+          ? jid.replace(/[:@].*/, '').replace(/\D/g, '')
+          : undefined;
         recordWebhookTelemetry({
           event: eventName || 'MESSAGES_UPSERT',
-          phone: jid ? jid.replace(/[:@].*/, '').replace(/\D/g, '') : undefined,
+          phone: phoneDigits,
           fromMe: true,
           outcome: 'ignored_from_me',
           detail: 'Mensagem enviada pelo próprio número conectado (use outro celular para testar).',
+        });
+        logWebhookDebug({
+          event: eventName || 'MESSAGES_UPSERT',
+          instance: body.instance,
+          fromMe: true,
+          remoteJid: jid,
+          remoteJidAlt: msgItem?.key?.remoteJidAlt,
+          phone: phoneDigits,
+          outcome: 'ignored_from_me',
         });
       }
       return NextResponse.json({ ok: true, ignored: 'fromMe' });
@@ -429,6 +469,13 @@ export async function handleEvolutionWebhookPost(
         recordWebhookTelemetry({
           event: eventName || 'MESSAGES_UPSERT',
           outcome: 'ignored_group',
+          detail: msgItem?.key?.remoteJid,
+        });
+        logWebhookDebug({
+          event: eventName || 'MESSAGES_UPSERT',
+          instance: body.instance,
+          remoteJid: msgItem?.key?.remoteJid,
+          outcome: 'ignored_group',
         });
       }
       return NextResponse.json({ ok: true, ignored: 'group_message' });
@@ -437,6 +484,12 @@ export async function handleEvolutionWebhookPost(
     // Anti-ban guideline: deduplicate repeated webhook deliveries by message ID
     const messageId = msgItem?.key?.id;
     if (!body.simulated && isDuplicateMessageId(messageId)) {
+      logWebhookDebug({
+        event: eventName || 'MESSAGES_UPSERT',
+        instance: body.instance,
+        phone: cleanPhone,
+        outcome: 'duplicate_message',
+      });
       return NextResponse.json({ ok: true, ignored: 'duplicate_message' });
     }
 
@@ -463,13 +516,23 @@ export async function handleEvolutionWebhookPost(
           msgItem?.message && typeof msgItem.message === 'object'
             ? Object.keys(msgItem.message).slice(0, 5).join(', ')
             : typeof msgItem?.message;
+        const detail = !cleanPhone
+          ? `Sem remetente (remoteJid=${msgItem?.key?.remoteJid || 'vazio'})`
+          : `Sem texto (chaves=${msgKeys || 'vazio'})`;
         recordWebhookTelemetry({
           event: eventName || 'MESSAGES_UPSERT',
           phone: cleanPhone || undefined,
           outcome: 'ignored_empty_payload',
-          detail: !cleanPhone
-            ? `Sem remetente (remoteJid=${msgItem?.key?.remoteJid || 'vazio'})`
-            : `Sem texto (chaves=${msgKeys || 'vazio'})`,
+          detail,
+        });
+        logWebhookDebug({
+          event: eventName || 'MESSAGES_UPSERT',
+          instance: body.instance,
+          remoteJid: msgItem?.key?.remoteJid,
+          remoteJidAlt: msgItem?.key?.remoteJidAlt,
+          phone: cleanPhone || undefined,
+          outcome: 'ignored_empty_payload',
+          detail,
         });
       }
       return NextResponse.json({ ok: true, ignored: 'empty_payload' });
