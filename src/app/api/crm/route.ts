@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDeliveryStore } from '@/lib/server-store';
+import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import { normalizePhoneDigits } from '@/lib/crm-engine';
 import {
   getEvolutionEnvConfig,
   isPhoneOptedOut,
   sendEvolutionText,
 } from '@/lib/evolution-client';
+import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
 import type {
   CrmCustomer,
   LoyaltyProgramConfig,
@@ -14,7 +15,31 @@ import type {
   LoyaltyTransaction,
 } from '@/types/delivery';
 
-export async function GET() {
+function authorizeCrmRequest(request: NextRequest) {
+  const { user } = authenticateRequest(request);
+  if (!user) {
+    return NextResponse.json(
+      { ok: false, error: 'Sessão expirada. Faça login novamente.' },
+      { status: 401 },
+    );
+  }
+  const allowedModules = getRolePolicy(user.role).allowedModules;
+  if (
+    !allowedModules.includes('clientes') &&
+    !allowedModules.includes('atendimento') &&
+    !allowedModules.includes('configuracoes')
+  ) {
+    return NextResponse.json(
+      { ok: false, error: 'Sem permissão para acessar o CRM.' },
+      { status: 403 },
+    );
+  }
+  return null;
+}
+
+export async function GET(request: NextRequest) {
+  const authError = authorizeCrmRequest(request);
+  if (authError) return authError;
   const db = getDeliveryStore();
   return NextResponse.json({
     customers: db.customers,
@@ -26,6 +51,8 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const authError = authorizeCrmRequest(request);
+  if (authError) return authError;
   try {
     const body = (await request.json()) as {
       action:
@@ -61,6 +88,7 @@ export async function POST(request: NextRequest) {
       db.customers = exists
         ? db.customers.map((c) => (c.id === nextCustomer.id ? nextCustomer : c))
         : [nextCustomer, ...db.customers];
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         customer: nextCustomer,
@@ -103,6 +131,7 @@ export async function POST(request: NextRequest) {
         createdAt: now,
       };
       db.loyaltyTransactions = [tx, ...db.loyaltyTransactions];
+      persistDeliveryStore();
 
       return NextResponse.json({
         ok: true,
@@ -157,6 +186,7 @@ export async function POST(request: NextRequest) {
         createdAt: now,
       };
       db.loyaltyTransactions = [tx, ...db.loyaltyTransactions];
+      persistDeliveryStore();
 
       return NextResponse.json({
         ok: true,
@@ -216,6 +246,7 @@ export async function POST(request: NextRequest) {
         timestamp: now,
       };
       db.whatsappLogs = [log, ...db.whatsappLogs];
+      persistDeliveryStore();
 
       return NextResponse.json({ ok: true, log });
     }
@@ -229,6 +260,7 @@ export async function POST(request: NextRequest) {
             p.id === body.promotion!.id ? body.promotion! : p,
           )
         : [body.promotion, ...db.loyaltyPromotions];
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         loyaltyPromotions: db.loyaltyPromotions,
@@ -242,6 +274,7 @@ export async function POST(request: NextRequest) {
             r.id === body.reward!.id ? body.reward! : r,
           )
         : [body.reward, ...db.loyaltyRewards];
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         loyaltyRewards: db.loyaltyRewards,
@@ -250,6 +283,7 @@ export async function POST(request: NextRequest) {
 
     if (body.action === 'update_config' && body.config) {
       db.loyaltyConfig = { ...db.loyaltyConfig, ...body.config };
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         loyaltyConfig: db.loyaltyConfig,
@@ -269,6 +303,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const authError = authorizeCrmRequest(request);
+  if (authError) return authError;
   try {
     const url = new URL(request.url);
     const entity = url.searchParams.get('entity');
@@ -287,6 +323,7 @@ export async function DELETE(request: NextRequest) {
     } else if (entity === 'reward') {
       db.loyaltyRewards = db.loyaltyRewards.filter((r) => r.id !== id);
     }
+    persistDeliveryStore();
     return NextResponse.json({
       ok: true,
       customers: db.customers,

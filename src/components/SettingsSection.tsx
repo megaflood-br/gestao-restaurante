@@ -23,10 +23,12 @@ import {
   QrCode,
   RotateCcw,
   Save,
+  Send,
   Share2,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Star,
   Store,
   Trash2,
   Upload,
@@ -92,6 +94,12 @@ interface SettingsSectionProps {
 }
 
 const BRENDA_AVATAR_URL = '/images/avatar_brenda_atendente_1794784551375.jpg';
+
+const DEFAULT_REVIEW_MSG_WITH_GOOGLE =
+  'Oi, {cliente}! Tudo bem? Obrigado pelo seu pedido hoje na *{loja}*! Como estava tudo por aí? Sua opinião ajuda muito a gente a melhorar.\n\nSe ainda não avaliou a gente no Google, leva menos de 1 minutinho por aqui: {link_google}\n\nSe já avaliou antes, é só nos contar por aqui mesmo o que achou!';
+
+const DEFAULT_REVIEW_MSG_WITHOUT_GOOGLE =
+  'Oi, {cliente}! Tudo bem? Obrigado pelo seu pedido hoje na *{loja}*! Como estava tudo por aí? Conta pra gente por aqui o que achou do seu pedido — adoramos ouvir seu feedback!';
 
 const COVER_PRESETS = [
   {
@@ -561,6 +569,39 @@ export function SettingsSection({
     };
   } | null>(null);
 
+  const [postClosingEnabled, setPostClosingEnabled] = useState(
+    Boolean(evolution.postClosingReview?.enabled),
+  );
+  const [postClosingDelayMin, setPostClosingDelayMin] = useState(
+    evolution.postClosingReview?.delayMinutesAfterClosing ?? 30,
+  );
+  const [googleReviewUrl, setGoogleReviewUrl] = useState(
+    evolution.postClosingReview?.googleReviewUrl ?? '',
+  );
+  const [reviewMsgWithGoogle, setReviewMsgWithGoogle] = useState(
+    evolution.postClosingReview?.messageWithGoogleLink ||
+      DEFAULT_REVIEW_MSG_WITH_GOOGLE,
+  );
+  const [reviewMsgWithoutGoogle, setReviewMsgWithoutGoogle] = useState(
+    evolution.postClosingReview?.messageWithoutGoogleLink ||
+      DEFAULT_REVIEW_MSG_WITHOUT_GOOGLE,
+  );
+  const [postClosingStatus, setPostClosingStatus] = useState<{
+    dateKey: string;
+    eligibleTodayCount: number;
+    withGoogleLinkCount: number;
+    withoutGoogleLinkCount: number;
+    alreadySentTodayCount: number;
+    window: {
+      targetDateKey: string;
+      scheduledToday: boolean;
+      closingTimeLabel: string | null;
+      triggerTimeLabel: string | null;
+      currentTimeLabel: string;
+      isDueNow: boolean;
+    };
+  } | null>(null);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const currentOrigin = window.location.origin;
@@ -598,6 +639,19 @@ export function SettingsSection({
     setDisableLinkPreview(evolution.disableLinkPreview !== false);
     setOptOutEnabled(evolution.optOutEnabled !== false);
     setTemplates(evolution.templates);
+    setPostClosingEnabled(Boolean(evolution.postClosingReview?.enabled));
+    setPostClosingDelayMin(
+      evolution.postClosingReview?.delayMinutesAfterClosing ?? 30,
+    );
+    setGoogleReviewUrl(evolution.postClosingReview?.googleReviewUrl ?? '');
+    setReviewMsgWithGoogle(
+      evolution.postClosingReview?.messageWithGoogleLink ||
+        DEFAULT_REVIEW_MSG_WITH_GOOGLE,
+    );
+    setReviewMsgWithoutGoogle(
+      evolution.postClosingReview?.messageWithoutGoogleLink ||
+        DEFAULT_REVIEW_MSG_WITHOUT_GOOGLE,
+    );
   }, [evolution]);
 
   const refreshEvolutionInstanceStatus = async (manual = false) => {
@@ -631,6 +685,9 @@ export function SettingsSection({
       }
       if (data?.webhookStatus) {
         setWebhookStatus(data.webhookStatus);
+      }
+      if (data?.postClosingReviewStatus) {
+        setPostClosingStatus(data.postClosingReviewStatus);
       }
       if (data?.evolution) {
         onUpdateEvolution(data.evolution);
@@ -1068,15 +1125,26 @@ export function SettingsSection({
           disableLinkPreview,
           optOutEnabled,
           templates,
+          postClosingReview: {
+            enabled: postClosingEnabled,
+            delayMinutesAfterClosing: postClosingDelayMin,
+            googleReviewUrl: googleReviewUrl.trim(),
+            messageWithGoogleLink: reviewMsgWithGoogle,
+            messageWithoutGoogleLink: reviewMsgWithoutGoogle,
+          },
         }),
       });
       const data = (await res.json()) as {
         ok: boolean;
         evolution?: EvolutionConfig;
+        postClosingReviewStatus?: typeof postClosingStatus;
         error?: string;
       };
       if (data.ok && data.evolution) {
         onUpdateEvolution(data.evolution);
+        if (data.postClosingReviewStatus) {
+          setPostClosingStatus(data.postClosingReviewStatus);
+        }
         setFeedback({
           type: 'ok',
           message: `Configurações da atendente ${assistantName || 'Brenda'}, WhatsApp e proteção anti-ban salvas.`,
@@ -1085,6 +1153,100 @@ export function SettingsSection({
         setFeedback({
           type: 'error',
           message: data.error || 'Não foi possível salvar as configurações.',
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSavePostClosingReview = async () => {
+    setBusyAction('save_post_closing_review');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/evolution/instance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_config',
+          postClosingReview: {
+            enabled: postClosingEnabled,
+            delayMinutesAfterClosing: postClosingDelayMin,
+            googleReviewUrl: googleReviewUrl.trim(),
+            messageWithGoogleLink: reviewMsgWithGoogle,
+            messageWithoutGoogleLink: reviewMsgWithoutGoogle,
+          },
+        }),
+      });
+      const data = (await res.json()) as {
+        ok: boolean;
+        evolution?: EvolutionConfig;
+        postClosingReviewStatus?: typeof postClosingStatus;
+        error?: string;
+      };
+      if (data.ok && data.evolution) {
+        onUpdateEvolution(data.evolution);
+        if (data.postClosingReviewStatus) {
+          setPostClosingStatus(data.postClosingReviewStatus);
+        }
+        setFeedback({
+          type: 'ok',
+          message: postClosingEnabled
+            ? `Avaliação pós-fechamento salva e ativada (${postClosingDelayMin} min após o fechamento).`
+            : 'Configuração de avaliação pós-fechamento salva (disparo automático desativado).',
+        });
+      } else {
+        setFeedback({
+          type: 'error',
+          message:
+            data.error ||
+            'Não foi possível salvar a configuração de avaliação pós-fechamento.',
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRunPostClosingReviewsNow = async () => {
+    setBusyAction('run_post_closing_reviews');
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/evolution/instance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'run_post_closing_reviews' }),
+      });
+      const data = (await res.json()) as {
+        ok: boolean;
+        result?: {
+          summary: string;
+          sentCount: number;
+          simulatedCount: number;
+          errorCount: number;
+        };
+        evolution?: EvolutionConfig;
+        postClosingReviewStatus?: typeof postClosingStatus;
+        error?: string;
+      };
+      if (data.evolution) {
+        onUpdateEvolution(data.evolution);
+      }
+      if (data.postClosingReviewStatus) {
+        setPostClosingStatus(data.postClosingReviewStatus);
+      }
+      if (data.ok && data.result) {
+        setFeedback({
+          type: 'ok',
+          message: data.result.summary,
+        });
+      } else {
+        setFeedback({
+          type: 'error',
+          message:
+            data.result?.summary ||
+            data.error ||
+            'Não foi possível disparar as mensagens de avaliação.',
         });
       }
     } finally {
@@ -1154,7 +1316,8 @@ export function SettingsSection({
         } else if (action === 'disconnect') {
           setFeedback({
             type: 'ok',
-            message: 'Instância desconectada.',
+            message:
+              'WhatsApp desconectado na Evolution API. Você já pode conectar outro número gerando um novo QR Code.',
           });
         }
       }
@@ -3457,10 +3620,14 @@ export function SettingsSection({
                       type="button"
                       disabled={busyAction !== null}
                       onClick={() => handleInstanceAction('disconnect')}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg disabled:opacity-60"
                     >
                       <Power className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Desconectar</span>
+                      <span>
+                        {busyAction === 'disconnect'
+                          ? 'Desconectando...'
+                          : 'Desconectar'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -3748,6 +3915,218 @@ export function SettingsSection({
                   </div>
                 </section>
               </form>
+
+              {/* Post-Closing Review & Google Link Automation */}
+              <section className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <Star
+                        className="w-4 h-4 text-amber-500 fill-amber-500"
+                        aria-hidden="true"
+                      />
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                        Avaliação Pós-Fechamento &amp; Link do Google
+                      </h2>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Envia automaticamente no WhatsApp um pedido de avaliação
+                      para todos os clientes que pediram no dia, após o horário
+                      de fechamento da loja. O link do Google só é enviado para
+                      quem ainda não avaliou lá.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setPostClosingEnabled((prev) => !prev)}
+                    aria-pressed={postClosingEnabled}
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors shrink-0 ${
+                      postClosingEnabled
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                        : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    <Power className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {postClosingEnabled
+                        ? 'Disparo Automático Ativo'
+                        : 'Disparo Automático Desativado'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Today's schedule & eligible count preview */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5">
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Agenda de Hoje
+                    </p>
+                    <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white font-mono-tabular">
+                      {postClosingStatus?.window?.closingTimeLabel
+                        ? `Fecha ${postClosingStatus.window.closingTimeLabel} → Dispara ${postClosingStatus.window.triggerTimeLabel}`
+                        : 'Sem fechamento previsto hoje'}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Baseado nos horários em Configurações → Horários
+                    </p>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5">
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Clientes Elegíveis Hoje
+                    </p>
+                    <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white font-mono-tabular">
+                      {postClosingStatus?.eligibleTodayCount ?? 0} cliente(s)
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {postClosingStatus?.withGoogleLinkCount ?? 0} com link
+                      Google ·{' '}
+                      {postClosingStatus?.withoutGoogleLinkCount ?? 0} sem link
+                    </p>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5">
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Enviados Hoje / Última Execução
+                    </p>
+                    <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white font-mono-tabular">
+                      {postClosingStatus?.alreadySentTodayCount ?? 0} enviado(s)
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {evolution.postClosingReview?.lastRunSummary ||
+                        'Nenhum disparo registrado ainda'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Timing & Google Review URL */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                  <div className="md:col-span-4 space-y-1.5">
+                    <label
+                      htmlFor="cfg-post-closing-delay"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Minutos após o fechamento
+                    </label>
+                    <input
+                      id="cfg-post-closing-delay"
+                      type="number"
+                      min={5}
+                      max={240}
+                      value={postClosingDelayMin}
+                      onChange={(e) =>
+                        setPostClosingDelayMin(
+                          Math.max(5, Math.min(240, Number(e.target.value) || 30)),
+                        )
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Padrão: 30 minutos após encerrar o expediente do dia.
+                    </p>
+                  </div>
+
+                  <div className="md:col-span-8 space-y-1.5">
+                    <label
+                      htmlFor="cfg-google-review-url"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Link de Avaliação no Google (Google Meu Negócio)
+                    </label>
+                    <input
+                      id="cfg-google-review-url"
+                      type="url"
+                      value={googleReviewUrl}
+                      onChange={(e) => setGoogleReviewUrl(e.target.value)}
+                      placeholder="https://g.page/r/SEU-CODIGO-GOOGLE/review"
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Enviado somente para clientes que ainda não estão marcados
+                      como &ldquo;Avaliou no Google&rdquo; no CRM (ou quando o
+                      próprio cliente responde no WhatsApp que já avaliou).
+                    </p>
+                  </div>
+                </div>
+
+                {/* Templates */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="cfg-review-msg-google"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Mensagem para quem ainda NÃO avaliou no Google
+                    </label>
+                    <textarea
+                      id="cfg-review-msg-google"
+                      rows={5}
+                      value={reviewMsgWithGoogle}
+                      onChange={(e) => setReviewMsgWithGoogle(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Variáveis: <code className="font-mono">{'{cliente}'}</code>,{' '}
+                      <code className="font-mono">{'{loja}'}</code> e{' '}
+                      <code className="font-mono">{'{link_google}'}</code>.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="cfg-review-msg-no-google"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Mensagem para quem JÁ avaliou no Google (sem repetir o link)
+                    </label>
+                    <textarea
+                      id="cfg-review-msg-no-google"
+                      rows={5}
+                      value={reviewMsgWithoutGoogle}
+                      onChange={(e) =>
+                        setReviewMsgWithoutGoogle(e.target.value)
+                      }
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Variáveis: <code className="font-mono">{'{cliente}'}</code>{' '}
+                      e <code className="font-mono">{'{loja}'}</code>.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Action buttons */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleRunPostClosingReviewsNow()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg disabled:opacity-60"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {busyAction === 'run_post_closing_reviews'
+                        ? 'Disparando avaliações...'
+                        : 'Disparar Agora (Clientes de Hoje)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleSavePostClosingReview()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {busyAction === 'save_post_closing_review'
+                        ? 'Salvando...'
+                        : 'Salvar Avaliação Pós-Fechamento'}
+                    </span>
+                  </button>
+                </div>
+              </section>
 
               {/* Audit Logs */}
               <section className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">

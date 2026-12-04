@@ -55,6 +55,18 @@ export interface EvolutionTemplates {
 
 export type BotTone = 'acolhedor' | 'descontraido' | 'objetivo';
 
+export interface PostClosingReviewConfig {
+  enabled: boolean;
+  delayMinutesAfterClosing: number;
+  googleReviewUrl: string;
+  messageWithGoogleLink: string;
+  messageWithoutGoogleLink: string;
+  lastDispatchedDate?: string;
+  lastDispatchedAt?: string;
+  lastDispatchedCount?: number;
+  lastRunSummary?: string;
+}
+
 export interface EvolutionConfig {
   instanceName: string;
   connectionStatus: EvolutionConnectionStatus;
@@ -76,6 +88,7 @@ export interface EvolutionConfig {
   disableLinkPreview?: boolean;
   optOutEnabled?: boolean;
   optOutPhones?: string[];
+  postClosingReview?: PostClosingReviewConfig;
   templates: EvolutionTemplates;
 }
 
@@ -515,6 +528,9 @@ export interface CrmCustomer {
   ordersCount: number;
   totalSpent: number;
   lastOrderAt?: string;
+  googleReviewed?: boolean;
+  googleReviewedAt?: string;
+  lastReviewInviteDate?: string;
   createdAt: string;
   updatedAt: string;
 }

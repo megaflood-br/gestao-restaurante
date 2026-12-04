@@ -253,6 +253,16 @@ export async function fetchEvolutionConnectionState(instanceName: string) {
   });
 }
 
+export async function logoutEvolutionInstance(instanceName: string) {
+  return evolutionRequest<{
+    status?: string;
+    error?: boolean;
+    response?: { message?: string };
+  }>(`/instance/logout/${encodeURIComponent(instanceName)}`, {
+    method: 'DELETE',
+  });
+}
+
 export interface EvolutionWebhookInfo {
   enabled: boolean;
   url: string;

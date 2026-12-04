@@ -610,7 +610,7 @@ export function WhatsappEvolutionSection({
   ) => {
     setBusyAction('send_reward');
     try {
-      const res = await fetch('/api/crm', {
+      const res = await authFetch('/api/crm', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

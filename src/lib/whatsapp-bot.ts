@@ -828,6 +828,11 @@ function buildStoreContextPrompt(
             : 'Não cadastrado ainda'
         }`,
         `- Total de pedidos: ${crmCustomer.ordersCount} | Total gasto: ${formatCurrencyBRL(crmCustomer.totalSpent)}`,
+        `- Avaliação no Google: ${
+          crmCustomer.googleReviewed
+            ? 'Já avaliou no Google (não envie novamente o link de avaliação do Google)'
+            : 'Ainda não avaliou no Google'
+        }`,
         crmCustomer.notes
           ? `- Preferências / Observações CRM: ${crmCustomer.notes}`
           : '',
@@ -1068,6 +1073,13 @@ function extractDeliveryAndPayment(
     paymentMethod,
     couponCode: couponMatch?.code,
   };
+}
+
+function isGoogleReviewConfirmation(text: string): boolean {
+  const norm = normalizeForMatch(text);
+  return /(ja avaliei|acabei de avaliar|fiz a avaliacao|fiz minha avaliacao|deixei.*avaliacao|avaliei la|avaliei no google|dei 5 estrelas|dei cinco estrelas|avaliacao feita|ja deixei.*estrela|ja dei.*estrela|ja fiz.*avaliacao|avaliei vcs|avaliei voces)/i.test(
+    norm,
+  );
 }
 
 function generateLocalBrendiFallback(params: {
@@ -1940,6 +1952,13 @@ function generateLocalBrendiFallback(params: {
     };
   }
 
+  // 11.5 Customer confirms they already left a Google review
+  if (isGoogleReviewConfirmation(userMessage)) {
+    return {
+      reply: `Muito obrigado pela sua avaliação no Google, ${firstName}! Isso faz uma diferença enorme pra nossa equipe da *${state.store.name}*. Já deixei anotado aqui que você avaliou!`,
+    };
+  }
+
   // 12. Polite acknowledgements / closing
   if (
     msg.includes('obrigad') ||
@@ -2017,6 +2036,14 @@ export async function generateBrendiBotReply(params: {
       engine: 'assistente_local',
       optOutTriggered: true,
     };
+  }
+
+  // Auto-detect customer confirming they already reviewed on Google
+  if (crmCustomer && isGoogleReviewConfirmation(userMessage)) {
+    const nowIso = new Date().toISOString();
+    crmCustomer.googleReviewed = true;
+    crmCustomer.googleReviewedAt = nowIso;
+    crmCustomer.updatedAt = nowIso;
   }
 
   const handoffList = evo.humanHandoffPhones ?? [];

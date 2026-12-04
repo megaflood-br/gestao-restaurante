@@ -15,6 +15,7 @@ import {
   getEvolutionEnvConfig,
   getWebhookTelemetry,
   isPhoneOptedOut,
+  logoutEvolutionInstance,
   sendEvolutionText,
   setEvolutionWebhook,
   type EvolutionWebhookInfo,
@@ -28,7 +29,18 @@ import {
 } from '@/lib/whatsapp-bot';
 import { broadcastOrderEvent } from '@/lib/realtime-bus';
 import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
-import type { BotTone, EvolutionTemplates } from '@/types/delivery';
+import {
+  ensurePostClosingReviewSchedulerStarted,
+  getPostClosingReviewStatusSnapshot,
+  getResolvedPostClosingReviewConfig,
+  runPostClosingReviewCampaign,
+  sanitizeGoogleReviewUrl,
+} from '@/lib/review-campaign';
+import type {
+  BotTone,
+  EvolutionTemplates,
+  PostClosingReviewConfig,
+} from '@/types/delivery';
 
 function isLocalhostUrl(url: string): boolean {
   return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(
@@ -129,6 +141,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  ensurePostClosingReviewSchedulerStarted();
   const db = getDeliveryStore();
   const env = getEvolutionEnvConfig();
   const expectedWebhookUrl = resolveFullWebhookUrl(request);
@@ -143,14 +156,42 @@ export async function GET(request: NextRequest) {
       fetchEvolutionWebhook(inst),
     ]);
 
-    if (stateResult.status === 'fulfilled' && stateResult.value.ok) {
-      const liveState = (
-        stateResult.value.data?.instance?.state ||
-        stateResult.value.data?.state ||
-        ''
-      ).toLowerCase();
-      if (liveState === 'open' && db.store.evolution.connectionStatus !== 'conectado') {
-        db.store.evolution.connectionStatus = 'conectado';
+    if (stateResult.status === 'fulfilled') {
+      if (stateResult.value.ok) {
+        const liveState = (
+          stateResult.value.data?.instance?.state ||
+          stateResult.value.data?.state ||
+          ''
+        ).toLowerCase();
+        if (
+          liveState === 'open' &&
+          db.store.evolution.connectionStatus !== 'conectado'
+        ) {
+          db.store.evolution.connectionStatus = 'conectado';
+          db.store.evolution.lastSyncAt = new Date().toISOString();
+          persistDeliveryStore();
+        } else if (
+          (liveState === 'close' ||
+            liveState === 'closed' ||
+            liveState === 'disconnected') &&
+          db.store.evolution.connectionStatus !== 'desconectado'
+        ) {
+          db.store.evolution.connectionStatus = 'desconectado';
+          db.store.evolution.lastSyncAt = new Date().toISOString();
+          persistDeliveryStore();
+        } else if (
+          liveState === 'connecting' &&
+          db.store.evolution.connectionStatus === 'conectado'
+        ) {
+          db.store.evolution.connectionStatus = 'aguardando_qr';
+          db.store.evolution.lastSyncAt = new Date().toISOString();
+          persistDeliveryStore();
+        }
+      } else if (
+        stateResult.value.status === 404 &&
+        db.store.evolution.connectionStatus !== 'desconectado'
+      ) {
+        db.store.evolution.connectionStatus = 'desconectado';
         db.store.evolution.lastSyncAt = new Date().toISOString();
         persistDeliveryStore();
       }
@@ -175,6 +216,7 @@ export async function GET(request: NextRequest) {
     evolution: db.store.evolution,
     whatsappLogs: db.whatsappLogs,
     envStatus: buildEnvStatusPayload(),
+    postClosingReviewStatus: getPostClosingReviewStatusSnapshot(db),
     webhookStatus: {
       expectedWebhookUrl,
       remoteWebhook,
@@ -218,7 +260,8 @@ export async function POST(request: NextRequest) {
         | 'send_recovery'
         | 'save_api_credentials'
         | 'test_openai'
-        | 'test_evolution';
+        | 'test_evolution'
+        | 'run_post_closing_reviews';
       instanceName?: string;
       webhookUrl?: string;
       autoReplyEnabled?: boolean;
@@ -236,6 +279,7 @@ export async function POST(request: NextRequest) {
       disableLinkPreview?: boolean;
       optOutEnabled?: boolean;
       templates?: Partial<EvolutionTemplates>;
+      postClosingReview?: Partial<PostClosingReviewConfig>;
       phone?: string;
       customerName?: string;
       message?: string;
@@ -250,6 +294,7 @@ export async function POST(request: NextRequest) {
       clearGoogleMapsKey?: boolean;
     };
 
+    ensurePostClosingReviewSchedulerStarted();
     const db = getDeliveryStore();
     const env = getEvolutionEnvConfig();
     const now = new Date().toISOString();
@@ -450,6 +495,29 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === 'disconnect') {
+      if (env.isConfigured && instanceName?.trim()) {
+        const cleanInst = instanceName.trim();
+        const logoutRes = await logoutEvolutionInstance(cleanInst);
+        if (!logoutRes.ok) {
+          // Verify whether the instance is actually already closed/removed on Evolution API
+          const checkRes = await fetchEvolutionConnectionState(cleanInst);
+          const liveState = (
+            checkRes.data?.instance?.state ||
+            checkRes.data?.state ||
+            ''
+          ).toLowerCase();
+          if (checkRes.ok && liveState === 'open') {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: `Não foi possível desconectar a instância "${cleanInst}" na Evolution API (${logoutRes.error || 'erro ao encerrar sessão'}).`,
+                evolution: db.store.evolution,
+              },
+              { status: 400 },
+            );
+          }
+        }
+      }
       db.store.evolution.connectionStatus = 'desconectado';
       db.store.evolution.lastSyncAt = now;
       persistDeliveryStore();
@@ -576,11 +644,73 @@ export async function POST(request: NextRequest) {
           ...body.templates,
         };
       }
+      if (body.postClosingReview) {
+        const currentReview = getResolvedPostClosingReviewConfig(
+          db.store.evolution,
+        );
+        const incoming = body.postClosingReview;
+        const rawUrl =
+          typeof incoming.googleReviewUrl === 'string'
+            ? incoming.googleReviewUrl.trim()
+            : undefined;
+        if (rawUrl && !sanitizeGoogleReviewUrl(rawUrl)) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                'Link de avaliação do Google inválido. Use uma URL pública iniciando com https:// (ex.: https://g.page/r/...).',
+            },
+            { status: 400 },
+          );
+        }
+        const nextDelay =
+          typeof incoming.delayMinutesAfterClosing === 'number' &&
+          Number.isFinite(incoming.delayMinutesAfterClosing)
+            ? Math.max(
+                5,
+                Math.min(240, Math.round(incoming.delayMinutesAfterClosing)),
+              )
+            : currentReview.delayMinutesAfterClosing;
+        db.store.evolution.postClosingReview = {
+          ...currentReview,
+          enabled:
+            typeof incoming.enabled === 'boolean'
+              ? incoming.enabled
+              : currentReview.enabled,
+          delayMinutesAfterClosing: nextDelay,
+          googleReviewUrl:
+            rawUrl !== undefined
+              ? sanitizeGoogleReviewUrl(rawUrl)
+              : currentReview.googleReviewUrl,
+          messageWithGoogleLink:
+            typeof incoming.messageWithGoogleLink === 'string' &&
+            incoming.messageWithGoogleLink.trim()
+              ? incoming.messageWithGoogleLink.trim().slice(0, 1000)
+              : currentReview.messageWithGoogleLink,
+          messageWithoutGoogleLink:
+            typeof incoming.messageWithoutGoogleLink === 'string' &&
+            incoming.messageWithoutGoogleLink.trim()
+              ? incoming.messageWithoutGoogleLink.trim().slice(0, 1000)
+              : currentReview.messageWithoutGoogleLink,
+        };
+      }
       db.store.evolution.lastSyncAt = now;
       persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         evolution: db.store.evolution,
+        postClosingReviewStatus: getPostClosingReviewStatusSnapshot(db),
+      });
+    }
+
+    if (body.action === 'run_post_closing_reviews') {
+      const result = await runPostClosingReviewCampaign({ mode: 'manual' });
+      return NextResponse.json({
+        ok: result.ok,
+        result,
+        evolution: db.store.evolution,
+        whatsappLogs: db.whatsappLogs,
+        postClosingReviewStatus: getPostClosingReviewStatusSnapshot(db),
       });
     }
 

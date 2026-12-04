@@ -1566,7 +1566,7 @@ export function DeliveryShell() {
           : [customer, ...list],
       };
     });
-    await fetch('/api/crm', {
+    await authFetch('/api/crm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'upsert_customer', customer }),
@@ -1578,7 +1578,7 @@ export function DeliveryShell() {
       ...prev,
       customers: (prev.customers ?? []).filter((c) => c.id !== customerId),
     }));
-    await fetch(
+    await authFetch(
       `/api/crm?entity=customer&id=${encodeURIComponent(customerId)}`,
       { method: 'DELETE' },
     ).catch(() => {});
@@ -1621,7 +1621,7 @@ export function DeliveryShell() {
         loyaltyTransactions: [tx, ...(prev.loyaltyTransactions ?? [])],
       };
     });
-    await fetch('/api/crm', {
+    await authFetch('/api/crm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1671,7 +1671,7 @@ export function DeliveryShell() {
         loyaltyTransactions: [tx, ...(prev.loyaltyTransactions ?? [])],
       };
     });
-    await fetch('/api/crm', {
+    await authFetch('/api/crm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'redeem_reward', customerId, rewardId }),
@@ -1684,7 +1684,7 @@ export function DeliveryShell() {
     customMessage?: string,
   ): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const res = await fetch('/api/crm', {
+      const res = await authFetch('/api/crm', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1720,7 +1720,7 @@ export function DeliveryShell() {
           : [promotion, ...list],
       };
     });
-    await fetch('/api/crm', {
+    await authFetch('/api/crm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'save_promotion', promotion }),
@@ -1734,7 +1734,7 @@ export function DeliveryShell() {
         (p) => p.id !== promotionId,
       ),
     }));
-    await fetch(
+    await authFetch(
       `/api/crm?entity=promotion&id=${encodeURIComponent(promotionId)}`,
       { method: 'DELETE' },
     ).catch(() => {});
@@ -1751,7 +1751,7 @@ export function DeliveryShell() {
           : [reward, ...list],
       };
     });
-    await fetch('/api/crm', {
+    await authFetch('/api/crm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'save_reward', reward }),
@@ -1765,7 +1765,7 @@ export function DeliveryShell() {
         (r) => r.id !== rewardId,
       ),
     }));
-    await fetch(`/api/crm?entity=reward&id=${encodeURIComponent(rewardId)}`, {
+    await authFetch(`/api/crm?entity=reward&id=${encodeURIComponent(rewardId)}`, {
       method: 'DELETE',
     }).catch(() => {});
   };
@@ -1777,7 +1777,7 @@ export function DeliveryShell() {
       ...prev,
       loyaltyConfig: { ...prev.loyaltyConfig, ...updates },
     }));
-    await fetch('/api/crm', {
+    await authFetch('/api/crm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'update_config', config: updates }),

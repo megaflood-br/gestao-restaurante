@@ -20,6 +20,7 @@ import {
   getActivePriorityOrders,
 } from '@/lib/realtime-bus';
 import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
+import { ensurePostClosingReviewSchedulerStarted } from '@/lib/review-campaign';
 import type { StoreSettings } from '@/types/delivery';
 
 declare global {
@@ -787,5 +788,6 @@ export async function handleEvolutionWebhookPost(
 }
 
 export async function POST(request: NextRequest) {
+  ensurePostClosingReviewSchedulerStarted();
   return handleEvolutionWebhookPost(request);
 }
