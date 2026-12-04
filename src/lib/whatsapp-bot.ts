@@ -17,17 +17,32 @@ import {
   isMenuItemAvailableOnDay,
 } from '@/lib/store-hours';
 import type {
+  AddonGroup,
+  AddonOption,
   DeliveryMode,
   DeliveryStoreState,
+  MenuItem,
   Order,
   OrderItem,
   PaymentMethod,
+  SelectedAddon,
   StockMovement,
   WhatsappSessionMessage,
 } from '@/types/delivery';
 
+interface OrderDraftItem {
+  menuItemId: string;
+  quantity: number;
+  selectedAddons: SelectedAddon[];
+  resolvedGroupIds: string[];
+}
+
 interface OrderDraftState {
-  items: Array<{ menuItemId: string; quantity: number }>;
+  items: OrderDraftItem[];
+  pendingGroup?: {
+    itemIndex: number;
+    groupId: string;
+  };
   deliveryMode?: DeliveryMode;
   address?: string;
   neighborhood?: string;
@@ -177,10 +192,241 @@ function formatStorePixBlock(store: DeliveryStoreState['store']): string {
   return lines.join('\n');
 }
 
+function getActiveGroupOptions(group: AddonGroup): AddonOption[] {
+  return (group.options ?? []).filter((o) => o.available !== false);
+}
+
+function isSizeOrVariationGroup(group: AddonGroup): boolean {
+  const normTitle = normalizeForMatch(group.title);
+  return (
+    group.required ||
+    /(tamanho|porte|peso|grama|porcao|sabor|ponto|tipo|embalagem|marmita|opcao|escolha)/i.test(
+      normTitle,
+    )
+  );
+}
+
+function formatDishMenuLine(item: MenuItem): string {
+  const basePrice = item.promoPrice ?? item.price;
+  const variationGroups = (item.addonGroups ?? []).filter(
+    (g) => isSizeOrVariationGroup(g) && getActiveGroupOptions(g).length > 0,
+  );
+  if (variationGroups.length === 0) {
+    return `• *${item.name}* — ${formatCurrencyBRL(basePrice)}`;
+  }
+
+  const hasHigherPrice = variationGroups.some((g) =>
+    getActiveGroupOptions(g).some((o) => o.price > 0),
+  );
+  const header = hasHigherPrice
+    ? `• *${item.name}* — a partir de ${formatCurrencyBRL(basePrice)}`
+    : `• *${item.name}* — ${formatCurrencyBRL(basePrice)}`;
+
+  const groupLines = variationGroups.map((g) => {
+    const opts = getActiveGroupOptions(g)
+      .map((o) => `${o.name} (${formatCurrencyBRL(basePrice + o.price)})`)
+      .join(' | ');
+    return `  ↳ ${g.title}: ${opts}`;
+  });
+
+  return [header, ...groupLines].join('\n');
+}
+
+function matchAddonOptionInText(
+  group: AddonGroup,
+  text: string,
+  strictMode: boolean,
+): AddonOption | null {
+  const activeOptions = getActiveGroupOptions(group);
+  if (activeOptions.length === 0) return null;
+
+  const normText = normalizeForMatch(text);
+  if (!normText) return null;
+
+  // 1. Exact full option name match (longest option name first)
+  const sortedByLength = [...activeOptions].sort(
+    (a, b) => b.name.length - a.name.length,
+  );
+  for (const opt of sortedByLength) {
+    const normOpt = normalizeForMatch(opt.name);
+    if (normOpt.length >= 2 && normText.includes(normOpt)) {
+      return opt;
+    }
+    const baseWithoutParens = normOpt.replace(/\([^)]*\)/g, '').trim();
+    if (baseWithoutParens.length >= 4 && normText.includes(baseWithoutParens)) {
+      return opt;
+    }
+  }
+
+  // 2. Match explicit weight/volume measures like "500g", "750g", "1kg", "350ml"
+  for (const opt of sortedByLength) {
+    const normOpt = normalizeForMatch(opt.name);
+    const measures = normOpt.match(/\b\d+\s*(?:g|gr|kg|ml|l)\b/g);
+    if (measures) {
+      for (const m of measures) {
+        const compact = m.replace(/\s+/g, '');
+        const spacedRegex = new RegExp(
+          `\\b${compact.replace(/(\d+)([a-z]+)/, '$1\\s*$2')}\\b`,
+          'i',
+        );
+        if (spacedRegex.test(normText)) {
+          return opt;
+        }
+      }
+    }
+  }
+
+  // 3. Match common Brazilian size tokens (P / M / G / GG / pequeno / medio / grande)
+  const sizeChecks: Array<{
+    optPattern: RegExp;
+    strictTextPattern: RegExp;
+    looseTextPattern: RegExp;
+  }> = [
+    {
+      optPattern: /(\bgg\b|extra\s*grande|familia)/,
+      strictTextPattern: /(\btamanho\s*gg\b|\btam\.?\s*gg\b|\bmarmita\s*gg\b|\bextra\s*grande\b|\bfamilia\b|(?:^|\s)gg(?:$|\s|[,.!?]))/,
+      looseTextPattern: /(\bgg\b|extra\s*grande|familia)/,
+    },
+    {
+      optPattern: /(\bp\b|pequen[ao])/,
+      strictTextPattern: /(\btamanho\s*p\b|\btam\.?\s*p\b|\bmarmita\s*p\b|\bprato\s*p\b|\bpequen[ao]\b|(?:^|\s)p(?:$|\s|[,.!?]))/,
+      looseTextPattern: /(\bp\b|pequen[ao])/,
+    },
+    {
+      optPattern: /(\bm\b|medi[ao])/,
+      strictTextPattern: /(\btamanho\s*m\b|\btam\.?\s*m\b|\bmarmita\s*m\b|\bprato\s*m\b|\bmedi[ao]\b|(?:^|\s)m(?:$|\s|[,.!?]))/,
+      looseTextPattern: /(\bm\b|medi[ao])/,
+    },
+    {
+      optPattern: /(\bg\b|grand[eo])/,
+      strictTextPattern: /(\btamanho\s*g\b|\btam\.?\s*g\b|\bmarmita\s*g\b|\bprato\s*g\b|\bgrand[eo]\b|(?:^|\s)g(?:$|\s|[,.!?]))/,
+      looseTextPattern: /(\bg\b|grand[eo])/,
+    },
+  ];
+
+  // Avoid matching "p/" ("para") as size P
+  const textWithoutParaShorthand = normText.replace(/\bp\s*\//g, 'para ');
+
+  for (const check of sizeChecks) {
+    const matchedOpt = activeOptions.find((o) =>
+      check.optPattern.test(normalizeForMatch(o.name)),
+    );
+    if (!matchedOpt) continue;
+    const textPattern = strictMode
+      ? check.strictTextPattern
+      : check.looseTextPattern;
+    if (textPattern.test(textWithoutParaShorthand)) {
+      return matchedOpt;
+    }
+  }
+
+  // 4. When answering a direct prompt for this group, allow numeric choice ("1", "2") or distinctive keyword
+  if (!strictMode) {
+    const numOnly = normText.match(/^(?:opcao\s*)?(\d+)$/);
+    if (numOnly) {
+      const idx = Number(numOnly[1]) - 1;
+      if (idx >= 0 && idx < activeOptions.length) {
+        return activeOptions[idx];
+      }
+    }
+    const genericWords = new Set([
+      'tamanho',
+      'opcao',
+      'adicional',
+      'extra',
+      'marmita',
+      'prato',
+      'com',
+      'sem',
+    ]);
+    for (const opt of sortedByLength) {
+      const words = normalizeForMatch(opt.name)
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !genericWords.has(w));
+      if (words.some((w) => normText.includes(w))) {
+        return opt;
+      }
+    }
+  }
+
+  return null;
+}
+
+function resolveSelectedAddonsForMenuItem(
+  menuItem: MenuItem,
+  requested?: Array<SelectedAddon | string>,
+): SelectedAddon[] {
+  if (!requested || requested.length === 0) return [];
+  const resolved: SelectedAddon[] = [];
+  const usedOptionIds = new Set<string>();
+
+  for (const entry of requested) {
+    if (typeof entry === 'object' && entry !== null) {
+      const group = (menuItem.addonGroups ?? []).find(
+        (g) => g.id === entry.groupId || normalizeForMatch(g.title) === normalizeForMatch(entry.groupTitle || ''),
+      );
+      const opt = group
+        ? getActiveGroupOptions(group).find(
+            (o) =>
+              o.id === entry.optionId ||
+              normalizeForMatch(o.name) === normalizeForMatch(entry.optionName || ''),
+          )
+        : undefined;
+      if (group && opt && !usedOptionIds.has(opt.id)) {
+        usedOptionIds.add(opt.id);
+        resolved.push({
+          groupId: group.id,
+          groupTitle: group.title,
+          optionId: opt.id,
+          optionName: opt.name,
+          price: opt.price,
+        });
+      }
+      continue;
+    }
+
+    const rawText = String(entry || '').trim();
+    if (!rawText) continue;
+    const normRaw = normalizeForMatch(rawText);
+
+    let matched: { group: AddonGroup; option: AddonOption } | null = null;
+    for (const group of menuItem.addonGroups ?? []) {
+      const active = getActiveGroupOptions(group);
+      const direct = active.find(
+        (o) => o.id === rawText || normalizeForMatch(o.name) === normRaw,
+      );
+      if (direct) {
+        matched = { group, option: direct };
+        break;
+      }
+      const fuzzy = matchAddonOptionInText(group, rawText, false);
+      if (fuzzy) {
+        matched = { group, option: fuzzy };
+        break;
+      }
+    }
+
+    if (matched && !usedOptionIds.has(matched.option.id)) {
+      usedOptionIds.add(matched.option.id);
+      resolved.push({
+        groupId: matched.group.id,
+        groupTitle: matched.group.title,
+        optionId: matched.option.id,
+        optionName: matched.option.name,
+        price: matched.option.price,
+      });
+    }
+  }
+
+  return resolved;
+}
+
 interface CreateWhatsappOrderArgs {
   items: Array<{
     menuItemId: string;
     quantity: number;
+    selectedAddons?: Array<SelectedAddon | string>;
     notes?: string;
   }>;
   deliveryMode: DeliveryMode;
@@ -225,11 +471,12 @@ function createOrderFromBot(params: {
 
   const orderItems: OrderItem[] = [];
   const offDayRejectedNames: string[] = [];
+  const missingVariations: string[] = [];
   for (const reqItem of args.items) {
     const found = state.menuItems.find(
       (m) =>
         m.id === reqItem.menuItemId ||
-        m.name.toLowerCase().includes(reqItem.menuItemId.toLowerCase()),
+        normalizeForMatch(m.name).includes(normalizeForMatch(reqItem.menuItemId)),
     );
     if (!found || !found.available) continue;
     if (!isMenuItemAvailableOnDay(found, availability.currentDayIndex)) {
@@ -238,8 +485,42 @@ function createOrderFromBot(params: {
       );
       continue;
     }
+
+    let resolvedAddons = resolveSelectedAddonsForMenuItem(
+      found,
+      reqItem.selectedAddons,
+    );
+    // Fallback: also try matching addon from reqItem.notes if OpenAI put the size inside notes
+    if (resolvedAddons.length === 0 && reqItem.notes?.trim()) {
+      resolvedAddons = resolveSelectedAddonsForMenuItem(found, [reqItem.notes]);
+    }
+
+    const basePrice = found.promoPrice ?? found.price;
+    const unselectedRequiredOrSize = (found.addonGroups ?? []).filter(
+      (g) =>
+        isSizeOrVariationGroup(g) &&
+        getActiveGroupOptions(g).length > 0 &&
+        !resolvedAddons.some((a) => a.groupId === g.id),
+    );
+    if (
+      unselectedRequiredOrSize.length > 0 &&
+      unselectedRequiredOrSize.some((g) => g.required)
+    ) {
+      const missingText = unselectedRequiredOrSize
+        .map(
+          (g) =>
+            `${g.title} (${getActiveGroupOptions(g)
+              .map((o) => `${o.name}: ${formatCurrencyBRL(basePrice + o.price)}`)
+              .join(' | ')})`,
+        )
+        .join('; ');
+      missingVariations.push(`${found.name} — falta escolher: ${missingText}`);
+      continue;
+    }
+
     const qty = Math.max(1, Math.round(reqItem.quantity || 1));
-    const unitPrice = found.promoPrice ?? found.price;
+    const addonsSum = resolvedAddons.reduce((sum, a) => sum + a.price, 0);
+    const unitPrice = Number((basePrice + addonsSum).toFixed(2));
     orderItems.push({
       id: `wa-item-${Date.now()}-${orderItems.length + 1}`,
       menuItemId: found.id,
@@ -248,8 +529,16 @@ function createOrderFromBot(params: {
       unitPrice,
       totalPrice: Number((unitPrice * qty).toFixed(2)),
       notes: reqItem.notes,
-      selectedAddons: [],
+      selectedAddons: resolvedAddons,
     });
+  }
+
+  if (missingVariations.length > 0) {
+    return {
+      ok: false,
+      stockMovements: [],
+      error: `Antes de registrar o pedido, pergunte ao cliente as opções: ${missingVariations.join(' | ')}.`,
+    };
   }
 
   if (orderItems.length === 0) {
@@ -471,18 +760,24 @@ function buildStoreContextPrompt(
         : availableToday
           ? 'Disponível hoje'
           : `Indisponível hoje — servido somente: ${formatMenuItemDaysLabel(item.availableDays)}`;
-      const addons = item.addonGroups
-        .map(
-          (g) =>
-            `${g.title} (${g.required ? 'obrigatório' : 'opcional'}): ${g.options
-              .map(
-                (o) =>
-                  `${o.name}${o.price > 0 ? ` +${formatCurrencyBRL(o.price)}` : ''}`,
-              )
-              .join(', ')}`,
-        )
+      const addons = (item.addonGroups ?? [])
+        .filter((g) => getActiveGroupOptions(g).length > 0)
+        .map((g) => {
+          const isVar = isSizeOrVariationGroup(g);
+          const tag = isVar
+            ? 'PERGUNTAR AO CLIENTE ANTES DE FECHAR'
+            : 'opcional';
+          const opts = getActiveGroupOptions(g)
+            .map((o) =>
+              isVar
+                ? `${o.name} -> ${formatCurrencyBRL(price + o.price)}${o.price > 0 ? ` (+${formatCurrencyBRL(o.price)})` : ''}`
+                : `${o.name}${o.price > 0 ? ` +${formatCurrencyBRL(o.price)}` : ''}`,
+            )
+            .join(', ');
+          return `${g.title} (${tag}): ${opts}`;
+        })
         .join(' | ');
-      return `- [ID: ${item.id}] ${item.name} (${status}) — ${formatCurrencyBRL(price)} (${item.serves}). ${item.description}${addons ? ` Adicionais: ${addons}` : ''}`;
+      return `- [ID: ${item.id}] ${item.name} (${status}) — base ${formatCurrencyBRL(price)} (${item.serves}). ${item.description}${addons ? ` | Opções/Adicionais: ${addons}` : ''}`;
     })
     .join('\n');
 
@@ -564,15 +859,15 @@ function buildStoreContextPrompt(
     appUrl
       ? `3. SÓ envie o cardápio (lista de pratos disponíveis e link ${appUrl}) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços.`
       : `3. SÓ envie o cardápio (lista de pratos disponíveis) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços.`,
-    `4. Conduza a conversa passo a passo: quando o cliente falar o que quer pedir, confirme o item e pergunte apenas a próxima informação que falta (entrega/retirada, endereço ou pagamento), sem despejar textos longos.`,
+    `4. Conduza a conversa passo a passo: quando o cliente falar o que quer pedir, se o prato tiver opções de Tamanho ou grupos marcados como "PERGUNTAR AO CLIENTE ANTES DE FECHAR" e o cliente ainda não tiver especificado qual quer, SEMPRE liste essas opções com seus valores finais e pergunte qual ele prefere ANTES de pedir endereço ou pagamento. Depois pergunte apenas a próxima informação que falta (entrega/retirada, endereço ou pagamento), sem despejar textos longos.`,
     `5. Você JÁ CONHECE o histórico, endereço salvo e saldo de fidelidade deste cliente na Ficha CRM abaixo. Se for entrega e o cliente já tiver endereço cadastrado, pergunte se pode entregar no endereço salvo ("${crmCustomer?.address || 'cadastrado'}") em vez de pedir tudo do zero.`,
     `6. Se o cliente tiver prêmios disponíveis para resgate ou perguntar sobre pontos/fidelidade/promoções, informe o saldo atual e ofereça os prêmios compatíveis. Se ele aceitar resgatar um prêmio no pedido, envie o loyaltyRewardId na chamada da função.`,
-    `7. Nunca invente pratos, preços ou promoções que não estejam nos dados abaixo.`,
+    `7. Nunca invente pratos, tamanhos, preços ou promoções que não estejam nos dados abaixo. Ao mostrar o cardápio, inclua os tamanhos/opções disponíveis de cada prato com seus preços.`,
     evo.allowAiOrderCreation !== false
-      ? `8. Assim que o cliente informar os pratos desejados, modalidade (entrega com endereço ou retirada) e forma de pagamento (pix, cartao_entrega, dinheiro ou pagamento_online), chame a função "create_whatsapp_order" para registrar o pedido real na cozinha e informe o número do pedido.`
+      ? `8. Assim que o cliente informar os pratos desejados (incluindo o tamanho/opção escolhida quando o prato tiver), modalidade (entrega com endereço ou retirada) e forma de pagamento (pix, cartao_entrega, dinheiro ou pagamento_online), chame a função "create_whatsapp_order" preenchendo "selectedAddons" com os nomes exatos das opções escolhidas e informe o número do pedido.`
       : appUrl
         ? `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`
-        : `8. Quando o cliente quiser finalizar um pedido, anote os itens, endereço e forma de pagamento para encaminhar à equipe.`,
+        : `8. Quando o cliente quiser finalizar um pedido, anote os itens, tamanho/opções, endereço e forma de pagamento para encaminhar à equipe.`,
     evo.upsellEnabled !== false
       ? `9. Durante o pedido (sem ser repetitivo), sugira de forma sutil uma bebida ou acompanhamento se o cliente ainda não tiver pedido.`
       : `9. Mantenha o foco apenas nos itens solicitados pelo cliente.`,
@@ -651,39 +946,55 @@ function extractItemsFromMessage(
   state: DeliveryStoreState,
   userMessage: string,
 ): Array<{ menuItemId: string; quantity: number }> {
-  const msg = userMessage.toLowerCase();
+  const normMsg = normalizeForMatch(userMessage);
   const matchedItems: Array<{ menuItemId: string; quantity: number }> = [];
-  const itemMatchers: Array<{ id: string; keywords: string[] }> = [
+  const existingIds = new Set(state.menuItems.map((m) => m.id));
+
+  const legacyMatchers: Array<{ id: string; keywords: string[] }> = [
     { id: 'item-frango-brasa', keywords: ['frango', 'grelhado', 'brasa'] },
     { id: 'item-bife-acebolado', keywords: ['bife', 'acebolado', 'contrafil'] },
     { id: 'item-strogonoff', keywords: ['strogonoff', 'estrogonofe'] },
-    { id: 'item-tilapia-limao', keywords: ['tilapia', 'tilápia', 'peixe'] },
+    { id: 'item-tilapia-limao', keywords: ['tilapia', 'peixe'] },
     { id: 'item-feijoada', keywords: ['feijoada'] },
     { id: 'item-tropeiro', keywords: ['tropeiro'] },
     { id: 'item-suco-laranja', keywords: ['suco', 'laranja'] },
   ];
 
-  for (const matcher of itemMatchers) {
-    const foundKw = matcher.keywords.find((kw) => msg.includes(kw));
-    if (foundKw) {
+  // 1. Dynamic matching against the real active catalog first (handles custom dishes cleanly)
+  for (const item of state.menuItems) {
+    const normName = normalizeForMatch(item.name);
+    const words = normName
+      .split(/\s+/)
+      .filter((w) => w.length > 3 && !['para', 'com', 'sem', 'prato', 'marmita'].includes(w));
+    const matchedWord =
+      normMsg.includes(normName)
+        ? normName
+        : words.find((w) => normMsg.includes(w));
+    if (matchedWord) {
+      const escapedKw = matchedWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const qtyRegex = new RegExp(
-        `(\\d+)\\s*(?:x|marmitas?|unidades?|de)?\\s*[^,.]*${foundKw}`,
+        `(\\d+)\\s*(?:x|marmitas?|unidades?|pratos?|de)?\\s*[^,.]*${escapedKw}`,
         'i',
       );
-      const qtyMatch = msg.match(qtyRegex);
+      const qtyMatch = normMsg.match(qtyRegex);
       const qty = qtyMatch ? Math.max(1, Number(qtyMatch[1])) : 1;
-      matchedItems.push({ menuItemId: matcher.id, quantity: qty });
+      matchedItems.push({ menuItemId: item.id, quantity: qty });
     }
   }
 
-  for (const item of state.menuItems) {
-    if (matchedItems.some((m) => m.menuItemId === item.id)) continue;
-    const words = item.name
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((w) => w.length > 4);
-    if (words.some((w) => msg.includes(w))) {
-      matchedItems.push({ menuItemId: item.id, quantity: 1 });
+  // 2. Fallback to legacy seed synonyms ONLY when the seed ID actually exists in the catalog
+  for (const matcher of legacyMatchers) {
+    if (!existingIds.has(matcher.id)) continue;
+    if (matchedItems.some((m) => m.menuItemId === matcher.id)) continue;
+    const foundKw = matcher.keywords.find((kw) => normMsg.includes(kw));
+    if (foundKw) {
+      const qtyRegex = new RegExp(
+        `(\\d+)\\s*(?:x|marmitas?|unidades?|pratos?|de)?\\s*[^,.]*${foundKw}`,
+        'i',
+      );
+      const qtyMatch = normMsg.match(qtyRegex);
+      const qty = qtyMatch ? Math.max(1, Number(qtyMatch[1])) : 1;
+      matchedItems.push({ menuItemId: matcher.id, quantity: qty });
     }
   }
 
@@ -841,9 +1152,7 @@ function generateLocalBrendiFallback(params: {
           i.available &&
           isMenuItemAvailableOnDay(i, availability.currentDayIndex),
       )
-      .map(
-        (i) => `• *${i.name}* — ${formatCurrencyBRL(i.promoPrice ?? i.price)}`,
-      )
+      .map((i) => formatDishMenuLine(i))
       .join('\n');
 
     const menuLinkTail = appUrl
@@ -1073,9 +1382,26 @@ function generateLocalBrendiFallback(params: {
     const item = state.menuItems.find((m) => m.id === mentionedItems[0].menuItemId);
     if (item) {
       const price = item.promoPrice ?? item.price;
+      const variationGroups = (item.addonGroups ?? []).filter(
+        (g) => isSizeOrVariationGroup(g) && getActiveGroupOptions(g).length > 0,
+      );
+      const variationSummary =
+        variationGroups.length > 0
+          ? ` (${variationGroups
+              .map(
+                (g) =>
+                  `${g.title}: ${getActiveGroupOptions(g)
+                    .map(
+                      (o) =>
+                        `${o.name} — ${formatCurrencyBRL(price + o.price)}`,
+                    )
+                    .join(' | ')}`,
+              )
+              .join('; ')})`
+          : '';
       return item.available
         ? {
-            reply: `O *${item.name}* está saindo por *${formatCurrencyBRL(price)}* (${item.serves}) e vai com ${item.description.toLowerCase()} Quer que eu anote um pra você?`,
+            reply: `O *${item.name}* está saindo ${variationSummary ? 'a partir de ' : 'por '}*${formatCurrencyBRL(price)}*${variationSummary} e vai com ${item.description.toLowerCase()} Quer que eu anote um pra você?`,
           }
         : {
             reply: `Poxa, o *${item.name}* esgotou agora há pouco. Quer que eu te passe as outras opções disponíveis hoje?`,
@@ -1083,8 +1409,53 @@ function generateLocalBrendiFallback(params: {
     }
   }
 
+  // Detect if customer is answering a pending addon/size prompt on an active draft
+  let pendingGroupAnswer: {
+    itemIndex: number;
+    group: AddonGroup;
+    option: AddonOption | null;
+    skipped: boolean;
+  } | null = null;
+  if (existingDraft?.pendingGroup) {
+    const pendingItem = existingDraft.items[existingDraft.pendingGroup.itemIndex];
+    const pendingDish = pendingItem
+      ? state.menuItems.find((m) => m.id === pendingItem.menuItemId)
+      : undefined;
+    const pendingGroup = pendingDish?.addonGroups?.find(
+      (g) => g.id === existingDraft.pendingGroup?.groupId,
+    );
+    if (pendingItem && pendingDish && pendingGroup) {
+      const matchedOpt = matchAddonOptionInText(pendingGroup, userMessage, false);
+      if (matchedOpt) {
+        pendingGroupAnswer = {
+          itemIndex: existingDraft.pendingGroup.itemIndex,
+          group: pendingGroup,
+          option: matchedOpt,
+          skipped: false,
+        };
+      } else if (
+        !pendingGroup.required &&
+        (normMsg.includes('padrao') ||
+          normMsg.includes('normal') ||
+          normMsg.includes('nenhum') ||
+          normMsg.includes('sem adicional') ||
+          normMsg.includes('tanto faz'))
+      ) {
+        const freeOpt =
+          getActiveGroupOptions(pendingGroup).find((o) => o.price === 0) ?? null;
+        pendingGroupAnswer = {
+          itemIndex: existingDraft.pendingGroup.itemIndex,
+          group: pendingGroup,
+          option: freeOpt,
+          skipped: true,
+        };
+      }
+    }
+  }
+
   if (
     mentionedItems.length > 0 ||
+    Boolean(pendingGroupAnswer) ||
     (existingDraft &&
       (details.deliveryMode ||
         details.address ||
@@ -1095,7 +1466,13 @@ function generateLocalBrendiFallback(params: {
   ) {
     const draft: OrderDraftState = existingDraft
       ? {
-          items: [...existingDraft.items],
+          items: existingDraft.items.map((it) => ({
+            menuItemId: it.menuItemId,
+            quantity: it.quantity,
+            selectedAddons: [...(it.selectedAddons ?? [])],
+            resolvedGroupIds: [...(it.resolvedGroupIds ?? [])],
+          })),
+          pendingGroup: existingDraft.pendingGroup,
           deliveryMode: existingDraft.deliveryMode,
           address: existingDraft.address,
           neighborhood: existingDraft.neighborhood,
@@ -1106,15 +1483,71 @@ function generateLocalBrendiFallback(params: {
         }
       : { items: [] };
 
+    // Apply answer to pending size/addon group first
+    if (pendingGroupAnswer) {
+      const targetItem = draft.items[pendingGroupAnswer.itemIndex];
+      if (targetItem) {
+        if (pendingGroupAnswer.option) {
+          targetItem.selectedAddons = [
+            ...targetItem.selectedAddons.filter(
+              (a) => a.groupId !== pendingGroupAnswer.group.id,
+            ),
+            {
+              groupId: pendingGroupAnswer.group.id,
+              groupTitle: pendingGroupAnswer.group.title,
+              optionId: pendingGroupAnswer.option.id,
+              optionName: pendingGroupAnswer.option.name,
+              price: pendingGroupAnswer.option.price,
+            },
+          ];
+        }
+        if (!targetItem.resolvedGroupIds.includes(pendingGroupAnswer.group.id)) {
+          targetItem.resolvedGroupIds.push(pendingGroupAnswer.group.id);
+        }
+      }
+      draft.pendingGroup = undefined;
+    }
+
     for (const mi of mentionedItems) {
-      const idx = draft.items.findIndex((x) => x.menuItemId === mi.menuItemId);
+      const dish = state.menuItems.find((m) => m.id === mi.menuItemId);
+      const autoAddons: SelectedAddon[] = [];
+      const autoResolvedGroups: string[] = [];
+
+      if (dish) {
+        for (const group of dish.addonGroups ?? []) {
+          if (getActiveGroupOptions(group).length === 0) continue;
+          const matchedOpt = matchAddonOptionInText(group, userMessage, true);
+          if (matchedOpt) {
+            autoAddons.push({
+              groupId: group.id,
+              groupTitle: group.title,
+              optionId: matchedOpt.id,
+              optionName: matchedOpt.name,
+              price: matchedOpt.price,
+            });
+            autoResolvedGroups.push(group.id);
+          }
+        }
+      }
+
+      const idx = draft.items.findIndex(
+        (x) =>
+          x.menuItemId === mi.menuItemId &&
+          JSON.stringify(x.selectedAddons.map((a) => a.optionId).sort()) ===
+            JSON.stringify(autoAddons.map((a) => a.optionId).sort()),
+      );
       if (idx >= 0) {
         draft.items[idx] = {
           ...draft.items[idx],
           quantity: draft.items[idx].quantity + mi.quantity,
         };
       } else {
-        draft.items.push(mi);
+        draft.items.push({
+          menuItemId: mi.menuItemId,
+          quantity: mi.quantity,
+          selectedAddons: autoAddons,
+          resolvedGroupIds: autoResolvedGroups,
+        });
       }
     }
 
@@ -1131,22 +1564,69 @@ function generateLocalBrendiFallback(params: {
     if (details.couponCode) draft.couponCode = details.couponCode;
     if (matchedReward) draft.loyaltyRewardId = matchedReward.id;
 
+    // Check if any item in the draft still needs a Tamanho / required / variation choice
+    if (evo.allowAiOrderCreation !== false && draft.items.length > 0) {
+      for (let i = 0; i < draft.items.length; i++) {
+        const draftItem = draft.items[i];
+        const dish = state.menuItems.find((m) => m.id === draftItem.menuItemId);
+        if (!dish) continue;
+        const basePrice = dish.promoPrice ?? dish.price;
+        const nextUnresolvedGroup = (dish.addonGroups ?? []).find(
+          (g) =>
+            isSizeOrVariationGroup(g) &&
+            getActiveGroupOptions(g).length > 0 &&
+            !draftItem.resolvedGroupIds.includes(g.id) &&
+            !draftItem.selectedAddons.some((a) => a.groupId === g.id),
+        );
+        if (nextUnresolvedGroup) {
+          draft.pendingGroup = {
+            itemIndex: i,
+            groupId: nextUnresolvedGroup.id,
+          };
+          drafts[cleanPhone] = draft;
+          const optionsList = getActiveGroupOptions(nextUnresolvedGroup)
+            .map(
+              (o) =>
+                `• *${o.name}* — ${formatCurrencyBRL(basePrice + o.price)}`,
+            )
+            .join('\n');
+          return {
+            reply: `Anotado, ${firstName}: *${draftItem.quantity}x ${dish.name}*! Qual *${nextUnresolvedGroup.title}* você prefere?\n\n${optionsList}`,
+          };
+        }
+      }
+    }
+
+    draft.pendingGroup = undefined;
     drafts[cleanPhone] = draft;
 
     const itemNames = draft.items
       .map((i) => {
         const dish = state.menuItems.find((m) => m.id === i.menuItemId);
-        return dish ? `${i.quantity}x ${dish.name}` : null;
+        if (!dish) return null;
+        const addonsLabel =
+          i.selectedAddons.length > 0
+            ? ` (${i.selectedAddons.map((a) => a.optionName).join(', ')})`
+            : '';
+        return `${i.quantity}x ${dish.name}${addonsLabel}`;
       })
       .filter(Boolean)
       .join(', ');
 
     if (evo.allowAiOrderCreation !== false && draft.items.length > 0) {
       if (!draft.deliveryMode) {
-        const hasDrink = draft.items.some((i) => i.menuItemId === 'item-suco-laranja');
+        const drinkInCatalog = state.menuItems.find(
+          (m) =>
+            m.available &&
+            isMenuItemAvailableOnDay(m, availability.currentDayIndex) &&
+            /(suco|refrigerante|coca|guarana|agua|bebida)/i.test(
+              normalizeForMatch(m.name),
+            ) &&
+            !draft.items.some((i) => i.menuItemId === m.id),
+        );
         const upsell =
-          evo.upsellEnabled !== false && !hasDrink
-            ? ' Se quiser incluir um *Suco Natural de Laranja*, é só me falar!'
+          evo.upsellEnabled !== false && drinkInCatalog
+            ? ` Se quiser incluir um *${drinkInCatalog.name}*, é só me falar!`
             : '';
         const rewardHint =
           !draft.loyaltyRewardId && redeemableRewards.length > 0
@@ -1194,7 +1674,11 @@ function generateLocalBrendiFallback(params: {
         customerPhone,
         customerName: resolvedName,
         args: {
-          items: draft.items,
+          items: draft.items.map((it) => ({
+            menuItemId: it.menuItemId,
+            quantity: it.quantity,
+            selectedAddons: it.selectedAddons,
+          })),
           deliveryMode: draft.deliveryMode,
           address: draft.address,
           neighborhood:
@@ -1579,7 +2063,7 @@ export async function generateBrendiBotReply(params: {
                 function: {
                   name: 'create_whatsapp_order',
                   description:
-                    'Cria um pedido real na cozinha quando o cliente informou pratos, entrega/retirada e forma de pagamento. Pode usar o endereço salvo do CRM e resgatar prêmios de fidelidade.',
+                    'Cria um pedido real na cozinha quando o cliente informou pratos (com tamanho/opções escolhidas), entrega/retirada e forma de pagamento. Pode usar o endereço salvo do CRM e resgatar prêmios de fidelidade.',
                   parameters: {
                     type: 'object',
                     properties: {
@@ -1590,6 +2074,12 @@ export async function generateBrendiBotReply(params: {
                           properties: {
                             menuItemId: { type: 'string' },
                             quantity: { type: 'number' },
+                            selectedAddons: {
+                              type: 'array',
+                              items: { type: 'string' },
+                              description:
+                                'Nomes exatos das opções escolhidas para o prato (ex.: ["Tamanho M (750g)"]).',
+                            },
                             notes: { type: 'string' },
                           },
                           required: ['menuItemId', 'quantity'],
