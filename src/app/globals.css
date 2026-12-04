@@ -77,5 +77,12 @@
     font-size: 11px;
     line-height: 1.35;
     border: none !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .thermal-receipt-80mm img {
+    display: block;
+    margin: 0 auto;
+    image-rendering: pixelated;
   }
 }

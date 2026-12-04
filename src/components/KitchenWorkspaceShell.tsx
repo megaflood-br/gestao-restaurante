@@ -19,6 +19,7 @@ import {
   Moon,
   Package,
   PackageCheck,
+  Printer,
   RefreshCw,
   RotateCcw,
   Search,
@@ -27,6 +28,7 @@ import {
   Trash2,
   Utensils,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   CHECKLIST_SHIFT_LABEL,
@@ -49,6 +51,8 @@ import {
 import { phonesMatch } from '@/lib/crm-engine';
 import { getRoleDefinition } from '@/lib/rbac';
 import { KitchenPriorityAlertBar } from '@/components/KitchenPriorityAlertBar';
+import { KitchenQrScannerBar } from '@/components/KitchenQrScannerBar';
+import { KitchenTicketQr } from '@/components/KitchenTicketQr';
 import type { RegisterWastePayload } from '@/components/WasteControlSection';
 import type { AuthUserPublic } from '@/types/auth';
 import type {
@@ -236,6 +240,7 @@ export function KitchenWorkspaceShell({
   // Orders view filter
   const [orderView, setOrderView] = useState<'cozinha' | 'enviados'>('cozinha');
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [printingOrder, setPrintingOrder] = useState<Order | null>(null);
 
   // Stock conference & shopping list state (NO prices, NO ingredient creation)
   const [stockSearch, setStockSearch] = useState('');
@@ -945,6 +950,15 @@ export function KitchenWorkspaceShell({
               </div>
             </div>
 
+            <KitchenQrScannerBar
+              actorName={currentUser.name}
+              onOrderScanned={() => {
+                if (onRefresh) {
+                  void onRefresh();
+                }
+              }}
+            />
+
             {/* Clean 3-KPI Strip (Counts Only — Zero Money) */}
             <div className="grid grid-cols-3 bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl divide-x divide-slate-200 dark:divide-slate-800">
               <div className="p-4 sm:p-5">
@@ -1095,19 +1109,31 @@ export function KitchenWorkspaceShell({
 
                         {/* Big Clear Action Buttons */}
                         <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                          {!isPreparing && (
+                          <div className="flex items-center gap-2">
+                            {!isPreparing && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleMarkOrderStatus(order, 'preparo')
+                                }
+                                className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg transition-colors"
+                              >
+                                <Clock className="w-4 h-4" aria-hidden="true" />
+                                <span>Iniciar Preparo</span>
+                              </button>
+                            )}
                             <button
                               type="button"
-                              disabled={isBusy}
-                              onClick={() =>
-                                handleMarkOrderStatus(order, 'preparo')
-                              }
-                              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg transition-colors"
+                              onClick={() => setPrintingOrder(order)}
+                              className={`${
+                                isPreparing ? 'w-full' : 'shrink-0'
+                              } min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap`}
                             >
-                              <Clock className="w-4 h-4" aria-hidden="true" />
-                              <span>Iniciar Preparo</span>
+                              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Imprimir Comanda (QR)</span>
                             </button>
-                          )}
+                          </div>
 
                           <button
                             type="button"
@@ -2203,6 +2229,112 @@ export function KitchenWorkspaceShell({
           </section>
         )}
       </main>
+
+      {printingOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="kitchen-print-ticket-title"
+        >
+          <div
+            className="fixed inset-0 bg-slate-950/60"
+            onClick={() => setPrintingOrder(null)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3
+                id="kitchen-print-ticket-title"
+                className="text-sm font-bold text-slate-900 dark:text-white"
+              >
+                Comanda Cozinha #{printingOrder.orderNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPrintingOrder(null)}
+                aria-label="Fechar prévia de impressão"
+                className="p-1.5 text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto">
+              <div className="thermal-receipt-80mm p-4 bg-white text-slate-950 border border-slate-200 rounded-lg font-mono-tabular text-xs space-y-2.5">
+                <div className="text-center border-b border-dashed border-slate-400 pb-2">
+                  <p className="font-bold uppercase">{state.store.name}</p>
+                  <p className="mt-1 text-sm font-extrabold">
+                    COMANDA COZINHA #{printingOrder.orderNumber}
+                  </p>
+                  <p>{formatDateTimeBR(printingOrder.createdAt)}</p>
+                  {printingOrder.priority === 'prioritario' && (
+                    <p className="mt-1 font-extrabold">*** PRIORITÁRIO ***</p>
+                  )}
+                </div>
+
+                <div className="border-b border-dashed border-slate-400 pb-2 space-y-0.5">
+                  <p>CLIENTE: {printingOrder.customerName}</p>
+                  <p>
+                    MODO:{' '}
+                    {printingOrder.deliveryMode === 'entrega'
+                      ? `ENTREGA (${printingOrder.neighborhood})`
+                      : 'RETIRADA NO BALCÃO'}
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  {printingOrder.items.map((item) => (
+                    <div key={item.id}>
+                      <p className="font-bold text-sm">
+                        {item.quantity}x {item.name}
+                      </p>
+                      {item.selectedAddons.map((addon) => (
+                        <p
+                          key={`${item.id}-${addon.optionId}`}
+                          className="pl-3 text-[11px]"
+                        >
+                          + {addon.optionName}
+                        </p>
+                      ))}
+                      {item.notes && (
+                        <p className="pl-3 text-[11px] font-bold">
+                          OBS: {item.notes}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                  {printingOrder.notes && (
+                    <p className="pt-1 border-t border-dashed border-slate-300 font-bold">
+                      OBS GERAL: {printingOrder.notes}
+                    </p>
+                  )}
+                </div>
+
+                <KitchenTicketQr order={printingOrder} />
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPrintingOrder(null)}
+                className="px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg"
+              >
+                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Imprimir 80mm</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

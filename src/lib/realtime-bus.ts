@@ -1,11 +1,18 @@
-import type { Courier, CourierLiveLocation, Order } from '@/types/delivery';
+import type {
+  Courier,
+  CourierLiveLocation,
+  EvolutionConfig,
+  Order,
+  WhatsappLog,
+} from '@/types/delivery';
 
 export type OrderRealtimeEventType =
   | 'connected'
   | 'order:created'
   | 'order:priority_alert'
   | 'order:updated'
-  | 'courier:location';
+  | 'courier:location'
+  | 'whatsapp:message';
 
 export interface OrderRealtimeEvent {
   id: string;
@@ -15,6 +22,8 @@ export interface OrderRealtimeEvent {
   activePriorityOrders?: Order[];
   courierLocation?: CourierLiveLocation;
   activeCourierLocations?: CourierLiveLocation[];
+  whatsappLogs?: WhatsappLog[];
+  evolution?: EvolutionConfig;
   message?: string;
 }
 

@@ -11,14 +11,79 @@ import {
   connectEvolutionInstance,
   createEvolutionInstance,
   fetchEvolutionConnectionState,
+  fetchEvolutionWebhook,
   getEvolutionEnvConfig,
+  getWebhookTelemetry,
   isPhoneOptedOut,
   sendEvolutionText,
   setEvolutionWebhook,
+  type EvolutionWebhookInfo,
 } from '@/lib/evolution-client';
 import { formatCurrencyBRL } from '@/lib/formatters';
 import { getOpenAiRuntimeConfig } from '@/lib/whatsapp-bot';
+import { broadcastOrderEvent } from '@/lib/realtime-bus';
 import type { BotTone, EvolutionTemplates } from '@/types/delivery';
+
+function isLocalhostUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(
+    url.trim(),
+  );
+}
+
+function resolvePublicAppOrigin(request: NextRequest): string {
+  const forwardedHost = request.headers
+    .get('x-forwarded-host')
+    ?.split(',')[0]
+    ?.trim();
+  const hostHeader = request.headers.get('host')?.split(',')[0]?.trim();
+  const candidateHost = forwardedHost || hostHeader || '';
+
+  if (
+    candidateHost &&
+    !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(candidateHost)
+  ) {
+    const forwardedProto = request.headers
+      .get('x-forwarded-proto')
+      ?.split(',')[0]
+      ?.trim()
+      .toLowerCase();
+    const proto =
+      forwardedProto === 'http' || forwardedProto === 'https'
+        ? forwardedProto
+        : 'https';
+    return `${proto}://${candidateHost}`.replace(/\/+$/, '');
+  }
+
+  const envUrl = (
+    process.env.APP_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (envUrl && !isLocalhostUrl(envUrl)) {
+    return envUrl;
+  }
+
+  const originHeader = request.headers.get('origin')?.trim().replace(/\/+$/, '');
+  if (originHeader && !isLocalhostUrl(originHeader)) {
+    return originHeader;
+  }
+
+  return (request.nextUrl.origin || 'http://localhost:3000').replace(/\/+$/, '');
+}
+
+function resolveFullWebhookUrl(
+  request: NextRequest,
+  explicitWebhookUrl?: string,
+): string {
+  const trimmed = (explicitWebhookUrl ?? '').trim();
+  if (/^https?:\/\//i.test(trimmed) && !isLocalhostUrl(trimmed)) {
+    return trimmed.replace(/\/+$/, '');
+  }
+  const origin = resolvePublicAppOrigin(request);
+  return `${origin}/api/evolution/webhook`;
+}
 
 function buildEnvStatusPayload() {
   const env = getEvolutionEnvConfig();
@@ -38,14 +103,72 @@ function buildEnvStatusPayload() {
   };
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   const db = getDeliveryStore();
+  const env = getEvolutionEnvConfig();
+  const expectedWebhookUrl = resolveFullWebhookUrl(request);
+
+  let remoteWebhook: EvolutionWebhookInfo | null = null;
+  let webhookCheckError: string | null = null;
+
+  if (env.isConfigured && db.store.evolution.instanceName?.trim()) {
+    const inst = db.store.evolution.instanceName.trim();
+    const [stateResult, webhookResult] = await Promise.allSettled([
+      fetchEvolutionConnectionState(inst),
+      fetchEvolutionWebhook(inst),
+    ]);
+
+    if (stateResult.status === 'fulfilled' && stateResult.value.ok) {
+      const liveState = (
+        stateResult.value.data?.instance?.state ||
+        stateResult.value.data?.state ||
+        ''
+      ).toLowerCase();
+      if (liveState === 'open' && db.store.evolution.connectionStatus !== 'conectado') {
+        db.store.evolution.connectionStatus = 'conectado';
+        db.store.evolution.lastSyncAt = new Date().toISOString();
+        persistDeliveryStore();
+      }
+    }
+
+    if (webhookResult.status === 'fulfilled') {
+      if (webhookResult.value.ok && webhookResult.value.webhook) {
+        remoteWebhook = webhookResult.value.webhook;
+      } else if (webhookResult.value.error) {
+        webhookCheckError = webhookResult.value.error;
+      }
+    }
+  }
+
+  const normalizedRemoteUrl = (remoteWebhook?.url || '').replace(/\/+$/, '');
+  const normalizedExpectedUrl = expectedWebhookUrl.replace(/\/+$/, '');
+  const hasMessagesUpsert =
+    !remoteWebhook ||
+    remoteWebhook.events.length === 0 ||
+    remoteWebhook.events.some(
+      (ev) => ev.toUpperCase().replace(/[.-]/g, '_') === 'MESSAGES_UPSERT',
+    );
+  const webhookMatchesApp = Boolean(
+    remoteWebhook?.enabled &&
+      normalizedRemoteUrl &&
+      !isLocalhostUrl(normalizedRemoteUrl) &&
+      (normalizedRemoteUrl === normalizedExpectedUrl ||
+        normalizedRemoteUrl.endsWith('/api/evolution/webhook')) &&
+      hasMessagesUpsert,
+  );
 
   return NextResponse.json({
     ok: true,
     evolution: db.store.evolution,
     whatsappLogs: db.whatsappLogs,
     envStatus: buildEnvStatusPayload(),
+    webhookStatus: {
+      expectedWebhookUrl,
+      remoteWebhook,
+      webhookMatchesApp,
+      webhookCheckError,
+      telemetry: getWebhookTelemetry(),
+    },
   });
 }
 
@@ -66,6 +189,7 @@ export async function POST(request: NextRequest) {
         | 'test_openai'
         | 'test_evolution';
       instanceName?: string;
+      webhookUrl?: string;
       autoReplyEnabled?: boolean;
       autoNotifyOnStatus?: boolean;
       assistantName?: string;
@@ -213,14 +337,28 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === 'connect') {
+      const fullWebhookUrl = resolveFullWebhookUrl(request, body.webhookUrl);
       if (env.isConfigured) {
         const stateRes = await fetchEvolutionConnectionState(instanceName);
-        if (stateRes.data?.instance?.state === 'open') {
+        const liveState = (
+          stateRes.data?.instance?.state ||
+          stateRes.data?.state ||
+          ''
+        ).toLowerCase();
+        if (liveState === 'open') {
           db.store.evolution.connectionStatus = 'conectado';
+          db.store.evolution.webhookUrl = fullWebhookUrl;
           db.store.evolution.lastSyncAt = now;
+          const whRes = await setEvolutionWebhook(instanceName, fullWebhookUrl);
+          persistDeliveryStore();
           return NextResponse.json({
             ok: true,
             mode: 'real',
+            webhookUrl: fullWebhookUrl,
+            webhookRegistered: whRes.ok,
+            warning: !whRes.ok
+              ? `WhatsApp conectado, mas houve erro ao registrar webhook: ${whRes.error || 'verifique a Evolution API'}`
+              : undefined,
             evolution: db.store.evolution,
           });
         }
@@ -231,22 +369,31 @@ export async function POST(request: NextRequest) {
           const connectRes = await connectEvolutionInstance(instanceName);
           qrBase64 = connectRes.data?.base64;
         }
+        // Pre-register the webhook so CONNECTION_UPDATE and MESSAGES_UPSERT arrive immediately upon scan
+        const whRes = await setEvolutionWebhook(instanceName, fullWebhookUrl);
+        db.store.evolution.webhookUrl = fullWebhookUrl;
         db.store.evolution.connectionStatus = 'aguardando_qr';
         db.store.evolution.lastSyncAt = now;
+        persistDeliveryStore();
 
         return NextResponse.json({
           ok: true,
           mode: 'real',
           qrBase64: qrBase64 ?? null,
+          webhookUrl: fullWebhookUrl,
+          webhookRegistered: whRes.ok,
           evolution: db.store.evolution,
           warning: !qrBase64
             ? createRes.error || 'Instância aguardando QR Code na Evolution API.'
-            : undefined,
+            : !whRes.ok
+              ? `QR gerado, mas erro ao configurar webhook (${whRes.error || 'Evolution API'}). Clique em "Registrar Webhook".`
+              : undefined,
         });
       }
 
       db.store.evolution.connectionStatus = 'aguardando_qr';
       db.store.evolution.lastSyncAt = now;
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         mode: 'simulator',
@@ -258,6 +405,7 @@ export async function POST(request: NextRequest) {
     if (body.action === 'simulate_scan') {
       db.store.evolution.connectionStatus = 'conectado';
       db.store.evolution.lastSyncAt = now;
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         evolution: db.store.evolution,
@@ -267,6 +415,7 @@ export async function POST(request: NextRequest) {
     if (body.action === 'disconnect') {
       db.store.evolution.connectionStatus = 'desconectado';
       db.store.evolution.lastSyncAt = now;
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         evolution: db.store.evolution,
@@ -274,25 +423,24 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === 'configure_webhook') {
-      const baseAppUrl = (
-        process.env.APP_URL ||
-        request.nextUrl.origin ||
-        'http://localhost:3000'
-      ).replace(/\/+$/, '');
-      const fullWebhookUrl = `${baseAppUrl}/api/evolution/webhook`;
-      db.store.evolution.webhookUrl = '/api/evolution/webhook';
+      const fullWebhookUrl = resolveFullWebhookUrl(request, body.webhookUrl);
+      db.store.evolution.webhookUrl = fullWebhookUrl;
       db.store.evolution.lastSyncAt = now;
 
       if (env.isConfigured) {
         const res = await setEvolutionWebhook(instanceName, fullWebhookUrl);
         if (!res.ok) {
           return NextResponse.json(
-            { ok: false, error: res.error || 'Erro ao registrar webhook.' },
+            {
+              ok: false,
+              error: `Erro ao registrar webhook em ${fullWebhookUrl}: ${res.error || 'Evolution API recusou o payload.'}`,
+            },
             { status: 400 },
           );
         }
       }
 
+      persistDeliveryStore();
       return NextResponse.json({
         ok: true,
         webhookUrl: fullWebhookUrl,
@@ -524,6 +672,13 @@ export async function POST(request: NextRequest) {
         timestamp: now,
       };
       db.whatsappLogs = [log, ...db.whatsappLogs];
+      persistDeliveryStore();
+      broadcastOrderEvent({
+        id: `evt-wa-manual-${Date.now()}`,
+        type: 'whatsapp:message',
+        timestamp: now,
+        whatsappLogs: [log],
+      });
       return NextResponse.json({ ok: true, log });
     }
 

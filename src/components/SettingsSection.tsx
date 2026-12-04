@@ -510,14 +510,40 @@ export function SettingsSection({
     };
   }, [city, storeState]);
 
+  const [webhookUrlInput, setWebhookUrlInput] = useState(
+    evolution.webhookUrl && /^https?:\/\//i.test(evolution.webhookUrl)
+      ? evolution.webhookUrl
+      : '',
+  );
+  const [webhookStatus, setWebhookStatus] = useState<{
+    expectedWebhookUrl: string;
+    webhookMatchesApp: boolean;
+    remoteWebhook: { enabled: boolean; url: string; events: string[] } | null;
+    telemetry?: { lastReceivedAt: string | null; lastEvent: string | null; lastOutcome: string | null };
+  } | null>(null);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      setOrigin(window.location.origin);
+      const currentOrigin = window.location.origin;
+      setOrigin(currentOrigin);
+      setWebhookUrlInput((prev) => {
+        if (prev && /^https?:\/\//i.test(prev) && !/localhost|127\.0\.0\.1/i.test(prev)) {
+          return prev;
+        }
+        return `${currentOrigin}/api/evolution/webhook`;
+      });
     }
   }, []);
 
   useEffect(() => {
     setInstanceName(evolution.instanceName);
+    if (
+      evolution.webhookUrl &&
+      /^https?:\/\//i.test(evolution.webhookUrl) &&
+      !/localhost|127\.0\.0\.1/i.test(evolution.webhookUrl)
+    ) {
+      setWebhookUrlInput(evolution.webhookUrl);
+    }
     setAutoReplyEnabled(evolution.autoReplyEnabled);
     setAutoNotifyOnStatus(evolution.autoNotifyOnStatus);
     setAssistantName(evolution.assistantName || 'Brenda');
@@ -535,7 +561,7 @@ export function SettingsSection({
     setTemplates(evolution.templates);
   }, [evolution]);
 
-  useEffect(() => {
+  const refreshEvolutionInstanceStatus = () => {
     fetch('/api/evolution/instance')
       .then((res) => res.json())
       .then((data) => {
@@ -548,8 +574,15 @@ export function SettingsSection({
             setOpenAiModelInput(data.envStatus.openAiModel);
           }
         }
+        if (data?.webhookStatus) {
+          setWebhookStatus(data.webhookStatus);
+        }
       })
       .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshEvolutionInstanceStatus();
   }, []);
 
   const handleSaveStore = async (
@@ -986,17 +1019,25 @@ export function SettingsSection({
   ) => {
     setBusyAction(action);
     setFeedback(null);
+    const resolvedWebhookUrl =
+      webhookUrlInput.trim() ||
+      (origin ? `${origin}/api/evolution/webhook` : '');
     try {
       const res = await fetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, instanceName }),
+        body: JSON.stringify({
+          action,
+          instanceName,
+          webhookUrl: resolvedWebhookUrl || undefined,
+        }),
       });
       const data = (await res.json()) as {
         ok: boolean;
         qrBase64?: string | null;
         evolution?: EvolutionConfig;
         webhookUrl?: string;
+        webhookRegistered?: boolean;
         warning?: string;
         error?: string;
       };
@@ -1012,12 +1053,21 @@ export function SettingsSection({
         }
         if (data.evolution) onUpdateEvolution(data.evolution);
         if (data.webhookUrl) {
+          setWebhookUrlInput(data.webhookUrl);
+        }
+        if (action === 'connect' || action === 'configure_webhook') {
+          refreshEvolutionInstanceStatus();
+        }
+        if (data.warning) {
+          setFeedback({ type: 'error', message: data.warning });
+        } else if (data.webhookUrl) {
           setFeedback({
             type: 'ok',
-            message: `Webhook registrado em ${data.webhookUrl}`,
+            message:
+              action === 'connect'
+                ? `WhatsApp conectado e webhook registrado em ${data.webhookUrl}`
+                : `Webhook registrado em ${data.webhookUrl}`,
           });
-        } else if (data.warning) {
-          setFeedback({ type: 'ok', message: data.warning });
         } else if (action === 'simulate_scan') {
           setFeedback({
             type: 'ok',
@@ -3076,10 +3126,29 @@ export function SettingsSection({
                     </label>
                     <input
                       id="cfg-evo-webhook"
-                      readOnly
-                      value={evolution.webhookUrl}
-                      className="w-full px-3 py-2 text-xs font-mono-tabular bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-600 dark:text-slate-400"
+                      value={
+                        webhookUrlInput ||
+                        (origin ? `${origin}/api/evolution/webhook` : evolution.webhookUrl)
+                      }
+                      onChange={(e) => setWebhookUrlInput(e.target.value)}
+                      placeholder="https://seu-dominio.com.br/api/evolution/webhook"
+                      className="w-full px-3 py-2 text-xs font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200"
                     />
+                    {envStatus.evolutionConfigured && webhookStatus && (
+                      <p
+                        className={`mt-1 text-[11px] ${
+                          webhookStatus.webhookMatchesApp
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {webhookStatus.webhookMatchesApp
+                          ? `Ativo na Evolution (${webhookStatus.remoteWebhook?.url})`
+                          : webhookStatus.remoteWebhook?.url
+                            ? `Na Evolution está: ${webhookStatus.remoteWebhook.url} (${webhookStatus.remoteWebhook.enabled ? 'ativo' : 'desativado'}) — clique em "Registrar Webhook"`
+                            : 'Ainda não registrado na Evolution — clique em "Registrar Webhook"'}
+                      </p>
+                    )}
                   </div>
                 </div>
 

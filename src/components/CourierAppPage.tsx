@@ -165,6 +165,12 @@ export function CourierAppPage() {
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [activeTab, setActiveTab] = useState<CourierTab>('minhas_entregas');
+  const [kitchenReadyAlert, setKitchenReadyAlert] = useState<{
+    orderNumber: number;
+    customerName: string;
+    neighborhood: string;
+    message?: string;
+  } | null>(null);
   const [financeSubTab, setFinanceSubTab] = useState<'pagamentos' | 'concluidas'>(
     'pagamentos',
   );
@@ -397,11 +403,51 @@ export function CourierAppPage() {
             const payload = JSON.parse(msg.data) as {
               type?: string;
               order?: Order;
+              message?: string;
             };
             if (!payload.order) return;
             const incoming = payload.order;
             setState((prev) => {
-              const exists = prev.orders.some((o) => o.id === incoming.id);
+              const prevOrder = prev.orders.find((o) => o.id === incoming.id);
+              const becameReadyForDelivery =
+                incoming.status === 'pronto' &&
+                incoming.deliveryMode === 'entrega' &&
+                prevOrder?.status !== 'pronto';
+              if (becameReadyForDelivery) {
+                setKitchenReadyAlert({
+                  orderNumber: incoming.orderNumber,
+                  customerName: incoming.customerName,
+                  neighborhood: incoming.neighborhood,
+                  message: payload.message,
+                });
+                try {
+                  const AudioCtx =
+                    window.AudioContext ||
+                    (window as unknown as { webkitAudioContext: typeof AudioContext })
+                      .webkitAudioContext;
+                  if (AudioCtx) {
+                    const ctx = new AudioCtx();
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(784, ctx.currentTime);
+                    osc.frequency.setValueAtTime(1046.5, ctx.currentTime + 0.14);
+                    gain.gain.setValueAtTime(0.11, ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(
+                      0.001,
+                      ctx.currentTime + 0.42,
+                    );
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start();
+                    osc.stop(ctx.currentTime + 0.44);
+                  }
+                } catch {
+                  // audio optional
+                }
+              }
+
+              const exists = Boolean(prevOrder);
               const nextOrders = exists
                 ? prev.orders.map((o) => (o.id === incoming.id ? incoming : o))
                 : [incoming, ...prev.orders];
@@ -1775,6 +1821,44 @@ export function CourierAppPage() {
               <div className="px-3.5 py-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>{gpsError}</span>
+              </div>
+            )}
+
+            {kitchenReadyAlert && (
+              <div
+                role="status"
+                className="px-4 py-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-950 dark:text-emerald-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
+                <div className="flex items-start gap-2.5 text-xs">
+                  <Bike className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <p className="font-bold">
+                      Pedido #{kitchenReadyAlert.orderNumber} pronto na cozinha!
+                    </p>
+                    <p className="text-emerald-800 dark:text-emerald-200">
+                      {kitchenReadyAlert.customerName} · {kitchenReadyAlert.neighborhood} — disponível para retirar e iniciar a entrega.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('disponiveis');
+                      setKitchenReadyAlert(null);
+                    }}
+                    className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg whitespace-nowrap"
+                  >
+                    Ver Prontos p/ Pegar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setKitchenReadyAlert(null)}
+                    className="px-2 py-1.5 text-xs text-emerald-700 dark:text-emerald-300 hover:underline"
+                  >
+                    Fechar
+                  </button>
+                </div>
               </div>
             )}
 

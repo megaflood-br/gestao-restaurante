@@ -219,6 +219,17 @@ export function useKitchenRealtime(options: UseKitchenRealtimeOptions = {}) {
       }
     };
 
+    const handleWhatsappMessage = (raw: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(raw.data) as OrderRealtimeEvent;
+        if (seenEventIdsRef.current.has(parsed.id)) return;
+        seenEventIdsRef.current.add(parsed.id);
+        onOrderEventRef.current?.(parsed);
+      } catch {
+        // ignore
+      }
+    };
+
     es.onopen = () => {
       setConnectionStatus('conectado');
     };
@@ -231,6 +242,7 @@ export function useKitchenRealtime(options: UseKitchenRealtimeOptions = {}) {
     es.addEventListener('order:priority_alert', handlePriorityAlert as EventListener);
     es.addEventListener('order:created', handleOrderLifecycle as EventListener);
     es.addEventListener('order:updated', handleOrderLifecycle as EventListener);
+    es.addEventListener('whatsapp:message', handleWhatsappMessage as EventListener);
 
     return () => {
       es.removeEventListener('connected', handleConnected as EventListener);
@@ -240,6 +252,10 @@ export function useKitchenRealtime(options: UseKitchenRealtimeOptions = {}) {
       );
       es.removeEventListener('order:created', handleOrderLifecycle as EventListener);
       es.removeEventListener('order:updated', handleOrderLifecycle as EventListener);
+      es.removeEventListener(
+        'whatsapp:message',
+        handleWhatsappMessage as EventListener,
+      );
       es.close();
     };
   }, [enabled]);

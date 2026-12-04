@@ -10,6 +10,7 @@ import {
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
+import { KitchenTicketQr } from '@/components/KitchenTicketQr';
 import type {
   Courier,
   Order,
@@ -331,6 +332,8 @@ export function OrderDetailDrawer({
                 PGTO: {PAYMENT_METHOD_LABEL[order.paymentMethod]}
               </p>
             </div>
+
+            <KitchenTicketQr order={order} />
           </div>
         </div>
 

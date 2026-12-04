@@ -7,6 +7,8 @@ import {
 import {
   calculateHumanTypingDelayMs,
   getEvolutionEnvConfig,
+  getWebhookTelemetry,
+  recordWebhookTelemetry,
   sendEvolutionText,
 } from '@/lib/evolution-client';
 import { generateBrendiBotReply } from '@/lib/whatsapp-bot';
@@ -30,38 +32,199 @@ function isDuplicateMessageId(messageId?: string): boolean {
   const list = globalThis.__evolutionProcessedMessageIds;
   if (list.includes(messageId)) return true;
   list.push(messageId);
-  if (list.length > 200) {
-    list.splice(0, list.length - 200);
+  if (list.length > 250) {
+    list.splice(0, list.length - 250);
   }
   return false;
+}
+
+interface RawEvolutionMessageContent {
+  conversation?: string;
+  extendedTextMessage?: { text?: string };
+  imageMessage?: { caption?: string };
+  videoMessage?: { caption?: string };
+  documentMessage?: { caption?: string };
+  buttonsResponseMessage?: {
+    selectedDisplayText?: string;
+    selectedButtonId?: string;
+  };
+  listResponseMessage?: {
+    title?: string;
+    singleSelectReply?: { selectedRowId?: string };
+  };
+  templateButtonReplyMessage?: {
+    selectedDisplayText?: string;
+    selectedId?: string;
+  };
+  ephemeralMessage?: { message?: RawEvolutionMessageContent };
+  viewOnceMessage?: { message?: RawEvolutionMessageContent };
+  viewOnceMessageV2?: { message?: RawEvolutionMessageContent };
+  viewOnceMessageV2Extension?: { message?: RawEvolutionMessageContent };
+  editedMessage?: {
+    message?: {
+      protocolMessage?: { editedMessage?: RawEvolutionMessageContent };
+    } & RawEvolutionMessageContent;
+  };
+  documentWithCaptionMessage?: { message?: RawEvolutionMessageContent };
+}
+
+interface RawEvolutionMessageItem {
+  key?: {
+    id?: string;
+    remoteJid?: string;
+    remoteJidAlt?: string;
+    participant?: string;
+    participantAlt?: string;
+    senderPn?: string;
+    fromMe?: boolean;
+  };
+  pushName?: string;
+  message?: RawEvolutionMessageContent;
+  state?: string;
+  status?: string;
+  qrcode?: {
+    base64?: string;
+  };
 }
 
 interface EvolutionWebhookPayload {
   event?: string;
   instance?: string;
+  sender?: string;
   simulated?: boolean;
   phone?: string;
   customerName?: string;
   message?: string;
   storeOverride?: Partial<StoreSettings>;
-  data?: {
-    key?: {
-      id?: string;
-      remoteJid?: string;
-      fromMe?: boolean;
-    };
-    pushName?: string;
-    message?: {
-      conversation?: string;
-      extendedTextMessage?: {
-        text?: string;
+  data?:
+    | RawEvolutionMessageItem
+    | RawEvolutionMessageItem[]
+    | {
+        messages?: RawEvolutionMessageItem[];
+        state?: string;
+        instance?: { state?: string };
+        qrcode?: { base64?: string };
       };
-    };
-    state?: string;
-    qrcode?: {
-      base64?: string;
-    };
-  };
+}
+
+function normalizeEvolutionEventName(raw?: string): string {
+  if (!raw) return '';
+  return raw.trim().toUpperCase().replace(/[.-]/g, '_');
+}
+
+function extractMessageText(
+  msg?: RawEvolutionMessageContent,
+  depth = 0,
+): string {
+  if (!msg || depth > 5) return '';
+
+  const direct =
+    msg.conversation ||
+    msg.extendedTextMessage?.text ||
+    msg.imageMessage?.caption ||
+    msg.videoMessage?.caption ||
+    msg.documentMessage?.caption ||
+    msg.buttonsResponseMessage?.selectedDisplayText ||
+    msg.buttonsResponseMessage?.selectedButtonId ||
+    msg.listResponseMessage?.title ||
+    msg.listResponseMessage?.singleSelectReply?.selectedRowId ||
+    msg.templateButtonReplyMessage?.selectedDisplayText ||
+    msg.templateButtonReplyMessage?.selectedId;
+
+  if (typeof direct === 'string' && direct.trim()) {
+    return direct.trim();
+  }
+
+  const nestedCandidates: Array<RawEvolutionMessageContent | undefined> = [
+    msg.ephemeralMessage?.message,
+    msg.viewOnceMessage?.message,
+    msg.viewOnceMessageV2?.message,
+    msg.viewOnceMessageV2Extension?.message,
+    msg.documentWithCaptionMessage?.message,
+    msg.editedMessage?.message?.protocolMessage?.editedMessage,
+    msg.editedMessage?.message,
+  ];
+
+  for (const nested of nestedCandidates) {
+    const found = extractMessageText(nested, depth + 1);
+    if (found) return found;
+  }
+
+  return '';
+}
+
+function extractFirstMessageItem(
+  data: EvolutionWebhookPayload['data'],
+): RawEvolutionMessageItem | null {
+  if (!data) return null;
+  if (Array.isArray(data)) {
+    return data[0] ?? null;
+  }
+  if ('messages' in data && Array.isArray(data.messages)) {
+    return data.messages[0] ?? null;
+  }
+  return data as RawEvolutionMessageItem;
+}
+
+/**
+ * Resolves the customer's display/CRM phone digits and the exact Evolution API
+ * reply target, handling both standard `@s.whatsapp.net` JIDs and modern
+ * Baileys/Evolution v2 `@lid` JIDs (with `remoteJidAlt` / `senderPn`).
+ */
+function resolveSenderContact(
+  body: EvolutionWebhookPayload,
+  item: RawEvolutionMessageItem | null,
+): {
+  isGroup: boolean;
+  cleanPhone: string;
+  replyTarget: string;
+} {
+  const key = item?.key;
+  const primaryJid = (key?.remoteJid ?? '').trim();
+
+  if (
+    primaryJid.endsWith('@g.us') ||
+    primaryJid === 'status@broadcast' ||
+    primaryJid.endsWith('@broadcast') ||
+    primaryJid.endsWith('@newsletter')
+  ) {
+    return { isGroup: true, cleanPhone: '', replyTarget: '' };
+  }
+
+  if (body.phone?.trim()) {
+    const clean = body.phone.replace(/\D/g, '');
+    return { isGroup: false, cleanPhone: clean, replyTarget: clean };
+  }
+
+  const jidCandidates = [
+    key?.remoteJidAlt,
+    key?.senderPn,
+    key?.participantAlt,
+    key?.remoteJid,
+  ]
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .filter(Boolean);
+
+  // Prefer real phone JIDs (@s.whatsapp.net or @c.us) over @lid
+  const phoneJid = jidCandidates.find(
+    (jid) =>
+      jid.endsWith('@s.whatsapp.net') ||
+      jid.endsWith('@c.us') ||
+      /^\d{8,15}$/.test(jid),
+  );
+  if (phoneJid) {
+    const clean = phoneJid.replace(/@.*/, '').replace(/\D/g, '');
+    return { isGroup: false, cleanPhone: clean, replyTarget: clean };
+  }
+
+  // Fallback: @lid contact without remoteJidAlt — keep full @lid JID for reply
+  const lidJid = jidCandidates.find((jid) => jid.endsWith('@lid'));
+  if (lidJid) {
+    const digits = lidJid.replace(/@.*/, '').replace(/\D/g, '');
+    return { isGroup: false, cleanPhone: digits, replyTarget: lidJid };
+  }
+
+  return { isGroup: false, cleanPhone: '', replyTarget: '' };
 }
 
 export async function GET() {
@@ -69,10 +232,14 @@ export async function GET() {
     ok: true,
     endpoint: '/api/evolution/webhook',
     eventsSupported: ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'QRCODE_UPDATED'],
+    telemetry: getWebhookTelemetry(),
   });
 }
 
-export async function POST(request: NextRequest) {
+export async function handleEvolutionWebhookPost(
+  request: NextRequest,
+  forcedEvent?: string,
+) {
   try {
     const body = (await request.json()) as EvolutionWebhookPayload;
     const db = getDeliveryStore();
@@ -115,15 +282,36 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const eventName = (
-      body.event ?? (body.simulated ? 'MESSAGES_UPSERT' : '')
-    ).toUpperCase();
+    const eventName = normalizeEvolutionEventName(
+      body.event || forcedEvent || (body.simulated ? 'MESSAGES_UPSERT' : ''),
+    );
 
     if (eventName === 'CONNECTION_UPDATE') {
-      const state = body.data?.state?.toLowerCase();
+      const dataObj =
+        body.data && !Array.isArray(body.data)
+          ? (body.data as { state?: string; instance?: { state?: string } })
+          : null;
+      const state = (
+        dataObj?.state ||
+        dataObj?.instance?.state ||
+        ''
+      ).toLowerCase();
       if (state === 'open') db.store.evolution.connectionStatus = 'conectado';
       if (state === 'close') db.store.evolution.connectionStatus = 'desconectado';
       db.store.evolution.lastSyncAt = now;
+      persistDeliveryStore();
+      if (!body.simulated) {
+        recordWebhookTelemetry({
+          event: eventName,
+          outcome: `connection:${state || 'unknown'}`,
+        });
+      }
+      broadcastOrderEvent({
+        id: `evt-wa-conn-${Date.now()}`,
+        type: 'whatsapp:message',
+        timestamp: now,
+        evolution: db.store.evolution,
+      });
       return NextResponse.json({
         ok: true,
         connectionStatus: db.store.evolution.connectionStatus,
@@ -133,45 +321,91 @@ export async function POST(request: NextRequest) {
     if (eventName === 'QRCODE_UPDATED') {
       db.store.evolution.connectionStatus = 'aguardando_qr';
       db.store.evolution.lastSyncAt = now;
+      persistDeliveryStore();
+      if (!body.simulated) {
+        recordWebhookTelemetry({ event: eventName, outcome: 'qrcode_updated' });
+      }
       return NextResponse.json({ ok: true });
     }
 
+    // Ignore unrelated Evolution events (CHATS_UPDATE, PRESENCE_UPDATE, SEND_MESSAGE, etc.)
+    if (
+      !body.simulated &&
+      eventName &&
+      eventName !== 'MESSAGES_UPSERT' &&
+      eventName !== 'MESSAGES_SET'
+    ) {
+      recordWebhookTelemetry({
+        event: eventName,
+        outcome: `ignored_event:${eventName}`,
+      });
+      return NextResponse.json({ ok: true, ignored: `event:${eventName}` });
+    }
+
+    const msgItem = extractFirstMessageItem(body.data);
+
     // Handle MESSAGES_UPSERT (real Evolution API v2 payload OR local simulator)
-    const isFromMe = body.data?.key?.fromMe === true;
+    const isFromMe = msgItem?.key?.fromMe === true;
     if (isFromMe) {
+      if (!body.simulated) {
+        recordWebhookTelemetry({
+          event: eventName || 'MESSAGES_UPSERT',
+          outcome: 'ignored_from_me',
+        });
+      }
       return NextResponse.json({ ok: true, ignored: 'fromMe' });
     }
 
-    // Anti-ban guideline: never auto-reply in WhatsApp groups (@g.us)
-    const remoteJid = body.data?.key?.remoteJid ?? '';
-    if (remoteJid.endsWith('@g.us')) {
+    // Anti-ban guideline: never auto-reply in WhatsApp groups (@g.us) / broadcasts
+    const { isGroup, cleanPhone, replyTarget } = resolveSenderContact(
+      body,
+      msgItem,
+    );
+    if (isGroup) {
+      if (!body.simulated) {
+        recordWebhookTelemetry({
+          event: eventName || 'MESSAGES_UPSERT',
+          outcome: 'ignored_group',
+        });
+      }
       return NextResponse.json({ ok: true, ignored: 'group_message' });
     }
 
     // Anti-ban guideline: deduplicate repeated webhook deliveries by message ID
-    const messageId = body.data?.key?.id;
+    const messageId = msgItem?.key?.id;
     if (!body.simulated && isDuplicateMessageId(messageId)) {
       return NextResponse.json({ ok: true, ignored: 'duplicate_message' });
     }
 
-    const rawPhone = body.phone || remoteJid.replace(/@.*/, '') || '';
-    const cleanPhone = rawPhone.replace(/\D/g, '');
     const crmCustomer = findCustomerByPhone(db.customers, cleanPhone);
     const bodyName = body.customerName?.trim();
-    const pushName = body.data?.pushName?.trim();
+    const pushName = msgItem?.pushName?.trim();
     const customerName =
       crmCustomer?.name ||
       (bodyName && bodyName !== 'Cliente WhatsApp' ? bodyName : '') ||
       pushName ||
       'Cliente WhatsApp';
     const inboundText =
-      body.message?.trim() ||
-      body.data?.message?.conversation?.trim() ||
-      body.data?.message?.extendedTextMessage?.text?.trim() ||
-      '';
+      body.message?.trim() || extractMessageText(msgItem?.message);
 
     if (!cleanPhone || !inboundText) {
+      if (!body.simulated) {
+        recordWebhookTelemetry({
+          event: eventName || 'MESSAGES_UPSERT',
+          phone: cleanPhone || undefined,
+          outcome: 'ignored_empty_payload',
+        });
+      }
       return NextResponse.json({ ok: true, ignored: 'empty_payload' });
+    }
+
+    // If a real message arrived from Evolution API, WhatsApp is actively connected
+    if (!body.simulated) {
+      if (body.instance?.trim()) {
+        db.store.evolution.instanceName = body.instance.trim();
+      }
+      db.store.evolution.connectionStatus = 'conectado';
+      db.store.evolution.lastSyncAt = now;
     }
 
     const inboundLog = {
@@ -186,8 +420,23 @@ export async function POST(request: NextRequest) {
     };
 
     db.whatsappLogs = [inboundLog, ...db.whatsappLogs];
+    persistDeliveryStore();
 
     if (!db.store.evolution.autoReplyEnabled) {
+      if (!body.simulated) {
+        recordWebhookTelemetry({
+          event: eventName || 'MESSAGES_UPSERT',
+          phone: cleanPhone,
+          outcome: 'received_auto_reply_paused',
+        });
+      }
+      broadcastOrderEvent({
+        id: `evt-wa-msg-${Date.now()}`,
+        type: 'whatsapp:message',
+        timestamp: now,
+        whatsappLogs: [inboundLog],
+        evolution: db.store.evolution,
+      });
       return NextResponse.json({
         ok: true,
         inboundLog,
@@ -203,6 +452,20 @@ export async function POST(request: NextRequest) {
     });
 
     if (botRes.pausedForHuman) {
+      if (!body.simulated) {
+        recordWebhookTelemetry({
+          event: eventName || 'MESSAGES_UPSERT',
+          phone: cleanPhone,
+          outcome: 'paused_for_human',
+        });
+      }
+      broadcastOrderEvent({
+        id: `evt-wa-msg-${Date.now()}`,
+        type: 'whatsapp:message',
+        timestamp: now,
+        whatsappLogs: [inboundLog],
+        evolution: db.store.evolution,
+      });
       return NextResponse.json({
         ok: true,
         inboundLog,
@@ -218,14 +481,13 @@ export async function POST(request: NextRequest) {
     );
 
     let outboundStatus: 'enviada' | 'simulada' | 'erro' = 'simulada';
-    if (
-      !body.simulated &&
-      env.isConfigured &&
-      db.store.evolution.connectionStatus === 'conectado'
-    ) {
+    let sendError: string | undefined;
+    if (!body.simulated && env.isConfigured) {
+      const targetInstance =
+        body.instance?.trim() || db.store.evolution.instanceName;
       const sendRes = await sendEvolutionText(
-        db.store.evolution.instanceName,
-        cleanPhone,
+        targetInstance,
+        replyTarget || cleanPhone,
         botRes.reply,
         {
           delayMs: typingDelayMs,
@@ -233,6 +495,9 @@ export async function POST(request: NextRequest) {
         },
       );
       outboundStatus = sendRes.ok ? 'enviada' : 'erro';
+      if (!sendRes.ok) {
+        sendError = sendRes.error;
+      }
     }
 
     const outboundLog = {
@@ -256,6 +521,28 @@ export async function POST(request: NextRequest) {
     };
 
     db.whatsappLogs = [outboundLog, ...db.whatsappLogs];
+    persistDeliveryStore();
+
+    if (!body.simulated) {
+      recordWebhookTelemetry({
+        event: eventName || 'MESSAGES_UPSERT',
+        phone: cleanPhone,
+        outcome:
+          outboundStatus === 'enviada'
+            ? `replied_${botRes.engine}`
+            : sendError
+              ? `send_error:${sendError}`
+              : outboundStatus,
+      });
+    }
+
+    broadcastOrderEvent({
+      id: `evt-wa-msg-${Date.now()}`,
+      type: 'whatsapp:message',
+      timestamp: new Date().toISOString(),
+      whatsappLogs: [outboundLog, inboundLog],
+      evolution: db.store.evolution,
+    });
 
     if (botRes.createdOrder) {
       const created = botRes.createdOrder;
@@ -286,6 +573,7 @@ export async function POST(request: NextRequest) {
       outboundLog,
       reply: botRes.reply,
       engine: botRes.engine,
+      sendError,
       typingDelayMs,
       pausedForHuman: false,
       handoffTriggered: Boolean(botRes.handoffTriggered),
@@ -295,7 +583,9 @@ export async function POST(request: NextRequest) {
       ingredients: botRes.createdOrder ? db.ingredients : undefined,
       customers: botRes.createdOrder ? db.customers : undefined,
       loyaltyRewards: botRes.createdOrder ? db.loyaltyRewards : undefined,
-      loyaltyTransactions: botRes.createdOrder ? db.loyaltyTransactions : undefined,
+      loyaltyTransactions: botRes.createdOrder
+        ? db.loyaltyTransactions
+        : undefined,
       crmCustomer: crmCustomer ?? null,
       evolution: db.store.evolution,
     });
@@ -305,4 +595,8 @@ export async function POST(request: NextRequest) {
       { status: 400 },
     );
   }
+}
+
+export async function POST(request: NextRequest) {
+  return handleEvolutionWebhookPost(request);
 }

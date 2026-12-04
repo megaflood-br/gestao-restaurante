@@ -49,34 +49,88 @@ import {
   getHomeRouteLabel,
   getRoleDefinition,
 } from '@/lib/rbac';
-import { DigitalMenuSection } from '@/components/DigitalMenuSection';
-import { OrdersManagerSection } from '@/components/OrdersManagerSection';
+import dynamic from 'next/dynamic';
 import { KitchenPriorityAlertBar } from '@/components/KitchenPriorityAlertBar';
-import { WhatsappEvolutionSection } from '@/components/WhatsappEvolutionSection';
 import { useKitchenRealtime } from '@/lib/use-kitchen-realtime';
-import { CrmLoyaltySection } from '@/components/CrmLoyaltySection';
-import { CatalogCouponsSection } from '@/components/CatalogCouponsSection';
-import { StockTechnicalSheetSection } from '@/components/StockTechnicalSheetSection';
-import { CouriersReportsSection } from '@/components/CouriersReportsSection';
-import { CostsFinanceSection } from '@/components/CostsFinanceSection';
-import { FinancialReportsSection } from '@/components/FinancialReportsSection';
-import { UsersRolesSection } from '@/components/UsersRolesSection';
 import { PanelLoginScreen } from '@/components/PanelLoginScreen';
-import { KitchenWorkspaceShell } from '@/components/KitchenWorkspaceShell';
-import { ChecklistsSection } from '@/components/ChecklistsSection';
-import {
-  WasteControlSection,
-  type RegisterWastePayload,
-} from '@/components/WasteControlSection';
-import {
-  FuncionariosSection,
-  type AddEmployeeLedgerPayload,
-} from '@/components/FuncionariosSection';
-import {
-  SettingsSection,
-  type SettingsTabId,
-} from '@/components/SettingsSection';
+import type { RegisterWastePayload } from '@/components/WasteControlSection';
+import type { AddEmployeeLedgerPayload } from '@/components/FuncionariosSection';
+import type { SettingsTabId } from '@/components/SettingsSection';
 import type { OrderCreatedSideEffects } from '@/components/CartCheckoutDrawer';
+
+const sectionLoading = () => (
+  <div className="py-16 text-center text-xs text-slate-500 dark:text-slate-400">
+    Carregando módulo...
+  </div>
+);
+
+const DigitalMenuSection = dynamic(
+  () => import('@/components/DigitalMenuSection').then((m) => m.DigitalMenuSection),
+  { ssr: false, loading: sectionLoading },
+);
+const OrdersManagerSection = dynamic(
+  () => import('@/components/OrdersManagerSection').then((m) => m.OrdersManagerSection),
+  { ssr: false, loading: sectionLoading },
+);
+const WhatsappEvolutionSection = dynamic(
+  () =>
+    import('@/components/WhatsappEvolutionSection').then(
+      (m) => m.WhatsappEvolutionSection,
+    ),
+  { ssr: false, loading: sectionLoading },
+);
+const CrmLoyaltySection = dynamic(
+  () => import('@/components/CrmLoyaltySection').then((m) => m.CrmLoyaltySection),
+  { ssr: false, loading: sectionLoading },
+);
+const CatalogCouponsSection = dynamic(
+  () => import('@/components/CatalogCouponsSection').then((m) => m.CatalogCouponsSection),
+  { ssr: false, loading: sectionLoading },
+);
+const StockTechnicalSheetSection = dynamic(
+  () =>
+    import('@/components/StockTechnicalSheetSection').then(
+      (m) => m.StockTechnicalSheetSection,
+    ),
+  { ssr: false, loading: sectionLoading },
+);
+const CouriersReportsSection = dynamic(
+  () => import('@/components/CouriersReportsSection').then((m) => m.CouriersReportsSection),
+  { ssr: false, loading: sectionLoading },
+);
+const CostsFinanceSection = dynamic(
+  () => import('@/components/CostsFinanceSection').then((m) => m.CostsFinanceSection),
+  { ssr: false, loading: sectionLoading },
+);
+const FinancialReportsSection = dynamic(
+  () =>
+    import('@/components/FinancialReportsSection').then((m) => m.FinancialReportsSection),
+  { ssr: false, loading: sectionLoading },
+);
+const UsersRolesSection = dynamic(
+  () => import('@/components/UsersRolesSection').then((m) => m.UsersRolesSection),
+  { ssr: false, loading: sectionLoading },
+);
+const KitchenWorkspaceShell = dynamic(
+  () => import('@/components/KitchenWorkspaceShell').then((m) => m.KitchenWorkspaceShell),
+  { ssr: false, loading: sectionLoading },
+);
+const ChecklistsSection = dynamic(
+  () => import('@/components/ChecklistsSection').then((m) => m.ChecklistsSection),
+  { ssr: false, loading: sectionLoading },
+);
+const WasteControlSection = dynamic(
+  () => import('@/components/WasteControlSection').then((m) => m.WasteControlSection),
+  { ssr: false, loading: sectionLoading },
+);
+const FuncionariosSection = dynamic(
+  () => import('@/components/FuncionariosSection').then((m) => m.FuncionariosSection),
+  { ssr: false, loading: sectionLoading },
+);
+const SettingsSection = dynamic(
+  () => import('@/components/SettingsSection').then((m) => m.SettingsSection),
+  { ssr: false, loading: sectionLoading },
+);
 import type {
   AuthSessionResponse,
   AuthUserPublic,
@@ -798,7 +852,7 @@ export function DeliveryShell() {
     if (logs.length === 0) return;
     persistState((prev) => ({
       ...prev,
-      whatsappLogs: [...logs, ...prev.whatsappLogs],
+      whatsappLogs: dedupeById([...logs, ...prev.whatsappLogs]),
     }));
   };
 
@@ -1034,6 +1088,19 @@ export function DeliveryShell() {
     ordersSnapshot: state.orders,
     actorName: currentUser?.name || 'Gestão / Balcão',
     onOrderEvent: (event) => {
+      if (event.type === 'whatsapp:message') {
+        persistState((prev) => ({
+          ...prev,
+          whatsappLogs:
+            event.whatsappLogs && event.whatsappLogs.length > 0
+              ? dedupeById([...event.whatsappLogs, ...prev.whatsappLogs])
+              : prev.whatsappLogs,
+          store: event.evolution
+            ? { ...prev.store, evolution: event.evolution }
+            : prev.store,
+        }));
+        return;
+      }
       if (!event.order) return;
       const incoming = event.order;
       persistState((prev) => {

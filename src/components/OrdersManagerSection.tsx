@@ -9,6 +9,7 @@ import {
   List,
   Plus,
   Printer,
+  QrCode,
   Search,
   Volume2,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ import {
 } from '@/lib/formatters';
 import { ManualOrderModal } from '@/components/ManualOrderModal';
 import { OrderDetailDrawer } from '@/components/OrderDetailDrawer';
+import { KitchenQrScannerBar } from '@/components/KitchenQrScannerBar';
 import type { OrderCreatedSideEffects } from '@/components/CartCheckoutDrawer';
 import type {
   CrmCustomer,
@@ -91,6 +93,7 @@ export function OrdersManagerSection({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'todos' | OrderStatus>('todos');
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [dispatchCouriers, setDispatchCouriers] = useState<Record<string, string>>({});
@@ -209,6 +212,19 @@ export function OrdersManagerSection({
 
           <button
             type="button"
+            onClick={() => setScannerOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+              scannerOpen
+                ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{scannerOpen ? 'Ocultar Leitor QR' : 'Leitor QR Cozinha'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setManualOpen(true)}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg whitespace-nowrap"
           >
@@ -217,6 +233,16 @@ export function OrdersManagerSection({
           </button>
         </div>
       </div>
+
+      {scannerOpen && (
+        <KitchenQrScannerBar
+          compact
+          actorName="Expedição / Balcão"
+          onOrderScanned={() => {
+            // Realtime SSE channel automatically updates state.orders & whatsappLogs
+          }}
+        />
+      )}
 
       {/* Pending Visual Alert Strip */}
       {pendingCount > 0 && (

@@ -8,8 +8,43 @@ export interface EvolutionEnvConfig {
   isConfigured: boolean;
 }
 
+export interface WebhookTelemetry {
+  lastReceivedAt: string | null;
+  lastEvent: string | null;
+  lastPhone: string | null;
+  lastOutcome: string | null;
+  totalReceived: number;
+}
+
 declare global {
   var __evolutionLastDispatchAt: Record<string, number> | undefined;
+  var __evolutionWebhookTelemetry: WebhookTelemetry | undefined;
+}
+
+export function getWebhookTelemetry(): WebhookTelemetry {
+  if (!globalThis.__evolutionWebhookTelemetry) {
+    globalThis.__evolutionWebhookTelemetry = {
+      lastReceivedAt: null,
+      lastEvent: null,
+      lastPhone: null,
+      lastOutcome: null,
+      totalReceived: 0,
+    };
+  }
+  return globalThis.__evolutionWebhookTelemetry;
+}
+
+export function recordWebhookTelemetry(update: {
+  event: string;
+  phone?: string;
+  outcome: string;
+}) {
+  const t = getWebhookTelemetry();
+  t.lastReceivedAt = new Date().toISOString();
+  t.lastEvent = update.event;
+  if (update.phone) t.lastPhone = update.phone;
+  t.lastOutcome = update.outcome;
+  t.totalReceived += 1;
 }
 
 function getLastDispatchMap(): Record<string, number> {
@@ -25,7 +60,12 @@ function sleep(ms: number): Promise<void> {
 }
 
 export function formatWhatsAppNumber(number: string): string {
-  const cleanPhone = number.replace(/\D/g, '');
+  const trimmed = number.trim();
+  if (!trimmed) return '';
+  // Preserve WhatsApp @lid JIDs directly so Baileys / Evolution API v2 can route replies
+  if (trimmed.endsWith('@lid')) return trimmed;
+  const withoutJid = trimmed.replace(/@.*/, '');
+  const cleanPhone = withoutJid.replace(/\D/g, '');
   if (!cleanPhone) return '';
   return cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
 }
@@ -101,7 +141,7 @@ export function getEvolutionEnvConfig(): EvolutionEnvConfig {
 async function evolutionRequest<T>(
   path: string,
   options: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {},
-): Promise<{ ok: boolean; data?: T; error?: string }> {
+): Promise<{ ok: boolean; data?: T; error?: string; status?: number }> {
   const cfg = getEvolutionEnvConfig();
   if (!cfg.isConfigured) {
     return { ok: false, error: 'Evolution API não configurada no painel.' };
@@ -118,18 +158,26 @@ async function evolutionRequest<T>(
     });
 
     const data = (await res.json().catch(() => ({}))) as T & {
-      message?: string;
+      message?: string | string[];
       error?: string;
+      response?: { message?: string | string[] };
     };
 
     if (!res.ok) {
+      const rawMsg = data?.response?.message ?? data?.message ?? data?.error;
+      const errText = Array.isArray(rawMsg)
+        ? rawMsg.join('; ')
+        : typeof rawMsg === 'string'
+          ? rawMsg
+          : `HTTP ${res.status}`;
       return {
         ok: false,
-        error: data?.message || data?.error || `HTTP ${res.status}`,
+        status: res.status,
+        error: errText,
       };
     }
 
-    return { ok: true, data };
+    return { ok: true, status: res.status, data };
   } catch (err) {
     return {
       ok: false,
@@ -165,24 +213,102 @@ export async function connectEvolutionInstance(instanceName: string) {
 export async function fetchEvolutionConnectionState(instanceName: string) {
   return evolutionRequest<{
     instance?: { instanceName?: string; state?: string };
+    state?: string;
   }>(`/instance/connectionState/${encodeURIComponent(instanceName)}`, {
     method: 'GET',
   });
 }
 
+export interface EvolutionWebhookInfo {
+  enabled: boolean;
+  url: string;
+  byEvents: boolean;
+  events: string[];
+}
+
+export async function fetchEvolutionWebhook(
+  instanceName: string,
+): Promise<{ ok: boolean; webhook?: EvolutionWebhookInfo; error?: string }> {
+  const res = await evolutionRequest<{
+    enabled?: boolean;
+    url?: string;
+    webhookByEvents?: boolean;
+    byEvents?: boolean;
+    webhook_by_events?: boolean;
+    events?: string[];
+    webhook?: {
+      enabled?: boolean;
+      url?: string;
+      byEvents?: boolean;
+      webhookByEvents?: boolean;
+      events?: string[];
+    };
+  }>(`/webhook/find/${encodeURIComponent(instanceName)}`, {
+    method: 'GET',
+  });
+
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error };
+  }
+
+  const raw = res.data.webhook ?? res.data;
+  return {
+    ok: true,
+    webhook: {
+      enabled: Boolean(raw.enabled),
+      url: typeof raw.url === 'string' ? raw.url : '',
+      byEvents: Boolean(
+        raw.byEvents ??
+          raw.webhookByEvents ??
+          (res.data as { webhook_by_events?: boolean }).webhook_by_events,
+      ),
+      events: Array.isArray(raw.events) ? raw.events : [],
+    },
+  };
+}
+
+/**
+ * Registers the webhook on Evolution API v2 (nested `webhook` object),
+ * with automatic fallback to Evolution API v1 flat payload if rejected.
+ */
 export async function setEvolutionWebhook(
   instanceName: string,
   webhookUrl: string,
 ) {
-  return evolutionRequest('/webhook/set/' + encodeURIComponent(instanceName), {
+  const events = ['QRCODE_UPDATED', 'MESSAGES_UPSERT', 'CONNECTION_UPDATE'];
+  const encodedInstance = encodeURIComponent(instanceName);
+
+  // Evolution API v2 format (required since v2.0+)
+  const v2Res = await evolutionRequest(`/webhook/set/${encodedInstance}`, {
+    method: 'POST',
+    body: {
+      webhook: {
+        enabled: true,
+        url: webhookUrl,
+        byEvents: false,
+        base64: false,
+        events,
+      },
+    },
+  });
+
+  if (v2Res.ok) return v2Res;
+
+  // Fallback for Evolution API v1 or alternate v2.0 schemas (top-level fields)
+  const v1Res = await evolutionRequest(`/webhook/set/${encodedInstance}`, {
     method: 'POST',
     body: {
       enabled: true,
       url: webhookUrl,
+      webhookByEvents: false,
       webhook_by_events: false,
-      events: ['QRCODE_UPDATED', 'MESSAGES_UPSERT', 'CONNECTION_UPDATE'],
+      webhookBase64: false,
+      webhook_base64: false,
+      events,
     },
   });
+
+  return v1Res.ok ? v1Res : v2Res;
 }
 
 /**

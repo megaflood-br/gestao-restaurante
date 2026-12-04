@@ -2,9 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   Bot,
   CheckCheck,
+  Link2,
   MapPin,
   MessageSquare,
   Plus,
@@ -127,6 +129,13 @@ export function WhatsappEvolutionSection({
     evolutionConfigured: false,
   });
 
+  const [webhookStatus, setWebhookStatus] = useState<{
+    expectedWebhookUrl: string;
+    webhookMatchesApp: boolean;
+    remoteWebhook: { enabled: boolean; url: string; events: string[] } | null;
+    webhookCheckError: string | null;
+  } | null>(null);
+
   const [statusFeedback, setStatusFeedback] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [lastCreatedOrder, setLastCreatedOrder] = useState<Order | null>(null);
@@ -149,6 +158,13 @@ export function WhatsappEvolutionSection({
 
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const onAppendLogsRef = useRef(onAppendLogs);
+  const onUpdateEvolutionRef = useRef(onUpdateEvolution);
+
+  useEffect(() => {
+    onAppendLogsRef.current = onAppendLogs;
+    onUpdateEvolutionRef.current = onUpdateEvolution;
+  }, [onAppendLogs, onUpdateEvolution]);
 
   useEffect(() => {
     setAssistantName(evolution.assistantName || 'Brenda');
@@ -158,20 +174,74 @@ export function WhatsappEvolutionSection({
     setHumanHandoffEnabled(evolution.humanHandoffEnabled !== false);
   }, [evolution]);
 
+  const refreshEvolutionStatus = async () => {
+    try {
+      const res = await fetch('/api/evolution/instance');
+      const data = await res.json();
+      if (data?.envStatus) {
+        setEnvStatus({
+          openAiConfigured: Boolean(data.envStatus.openAiConfigured),
+          openAiModel: data.envStatus.openAiModel || 'gpt-4o-mini',
+          evolutionConfigured: Boolean(data.envStatus.evolutionConfigured),
+        });
+      }
+      if (data?.webhookStatus) {
+        setWebhookStatus(data.webhookStatus);
+      }
+      if (Array.isArray(data?.whatsappLogs) && data.whatsappLogs.length > 0) {
+        onAppendLogsRef.current(data.whatsappLogs);
+      }
+      if (data?.evolution) {
+        onUpdateEvolutionRef.current(data.evolution);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
-    fetch('/api/evolution/instance')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.envStatus) {
-          setEnvStatus({
-            openAiConfigured: Boolean(data.envStatus.openAiConfigured),
-            openAiModel: data.envStatus.openAiModel || 'gpt-4o-mini',
-            evolutionConfigured: Boolean(data.envStatus.evolutionConfigured),
-          });
-        }
-      })
-      .catch(() => {});
+    void refreshEvolutionStatus();
   }, []);
+
+  const handleActivateWebhookNow = async () => {
+    setBusyAction('webhook');
+    setStatusFeedback('');
+    try {
+      const targetUrl =
+        typeof window !== 'undefined' &&
+        !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(window.location.origin)
+          ? `${window.location.origin}/api/evolution/webhook`
+          : webhookStatus?.expectedWebhookUrl;
+      const res = await fetch('/api/evolution/instance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'configure_webhook',
+          instanceName: evolution.instanceName,
+          webhookUrl: targetUrl,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok: boolean;
+        webhookUrl?: string;
+        evolution?: EvolutionConfig;
+        error?: string;
+      };
+      if (data.ok) {
+        if (data.evolution) onUpdateEvolution(data.evolution);
+        setStatusFeedback(
+          `Webhook registrado com sucesso em ${data.webhookUrl || targetUrl}! Agora pode mandar "Oi" do seu celular.`,
+        );
+        await refreshEvolutionStatus();
+      } else {
+        setStatusFeedback(
+          data.error || 'Não foi possível registrar o webhook na Evolution API.',
+        );
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const handoffPhones = useMemo(
     () => evolution.humanHandoffPhones ?? [],
@@ -662,6 +732,40 @@ export function WhatsappEvolutionSection({
           </p>
         </div>
       </section>
+
+      {envStatus.evolutionConfigured &&
+        webhookStatus &&
+        !webhookStatus.webhookMatchesApp && (
+          <div className="px-4 py-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">
+                  Webhook de recebimento não está ativo nesta instância da Evolution API
+                </p>
+                <p className="text-amber-800/90 dark:text-amber-300/90">
+                  Sem o webhook ativo, mensagens enviadas do celular não chegam para a {displayName}.{' '}
+                  {webhookStatus.remoteWebhook?.url
+                    ? `URL atual na Evolution: ${webhookStatus.remoteWebhook.url}`
+                    : 'Nenhum webhook configurado no servidor Evolution.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleActivateWebhookNow}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                {busyAction === 'webhook'
+                  ? 'Registrando...'
+                  : 'Ativar Webhook Agora'}
+              </span>
+            </button>
+          </div>
+        )}
 
       {statusFeedback && (
         <div className="px-4 py-3 bg-brand-50 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 rounded-xl text-xs font-medium text-brand-900 dark:text-brand-200">
