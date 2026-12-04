@@ -7,7 +7,6 @@ import {
 import {
   calculateHumanTypingDelayMs,
   getEvolutionEnvConfig,
-  getWebhookTelemetry,
   recordWebhookTelemetry,
   sendEvolutionText,
 } from '@/lib/evolution-client';
@@ -43,7 +42,10 @@ interface RawEvolutionMessageContent {
   extendedTextMessage?: { text?: string };
   imageMessage?: { caption?: string };
   videoMessage?: { caption?: string };
-  documentMessage?: { caption?: string };
+  documentMessage?: { caption?: string; fileName?: string };
+  audioMessage?: { ptt?: boolean; seconds?: number };
+  stickerMessage?: Record<string, unknown>;
+  locationMessage?: { name?: string; address?: string };
   buttonsResponseMessage?: {
     selectedDisplayText?: string;
     selectedButtonId?: string;
@@ -55,6 +57,10 @@ interface RawEvolutionMessageContent {
   templateButtonReplyMessage?: {
     selectedDisplayText?: string;
     selectedId?: string;
+  };
+  interactiveResponseMessage?: {
+    body?: { text?: string };
+    nativeFlowResponseMessage?: { paramsJson?: string };
   };
   ephemeralMessage?: { message?: RawEvolutionMessageContent };
   viewOnceMessage?: { message?: RawEvolutionMessageContent };
@@ -78,8 +84,15 @@ interface RawEvolutionMessageItem {
     senderPn?: string;
     fromMe?: boolean;
   };
+  remoteJid?: string;
+  remoteJidAlt?: string;
+  senderPn?: string;
+  from?: string;
   pushName?: string;
-  message?: RawEvolutionMessageContent;
+  message?: RawEvolutionMessageContent | string;
+  text?: string;
+  body?: string;
+  content?: string;
   state?: string;
   status?: string;
   qrcode?: {
@@ -89,6 +102,7 @@ interface RawEvolutionMessageItem {
 
 interface EvolutionWebhookPayload {
   event?: string;
+  type?: string;
   instance?: string;
   sender?: string;
   simulated?: boolean;
@@ -113,10 +127,11 @@ function normalizeEvolutionEventName(raw?: string): string {
 }
 
 function extractMessageText(
-  msg?: RawEvolutionMessageContent,
+  msg?: RawEvolutionMessageContent | string,
   depth = 0,
 ): string {
   if (!msg || depth > 5) return '';
+  if (typeof msg === 'string') return msg.trim();
 
   const direct =
     msg.conversation ||
@@ -129,7 +144,8 @@ function extractMessageText(
     msg.listResponseMessage?.title ||
     msg.listResponseMessage?.singleSelectReply?.selectedRowId ||
     msg.templateButtonReplyMessage?.selectedDisplayText ||
-    msg.templateButtonReplyMessage?.selectedId;
+    msg.templateButtonReplyMessage?.selectedId ||
+    msg.interactiveResponseMessage?.body?.text;
 
   if (typeof direct === 'string' && direct.trim()) {
     return direct.trim();
@@ -150,26 +166,62 @@ function extractMessageText(
     if (found) return found;
   }
 
+  if (msg.audioMessage) {
+    return '[Áudio enviado pelo cliente no WhatsApp]';
+  }
+  if (msg.imageMessage) {
+    return '[Imagem enviada pelo cliente no WhatsApp]';
+  }
+  if (msg.videoMessage) {
+    return '[Vídeo enviado pelo cliente no WhatsApp]';
+  }
+  if (msg.documentMessage) {
+    return msg.documentMessage.fileName
+      ? `[Documento: ${msg.documentMessage.fileName}]`
+      : '[Documento enviado pelo cliente no WhatsApp]';
+  }
+  if (msg.locationMessage) {
+    const locParts = [msg.locationMessage.name, msg.locationMessage.address]
+      .filter(Boolean)
+      .join(' - ');
+    return locParts
+      ? `[Localização: ${locParts}]`
+      : '[Localização enviada pelo cliente no WhatsApp]';
+  }
+  if (msg.stickerMessage) {
+    return '[Figurinha enviada no WhatsApp]';
+  }
+
   return '';
 }
 
-function extractFirstMessageItem(
+function extractMessageItems(
   data: EvolutionWebhookPayload['data'],
-): RawEvolutionMessageItem | null {
-  if (!data) return null;
+): RawEvolutionMessageItem[] {
+  if (!data) return [];
   if (Array.isArray(data)) {
-    return data[0] ?? null;
+    return data.filter(Boolean);
   }
   if ('messages' in data && Array.isArray(data.messages)) {
-    return data.messages[0] ?? null;
+    return data.messages.filter(Boolean);
   }
-  return data as RawEvolutionMessageItem;
+  return [data as RawEvolutionMessageItem];
+}
+
+function pickPrimaryMessageItem(
+  data: EvolutionWebhookPayload['data'],
+): RawEvolutionMessageItem | null {
+  const items = extractMessageItems(data);
+  if (items.length === 0) return null;
+  // Prefer the first inbound message (fromMe !== true) when Evolution batches multiple items
+  const inbound = items.find((item) => item?.key?.fromMe !== true);
+  return inbound ?? items[0] ?? null;
 }
 
 /**
  * Resolves the customer's display/CRM phone digits and the exact Evolution API
- * reply target, handling both standard `@s.whatsapp.net` JIDs and modern
- * Baileys/Evolution v2 `@lid` JIDs (with `remoteJidAlt` / `senderPn`).
+ * reply target, handling standard `@s.whatsapp.net` JIDs (including `:device`
+ * suffixes) and modern Baileys/Evolution v2 `@lid` JIDs (`remoteJidAlt` / `senderPn`).
  */
 function resolveSenderContact(
   body: EvolutionWebhookPayload,
@@ -180,7 +232,7 @@ function resolveSenderContact(
   replyTarget: string;
 } {
   const key = item?.key;
-  const primaryJid = (key?.remoteJid ?? '').trim();
+  const primaryJid = (key?.remoteJid ?? item?.remoteJid ?? item?.from ?? '').trim();
 
   if (
     primaryJid.endsWith('@g.us') ||
@@ -200,7 +252,12 @@ function resolveSenderContact(
     key?.remoteJidAlt,
     key?.senderPn,
     key?.participantAlt,
+    item?.remoteJidAlt,
+    item?.senderPn,
     key?.remoteJid,
+    item?.remoteJid,
+    item?.from,
+    key?.participant,
   ]
     .map((v) => (typeof v === 'string' ? v.trim() : ''))
     .filter(Boolean);
@@ -210,17 +267,17 @@ function resolveSenderContact(
     (jid) =>
       jid.endsWith('@s.whatsapp.net') ||
       jid.endsWith('@c.us') ||
-      /^\d{8,15}$/.test(jid),
+      /^\d{8,15}(:\d+)?$/.test(jid),
   );
   if (phoneJid) {
-    const clean = phoneJid.replace(/@.*/, '').replace(/\D/g, '');
+    const clean = phoneJid.replace(/[:@].*/, '').replace(/\D/g, '');
     return { isGroup: false, cleanPhone: clean, replyTarget: clean };
   }
 
   // Fallback: @lid contact without remoteJidAlt — keep full @lid JID for reply
   const lidJid = jidCandidates.find((jid) => jid.endsWith('@lid'));
   if (lidJid) {
-    const digits = lidJid.replace(/@.*/, '').replace(/\D/g, '');
+    const digits = lidJid.replace(/[:@].*/, '').replace(/\D/g, '');
     return { isGroup: false, cleanPhone: digits, replyTarget: lidJid };
   }
 
@@ -232,7 +289,6 @@ export async function GET() {
     ok: true,
     endpoint: '/api/evolution/webhook',
     eventsSupported: ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'QRCODE_UPDATED'],
-    telemetry: getWebhookTelemetry(),
   });
 }
 
@@ -283,7 +339,10 @@ export async function handleEvolutionWebhookPost(
     }
 
     const eventName = normalizeEvolutionEventName(
-      body.event || forcedEvent || (body.simulated ? 'MESSAGES_UPSERT' : ''),
+      body.event ||
+        body.type ||
+        forcedEvent ||
+        (body.simulated ? 'MESSAGES_UPSERT' : ''),
     );
 
     if (eventName === 'CONNECTION_UPDATE') {
@@ -342,15 +401,19 @@ export async function handleEvolutionWebhookPost(
       return NextResponse.json({ ok: true, ignored: `event:${eventName}` });
     }
 
-    const msgItem = extractFirstMessageItem(body.data);
+    const msgItem = pickPrimaryMessageItem(body.data);
 
     // Handle MESSAGES_UPSERT (real Evolution API v2 payload OR local simulator)
     const isFromMe = msgItem?.key?.fromMe === true;
     if (isFromMe) {
       if (!body.simulated) {
+        const jid = msgItem?.key?.remoteJid || '';
         recordWebhookTelemetry({
           event: eventName || 'MESSAGES_UPSERT',
+          phone: jid ? jid.replace(/[:@].*/, '').replace(/\D/g, '') : undefined,
+          fromMe: true,
           outcome: 'ignored_from_me',
+          detail: 'Mensagem enviada pelo próprio número conectado (use outro celular para testar).',
         });
       }
       return NextResponse.json({ ok: true, ignored: 'fromMe' });
@@ -385,15 +448,28 @@ export async function handleEvolutionWebhookPost(
       (bodyName && bodyName !== 'Cliente WhatsApp' ? bodyName : '') ||
       pushName ||
       'Cliente WhatsApp';
-    const inboundText =
-      body.message?.trim() || extractMessageText(msgItem?.message);
+    const rawInboundText =
+      body.message?.trim() ||
+      extractMessageText(msgItem?.message) ||
+      msgItem?.text?.trim() ||
+      msgItem?.body?.trim() ||
+      msgItem?.content?.trim() ||
+      '';
+    const inboundText = rawInboundText.slice(0, 2000);
 
     if (!cleanPhone || !inboundText) {
       if (!body.simulated) {
+        const msgKeys =
+          msgItem?.message && typeof msgItem.message === 'object'
+            ? Object.keys(msgItem.message).slice(0, 5).join(', ')
+            : typeof msgItem?.message;
         recordWebhookTelemetry({
           event: eventName || 'MESSAGES_UPSERT',
           phone: cleanPhone || undefined,
           outcome: 'ignored_empty_payload',
+          detail: !cleanPhone
+            ? `Sem remetente (remoteJid=${msgItem?.key?.remoteJid || 'vazio'})`
+            : `Sem texto (chaves=${msgKeys || 'vazio'})`,
         });
       }
       return NextResponse.json({ ok: true, ignored: 'empty_payload' });
@@ -422,21 +498,24 @@ export async function handleEvolutionWebhookPost(
     db.whatsappLogs = [inboundLog, ...db.whatsappLogs];
     persistDeliveryStore();
 
+    // Immediately broadcast inbound message to connected admin screens before AI/typing delay
+    broadcastOrderEvent({
+      id: `evt-wa-in-${Date.now()}`,
+      type: 'whatsapp:message',
+      timestamp: now,
+      whatsappLogs: [inboundLog],
+      evolution: db.store.evolution,
+    });
+
     if (!db.store.evolution.autoReplyEnabled) {
       if (!body.simulated) {
         recordWebhookTelemetry({
           event: eventName || 'MESSAGES_UPSERT',
           phone: cleanPhone,
           outcome: 'received_auto_reply_paused',
+          detail: inboundText.slice(0, 80),
         });
       }
-      broadcastOrderEvent({
-        id: `evt-wa-msg-${Date.now()}`,
-        type: 'whatsapp:message',
-        timestamp: now,
-        whatsappLogs: [inboundLog],
-        evolution: db.store.evolution,
-      });
       return NextResponse.json({
         ok: true,
         inboundLog,
@@ -444,12 +523,33 @@ export async function handleEvolutionWebhookPost(
       });
     }
 
-    const botRes = await generateBrendiBotReply({
-      state: db,
-      phone: cleanPhone,
-      customerName,
-      userMessage: inboundText,
-    });
+    let botRes: Awaited<ReturnType<typeof generateBrendiBotReply>>;
+    try {
+      botRes = await generateBrendiBotReply({
+        state: db,
+        phone: cleanPhone,
+        customerName,
+        userMessage: inboundText,
+      });
+    } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : 'Erro interno ao gerar resposta IA';
+      if (!body.simulated) {
+        recordWebhookTelemetry({
+          event: eventName || 'MESSAGES_UPSERT',
+          phone: cleanPhone,
+          outcome: 'bot_error',
+          error: errMsg,
+          detail: errMsg,
+        });
+      }
+      return NextResponse.json({
+        ok: true,
+        inboundLog,
+        autoReplied: false,
+        sendError: errMsg,
+      });
+    }
 
     if (botRes.pausedForHuman) {
       if (!body.simulated) {
@@ -457,15 +557,9 @@ export async function handleEvolutionWebhookPost(
           event: eventName || 'MESSAGES_UPSERT',
           phone: cleanPhone,
           outcome: 'paused_for_human',
+          detail: 'Contato em transbordo humano (IA pausada para este número).',
         });
       }
-      broadcastOrderEvent({
-        id: `evt-wa-msg-${Date.now()}`,
-        type: 'whatsapp:message',
-        timestamp: now,
-        whatsappLogs: [inboundLog],
-        evolution: db.store.evolution,
-      });
       return NextResponse.json({
         ok: true,
         inboundLog,
@@ -531,13 +625,15 @@ export async function handleEvolutionWebhookPost(
           outboundStatus === 'enviada'
             ? `replied_${botRes.engine}`
             : sendError
-              ? `send_error:${sendError}`
+              ? `send_error`
               : outboundStatus,
+        error: sendError,
+        detail: sendError || inboundText.slice(0, 80),
       });
     }
 
     broadcastOrderEvent({
-      id: `evt-wa-msg-${Date.now()}`,
+      id: `evt-wa-out-${Date.now()}`,
       type: 'whatsapp:message',
       timestamp: new Date().toISOString(),
       whatsappLogs: [outboundLog, inboundLog],

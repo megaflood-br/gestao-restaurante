@@ -131,9 +131,31 @@ export function WhatsappEvolutionSection({
 
   const [webhookStatus, setWebhookStatus] = useState<{
     expectedWebhookUrl: string;
+    hasMessagesUpsert?: boolean;
     webhookMatchesApp: boolean;
-    remoteWebhook: { enabled: boolean; url: string; events: string[] } | null;
+    remoteWebhook: {
+      enabled: boolean;
+      url: string;
+      byEvents?: boolean;
+      events: string[];
+    } | null;
     webhookCheckError: string | null;
+    telemetry?: {
+      lastReceivedAt: string | null;
+      lastEvent: string | null;
+      lastPhone: string | null;
+      lastOutcome: string | null;
+      lastError?: string | null;
+      totalReceived: number;
+      recentEvents?: Array<{
+        at: string;
+        event: string;
+        phone?: string;
+        fromMe?: boolean;
+        outcome: string;
+        detail?: string;
+      }>;
+    };
   } | null>(null);
 
   const [statusFeedback, setStatusFeedback] = useState('');
@@ -176,7 +198,10 @@ export function WhatsappEvolutionSection({
 
   const refreshEvolutionStatus = async () => {
     try {
-      const res = await fetch('/api/evolution/instance');
+      const res = await authFetch('/api/evolution/instance', {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
       const data = await res.json();
       if (data?.envStatus) {
         setEnvStatus({
@@ -201,6 +226,12 @@ export function WhatsappEvolutionSection({
 
   useEffect(() => {
     void refreshEvolutionStatus();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshEvolutionStatus();
+      }
+    }, 8000);
+    return () => window.clearInterval(timer);
   }, []);
 
   const handleActivateWebhookNow = async () => {
@@ -212,7 +243,7 @@ export function WhatsappEvolutionSection({
         !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(window.location.origin)
           ? `${window.location.origin}/api/evolution/webhook`
           : webhookStatus?.expectedWebhookUrl;
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -225,12 +256,14 @@ export function WhatsappEvolutionSection({
         ok: boolean;
         webhookUrl?: string;
         evolution?: EvolutionConfig;
+        webhookStatus?: typeof webhookStatus;
         error?: string;
       };
       if (data.ok) {
         if (data.evolution) onUpdateEvolution(data.evolution);
+        if (data.webhookStatus) setWebhookStatus(data.webhookStatus);
         setStatusFeedback(
-          `Webhook registrado com sucesso em ${data.webhookUrl || targetUrl}! Agora pode mandar "Oi" do seu celular.`,
+          `Webhook registrado com sucesso em ${data.webhookUrl || targetUrl}! Agora envie "Oi" de OUTRO celular para testar a ${evolution.assistantName || 'Brenda'}.`,
         );
         await refreshEvolutionStatus();
       } else {
@@ -366,7 +399,7 @@ export function WhatsappEvolutionSection({
     setBusyAction('save');
     setStatusFeedback('');
     try {
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -493,7 +526,7 @@ export function WhatsappEvolutionSection({
     if (!textOverride) setComposerText('');
 
     try {
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -515,7 +548,7 @@ export function WhatsappEvolutionSection({
   const handleToggleHandoff = async (phone: string) => {
     setBusyAction('toggle_handoff');
     try {
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'toggle_handoff', phone }),
@@ -544,7 +577,7 @@ export function WhatsappEvolutionSection({
   const handleSendRecovery = async (phone: string, customerName: string) => {
     setBusyAction('send_recovery');
     try {
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -744,10 +777,12 @@ export function WhatsappEvolutionSection({
                   Webhook de recebimento não está ativo nesta instância da Evolution API
                 </p>
                 <p className="text-amber-800/90 dark:text-amber-300/90">
-                  Sem o webhook ativo, mensagens enviadas do celular não chegam para a {displayName}.{' '}
+                  Sem o evento <code className="font-mono-tabular">MESSAGES_UPSERT</code> apontando para este painel, mensagens do celular não chegam para a {displayName}.{' '}
                   {webhookStatus.remoteWebhook?.url
-                    ? `URL atual na Evolution: ${webhookStatus.remoteWebhook.url}`
-                    : 'Nenhum webhook configurado no servidor Evolution.'}
+                    ? `Na Evolution: ${webhookStatus.remoteWebhook.url} (${webhookStatus.remoteWebhook.enabled ? 'ativo' : 'desativado'} · eventos: ${webhookStatus.remoteWebhook.events.length > 0 ? webhookStatus.remoteWebhook.events.join(', ') : 'nenhum'}).`
+                    : webhookStatus.webhookCheckError
+                      ? `Erro ao consultar Evolution: ${webhookStatus.webhookCheckError}`
+                      : 'Nenhum webhook configurado no servidor Evolution.'}
                 </p>
               </div>
             </div>
@@ -763,6 +798,32 @@ export function WhatsappEvolutionSection({
                   ? 'Registrando...'
                   : 'Ativar Webhook Agora'}
               </span>
+            </button>
+          </div>
+        )}
+
+      {envStatus.evolutionConfigured &&
+        webhookStatus?.webhookMatchesApp &&
+        webhookStatus.telemetry &&
+        (webhookStatus.telemetry.lastOutcome === 'ignored_from_me' ||
+          webhookStatus.telemetry.lastOutcome === 'send_error' ||
+          webhookStatus.telemetry.lastOutcome === 'bot_error') && (
+          <div className="px-4 py-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span>
+                {webhookStatus.telemetry.lastOutcome === 'ignored_from_me'
+                  ? 'A última mensagem recebida pelo webhook veio do próprio WhatsApp conectado (fromMe). Para testar a IA, envie "Oi" a partir de outro celular.'
+                  : `Mensagem recebida, mas houve erro ao responder via Evolution API: ${webhookStatus.telemetry.lastError || webhookStatus.telemetry.lastOutcome}.`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void refreshEvolutionStatus()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-100 bg-white/80 dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+              <span>Atualizar</span>
             </button>
           </div>
         )}

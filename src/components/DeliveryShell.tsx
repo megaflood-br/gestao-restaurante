@@ -852,7 +852,9 @@ export function DeliveryShell() {
     if (logs.length === 0) return;
     persistState((prev) => ({
       ...prev,
-      whatsappLogs: dedupeById([...logs, ...prev.whatsappLogs]),
+      whatsappLogs: dedupeById([...logs, ...prev.whatsappLogs]).sort((a, b) =>
+        b.timestamp.localeCompare(a.timestamp),
+      ),
     }));
   };
 

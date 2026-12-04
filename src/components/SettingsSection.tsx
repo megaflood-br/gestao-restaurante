@@ -33,6 +33,7 @@ import {
   Users,
 } from 'lucide-react';
 import { formatCurrencyBRL, formatTimeBR } from '@/lib/formatters';
+import { authFetch } from '@/lib/auth-client';
 import { readAndCompressImage } from '@/lib/image-upload';
 import {
   BRAZIL_UFS,
@@ -517,9 +518,23 @@ export function SettingsSection({
   );
   const [webhookStatus, setWebhookStatus] = useState<{
     expectedWebhookUrl: string;
+    hasMessagesUpsert?: boolean;
     webhookMatchesApp: boolean;
-    remoteWebhook: { enabled: boolean; url: string; events: string[] } | null;
-    telemetry?: { lastReceivedAt: string | null; lastEvent: string | null; lastOutcome: string | null };
+    remoteWebhook: {
+      enabled: boolean;
+      url: string;
+      byEvents?: boolean;
+      events: string[];
+    } | null;
+    webhookCheckError?: string | null;
+    telemetry?: {
+      lastReceivedAt: string | null;
+      lastEvent: string | null;
+      lastPhone: string | null;
+      lastOutcome: string | null;
+      lastError?: string | null;
+      totalReceived: number;
+    };
   } | null>(null);
 
   useEffect(() => {
@@ -562,7 +577,7 @@ export function SettingsSection({
   }, [evolution]);
 
   const refreshEvolutionInstanceStatus = () => {
-    fetch('/api/evolution/instance')
+    authFetch('/api/evolution/instance', { cache: 'no-store' })
       .then((res) => res.json())
       .then((data) => {
         if (data?.envStatus) {
@@ -969,7 +984,7 @@ export function SettingsSection({
     setBusyAction('update_config');
     setFeedback(null);
     try {
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1023,7 +1038,7 @@ export function SettingsSection({
       webhookUrlInput.trim() ||
       (origin ? `${origin}/api/evolution/webhook` : '');
     try {
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1089,7 +1104,7 @@ export function SettingsSection({
     setBusyAction('remove_opt_out');
     setFeedback(null);
     try {
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'remove_opt_out', phone: targetPhone }),
@@ -1122,7 +1137,7 @@ export function SettingsSection({
     setBusyAction('save_api_credentials');
     setFeedback(null);
     try {
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1168,7 +1183,7 @@ export function SettingsSection({
     setBusyAction(target);
     setFeedback(null);
     try {
-      const res = await fetch('/api/evolution/instance', {
+      const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: target }),
@@ -3135,19 +3150,30 @@ export function SettingsSection({
                       className="w-full px-3 py-2 text-xs font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200"
                     />
                     {envStatus.evolutionConfigured && webhookStatus && (
-                      <p
-                        className={`mt-1 text-[11px] ${
-                          webhookStatus.webhookMatchesApp
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-400'
-                        }`}
-                      >
-                        {webhookStatus.webhookMatchesApp
-                          ? `Ativo na Evolution (${webhookStatus.remoteWebhook?.url})`
-                          : webhookStatus.remoteWebhook?.url
-                            ? `Na Evolution está: ${webhookStatus.remoteWebhook.url} (${webhookStatus.remoteWebhook.enabled ? 'ativo' : 'desativado'}) — clique em "Registrar Webhook"`
-                            : 'Ainda não registrado na Evolution — clique em "Registrar Webhook"'}
-                      </p>
+                      <div className="mt-1.5 space-y-1 text-[11px]">
+                        <p
+                          className={
+                            webhookStatus.webhookMatchesApp
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }
+                        >
+                          {webhookStatus.webhookMatchesApp
+                            ? `Ativo na Evolution (${webhookStatus.remoteWebhook?.url}) · eventos: ${webhookStatus.remoteWebhook?.events.join(', ')}`
+                            : webhookStatus.remoteWebhook?.url
+                              ? `Na Evolution: ${webhookStatus.remoteWebhook.url} (${webhookStatus.remoteWebhook.enabled ? 'ativo' : 'desativado'} · eventos: ${webhookStatus.remoteWebhook.events.length > 0 ? webhookStatus.remoteWebhook.events.join(', ') : 'nenhum'}) — clique em "Registrar Webhook"`
+                              : webhookStatus.webhookCheckError
+                                ? `Falha ao consultar Evolution: ${webhookStatus.webhookCheckError}`
+                                : 'Ainda não registrado na Evolution — clique em "Registrar Webhook"'}
+                        </p>
+                        {webhookStatus.telemetry && (
+                          <p className="text-slate-500 dark:text-slate-400">
+                            {webhookStatus.telemetry.totalReceived > 0
+                              ? `Recebidos neste servidor: ${webhookStatus.telemetry.totalReceived} · último: ${webhookStatus.telemetry.lastEvent || '-'} (${webhookStatus.telemetry.lastOutcome || '-'})${webhookStatus.telemetry.lastReceivedAt ? ` às ${formatTimeBR(webhookStatus.telemetry.lastReceivedAt)}` : ''}`
+                              : 'Nenhum evento recebido da Evolution ainda. Se a Evolution rodar na mesma VPS em Docker e não alcançar o domínio HTTPS, teste registrar com http://172.17.0.1:3000/api/evolution/webhook ou http://127.0.0.1:3000/api/evolution/webhook.'}
+                          </p>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

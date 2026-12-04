@@ -22,6 +22,7 @@ import {
 import { formatCurrencyBRL } from '@/lib/formatters';
 import { getOpenAiRuntimeConfig } from '@/lib/whatsapp-bot';
 import { broadcastOrderEvent } from '@/lib/realtime-bus';
+import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
 import type { BotTone, EvolutionTemplates } from '@/types/delivery';
 
 function isLocalhostUrl(url: string): boolean {
@@ -76,9 +77,13 @@ function resolvePublicAppOrigin(request: NextRequest): string {
 function resolveFullWebhookUrl(
   request: NextRequest,
   explicitWebhookUrl?: string,
+  allowExplicitLocal = false,
 ): string {
   const trimmed = (explicitWebhookUrl ?? '').trim();
-  if (/^https?:\/\//i.test(trimmed) && !isLocalhostUrl(trimmed)) {
+  if (
+    /^https?:\/\//i.test(trimmed) &&
+    (allowExplicitLocal || !isLocalhostUrl(trimmed))
+  ) {
     return trimmed.replace(/\/+$/, '');
   }
   const origin = resolvePublicAppOrigin(request);
@@ -103,7 +108,49 @@ function buildEnvStatusPayload() {
   };
 }
 
+function evaluateWebhookMatch(
+  remoteWebhook: EvolutionWebhookInfo | null,
+  expectedWebhookUrl: string,
+): { hasMessagesUpsert: boolean; webhookMatchesApp: boolean } {
+  const normalizedRemoteUrl = (remoteWebhook?.url || '').replace(/\/+$/, '');
+  const normalizedExpectedUrl = expectedWebhookUrl.replace(/\/+$/, '');
+  const hasMessagesUpsert = Boolean(
+    remoteWebhook &&
+      Array.isArray(remoteWebhook.events) &&
+      remoteWebhook.events.some(
+        (ev) => ev.toUpperCase().replace(/[.-]/g, '_') === 'MESSAGES_UPSERT',
+      ),
+  );
+  const urlPointsToEndpoint = Boolean(
+    normalizedRemoteUrl &&
+      (normalizedRemoteUrl === normalizedExpectedUrl ||
+        normalizedRemoteUrl.endsWith('/api/evolution/webhook')),
+  );
+  const webhookMatchesApp = Boolean(
+    remoteWebhook?.enabled && urlPointsToEndpoint && hasMessagesUpsert,
+  );
+  return { hasMessagesUpsert, webhookMatchesApp };
+}
+
 export async function GET(request: NextRequest) {
+  const { user } = authenticateRequest(request);
+  if (!user) {
+    return NextResponse.json(
+      { ok: false, error: 'Sessão expirada. Faça login novamente.' },
+      { status: 401 },
+    );
+  }
+  const allowedModules = getRolePolicy(user.role).allowedModules;
+  if (
+    !allowedModules.includes('atendimento') &&
+    !allowedModules.includes('configuracoes')
+  ) {
+    return NextResponse.json(
+      { ok: false, error: 'Sem permissão para consultar o WhatsApp.' },
+      { status: 403 },
+    );
+  }
+
   const db = getDeliveryStore();
   const env = getEvolutionEnvConfig();
   const expectedWebhookUrl = resolveFullWebhookUrl(request);
@@ -140,21 +187,9 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const normalizedRemoteUrl = (remoteWebhook?.url || '').replace(/\/+$/, '');
-  const normalizedExpectedUrl = expectedWebhookUrl.replace(/\/+$/, '');
-  const hasMessagesUpsert =
-    !remoteWebhook ||
-    remoteWebhook.events.length === 0 ||
-    remoteWebhook.events.some(
-      (ev) => ev.toUpperCase().replace(/[.-]/g, '_') === 'MESSAGES_UPSERT',
-    );
-  const webhookMatchesApp = Boolean(
-    remoteWebhook?.enabled &&
-      normalizedRemoteUrl &&
-      !isLocalhostUrl(normalizedRemoteUrl) &&
-      (normalizedRemoteUrl === normalizedExpectedUrl ||
-        normalizedRemoteUrl.endsWith('/api/evolution/webhook')) &&
-      hasMessagesUpsert,
+  const { hasMessagesUpsert, webhookMatchesApp } = evaluateWebhookMatch(
+    remoteWebhook,
+    expectedWebhookUrl,
   );
 
   return NextResponse.json({
@@ -165,6 +200,7 @@ export async function GET(request: NextRequest) {
     webhookStatus: {
       expectedWebhookUrl,
       remoteWebhook,
+      hasMessagesUpsert,
       webhookMatchesApp,
       webhookCheckError,
       telemetry: getWebhookTelemetry(),
@@ -174,6 +210,23 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const { user } = authenticateRequest(request);
+    if (!user) {
+      return NextResponse.json(
+        { ok: false, error: 'Sessão expirada. Faça login novamente.' },
+        { status: 401 },
+      );
+    }
+    const allowedModules = getRolePolicy(user.role).allowedModules;
+    if (
+      !allowedModules.includes('atendimento') &&
+      !allowedModules.includes('configuracoes')
+    ) {
+      return NextResponse.json(
+        { ok: false, error: 'Sem permissão para gerenciar o WhatsApp.' },
+        { status: 403 },
+      );
+    }
     const body = (await request.json()) as {
       action:
         | 'connect'
@@ -229,6 +282,12 @@ export async function POST(request: NextRequest) {
     const instanceName = db.store.evolution.instanceName;
 
     if (body.action === 'save_api_credentials') {
+      if (!allowedModules.includes('configuracoes')) {
+        return NextResponse.json(
+          { ok: false, error: 'Apenas administradores podem alterar credenciais de API.' },
+          { status: 403 },
+        );
+      }
       updateRuntimeApiCredentials({
         evolutionApiUrl: body.evolutionApiUrl,
         evolutionApiKey: body.evolutionApiKey,
@@ -423,10 +482,11 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === 'configure_webhook') {
-      const fullWebhookUrl = resolveFullWebhookUrl(request, body.webhookUrl);
+      const fullWebhookUrl = resolveFullWebhookUrl(request, body.webhookUrl, true);
       db.store.evolution.webhookUrl = fullWebhookUrl;
       db.store.evolution.lastSyncAt = now;
 
+      let verifiedWebhook: EvolutionWebhookInfo | null = null;
       if (env.isConfigured) {
         const res = await setEvolutionWebhook(instanceName, fullWebhookUrl);
         if (!res.ok) {
@@ -438,13 +498,31 @@ export async function POST(request: NextRequest) {
             { status: 400 },
           );
         }
+        const verify = await fetchEvolutionWebhook(instanceName);
+        if (verify.ok && verify.webhook) {
+          verifiedWebhook = verify.webhook;
+        }
       }
 
       persistDeliveryStore();
+      const { hasMessagesUpsert, webhookMatchesApp } = evaluateWebhookMatch(
+        verifiedWebhook,
+        fullWebhookUrl,
+      );
       return NextResponse.json({
         ok: true,
         webhookUrl: fullWebhookUrl,
         evolution: db.store.evolution,
+        webhookStatus: verifiedWebhook
+          ? {
+              expectedWebhookUrl: fullWebhookUrl,
+              remoteWebhook: verifiedWebhook,
+              hasMessagesUpsert,
+              webhookMatchesApp,
+              webhookCheckError: null,
+              telemetry: getWebhookTelemetry(),
+            }
+          : undefined,
       });
     }
 

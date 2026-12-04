@@ -8,12 +8,23 @@ export interface EvolutionEnvConfig {
   isConfigured: boolean;
 }
 
+export interface WebhookTelemetryEvent {
+  at: string;
+  event: string;
+  phone?: string;
+  fromMe?: boolean;
+  outcome: string;
+  detail?: string;
+}
+
 export interface WebhookTelemetry {
   lastReceivedAt: string | null;
   lastEvent: string | null;
   lastPhone: string | null;
   lastOutcome: string | null;
+  lastError: string | null;
   totalReceived: number;
+  recentEvents: WebhookTelemetryEvent[];
 }
 
 declare global {
@@ -28,8 +39,13 @@ export function getWebhookTelemetry(): WebhookTelemetry {
       lastEvent: null,
       lastPhone: null,
       lastOutcome: null,
+      lastError: null,
       totalReceived: 0,
+      recentEvents: [],
     };
+  }
+  if (!Array.isArray(globalThis.__evolutionWebhookTelemetry.recentEvents)) {
+    globalThis.__evolutionWebhookTelemetry.recentEvents = [];
   }
   return globalThis.__evolutionWebhookTelemetry;
 }
@@ -37,14 +53,30 @@ export function getWebhookTelemetry(): WebhookTelemetry {
 export function recordWebhookTelemetry(update: {
   event: string;
   phone?: string;
+  fromMe?: boolean;
   outcome: string;
+  detail?: string;
+  error?: string;
 }) {
   const t = getWebhookTelemetry();
-  t.lastReceivedAt = new Date().toISOString();
+  const at = new Date().toISOString();
+  t.lastReceivedAt = at;
   t.lastEvent = update.event;
   if (update.phone) t.lastPhone = update.phone;
   t.lastOutcome = update.outcome;
+  if (update.error) t.lastError = update.error.slice(0, 220);
   t.totalReceived += 1;
+  t.recentEvents = [
+    {
+      at,
+      event: update.event,
+      phone: update.phone,
+      fromMe: update.fromMe,
+      outcome: update.outcome,
+      detail: update.detail?.slice(0, 140),
+    },
+    ...t.recentEvents,
+  ].slice(0, 12);
 }
 
 function getLastDispatchMap(): Record<string, number> {
@@ -64,7 +96,8 @@ export function formatWhatsAppNumber(number: string): string {
   if (!trimmed) return '';
   // Preserve WhatsApp @lid JIDs directly so Baileys / Evolution API v2 can route replies
   if (trimmed.endsWith('@lid')) return trimmed;
-  const withoutJid = trimmed.replace(/@.*/, '');
+  // Strip device suffix (e.g. 5511987395195:12@s.whatsapp.net) and domain before extracting digits
+  const withoutJid = trimmed.replace(/[:@].*/, '');
   const cleanPhone = withoutJid.replace(/\D/g, '');
   if (!cleanPhone) return '';
   return cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
@@ -229,21 +262,20 @@ export interface EvolutionWebhookInfo {
 export async function fetchEvolutionWebhook(
   instanceName: string,
 ): Promise<{ ok: boolean; webhook?: EvolutionWebhookInfo; error?: string }> {
-  const res = await evolutionRequest<{
+  interface RawWebhookShape {
     enabled?: boolean;
     url?: string;
     webhookByEvents?: boolean;
     byEvents?: boolean;
     webhook_by_events?: boolean;
-    events?: string[];
-    webhook?: {
-      enabled?: boolean;
-      url?: string;
-      byEvents?: boolean;
-      webhookByEvents?: boolean;
-      events?: string[];
-    };
-  }>(`/webhook/find/${encodeURIComponent(instanceName)}`, {
+    events?: unknown;
+  }
+  const res = await evolutionRequest<
+    RawWebhookShape & {
+      webhook?: RawWebhookShape;
+      Webhook?: RawWebhookShape;
+    }
+  >(`/webhook/find/${encodeURIComponent(instanceName)}`, {
     method: 'GET',
   });
 
@@ -251,25 +283,30 @@ export async function fetchEvolutionWebhook(
     return { ok: false, error: res.error };
   }
 
-  const raw = res.data.webhook ?? res.data;
+  const raw: RawWebhookShape =
+    res.data.webhook ?? res.data.Webhook ?? res.data;
+  const rawEvents = Array.isArray(raw.events)
+    ? raw.events
+        .map((ev) => (typeof ev === 'string' ? ev.trim() : ''))
+        .filter(Boolean)
+    : [];
+
   return {
     ok: true,
     webhook: {
       enabled: Boolean(raw.enabled),
-      url: typeof raw.url === 'string' ? raw.url : '',
+      url: typeof raw.url === 'string' ? raw.url.trim() : '',
       byEvents: Boolean(
-        raw.byEvents ??
-          raw.webhookByEvents ??
-          (res.data as { webhook_by_events?: boolean }).webhook_by_events,
+        raw.byEvents ?? raw.webhookByEvents ?? raw.webhook_by_events,
       ),
-      events: Array.isArray(raw.events) ? raw.events : [],
+      events: rawEvents,
     },
   };
 }
 
 /**
  * Registers the webhook on Evolution API v2 (nested `webhook` object),
- * with automatic fallback to Evolution API v1 flat payload if rejected.
+ * with automatic fallbacks for alternate v2 schemas (`webhookByEvents`) and v1 flat payloads.
  */
 export async function setEvolutionWebhook(
   instanceName: string,
@@ -278,7 +315,7 @@ export async function setEvolutionWebhook(
   const events = ['QRCODE_UPDATED', 'MESSAGES_UPSERT', 'CONNECTION_UPDATE'];
   const encodedInstance = encodeURIComponent(instanceName);
 
-  // Evolution API v2 format (required since v2.0+)
+  // Evolution API v2 canonical format (v2.1+)
   const v2Res = await evolutionRequest(`/webhook/set/${encodedInstance}`, {
     method: 'POST',
     body: {
@@ -294,7 +331,23 @@ export async function setEvolutionWebhook(
 
   if (v2Res.ok) return v2Res;
 
-  // Fallback for Evolution API v1 or alternate v2.0 schemas (top-level fields)
+  // Alternate Evolution API v2 schema using webhookByEvents/webhookBase64 inside `webhook`
+  const v2AltRes = await evolutionRequest(`/webhook/set/${encodedInstance}`, {
+    method: 'POST',
+    body: {
+      webhook: {
+        enabled: true,
+        url: webhookUrl,
+        webhookByEvents: false,
+        webhookBase64: false,
+        events,
+      },
+    },
+  });
+
+  if (v2AltRes.ok) return v2AltRes;
+
+  // Fallback for Evolution API v1 or flat v2.0 schemas (top-level fields)
   const v1Res = await evolutionRequest(`/webhook/set/${encodedInstance}`, {
     method: 'POST',
     body: {
