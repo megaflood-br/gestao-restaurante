@@ -390,7 +390,7 @@ export function DigitalMenuSection({
         </div>
       </div>
 
-      {/* Uniform 3-Column Dish Grid */}
+      {/* Readable 2-Column Dish Grid with Compact Thumbnails */}
       {filteredItems.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl py-14 px-6 text-center space-y-3">
           <div>
@@ -414,7 +414,7 @@ export function DigitalMenuSection({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
           {filteredItems.map((item) => {
             const effectivePrice = item.promoPrice ?? item.price;
             const imgBroken = failedImages[item.image] || !item.image;
@@ -424,37 +424,32 @@ export function DigitalMenuSection({
             );
             const restrictedDays = normalizeMenuItemDays(item.availableDays);
             const canOrderNow = item.available && availableToday;
+            const optionsPreview = item.addonGroups
+              .map((group) => {
+                const activeOpts = group.options
+                  .filter((o) => o.available)
+                  .map((o) => o.name);
+                if (activeOpts.length === 0) return null;
+                return `${group.title}: ${activeOpts.slice(0, 3).join(', ')}${activeOpts.length > 3 ? '…' : ''}`;
+              })
+              .filter(Boolean)
+              .slice(0, 2)
+              .join(' · ');
+
             return (
               <article
                 key={item.id}
-                className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col transition-transform duration-150 ${
-                  canOrderNow ? 'hover:-translate-y-0.5' : 'opacity-75'
+                onClick={() => {
+                  if (canOrderNow) setCustomizingItem(item);
+                }}
+                className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-150 ${
+                  canOrderNow
+                    ? 'cursor-pointer hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-slate-700'
+                    : 'opacity-75'
                 }`}
               >
-                <div className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden relative">
-                  {imgBroken ? (
-                    <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 p-4 text-center">
-                      <UtensilsCrossed className="w-8 h-8 mb-2" aria-hidden="true" />
-                      <span className="text-xs font-medium">{item.name}</span>
-                    </div>
-                  ) : (
-                    <img
-                      src={item.image}
-                      alt={item.name}
-                      referrerPolicy="no-referrer"
-                      onError={() =>
-                        setFailedImages((prev) => ({
-                          ...prev,
-                          [item.image]: true,
-                        }))
-                      }
-                      className="w-full h-full object-cover"
-                    />
-                  )}
-                </div>
-
-                <div className="p-5 flex-1 flex flex-col justify-between gap-4">
-                  <div>
+                <div className="flex items-start gap-4">
+                  <div className="flex-1 min-w-0 space-y-1.5">
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       Prep. ~{item.prepMinutes} min · {item.serves}
                       {restrictedDays && (
@@ -464,39 +459,71 @@ export function DigitalMenuSection({
                         </span>
                       )}
                     </p>
-                    <h2 className="mt-1 text-base font-semibold text-slate-900 dark:text-white">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
                       {item.name}
                     </h2>
-                    <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
                       {item.description}
                     </p>
+                    {optionsPreview && (
+                      <p className="pt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {optionsPreview}
+                      </p>
+                    )}
                   </div>
 
-                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                    <div className="flex items-baseline gap-2 font-mono-tabular">
-                      <span className="text-base font-bold text-slate-900 dark:text-white">
-                        {formatCurrencyBRL(effectivePrice)}
+                  <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 border border-slate-200/70 dark:border-slate-800">
+                    {imgBroken ? (
+                      <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 p-2 text-center">
+                        <UtensilsCrossed className="w-6 h-6 mb-1" aria-hidden="true" />
+                        <span className="text-[11px] font-medium line-clamp-2">{item.name}</span>
+                      </div>
+                    ) : (
+                      <img
+                        src={item.image}
+                        alt={item.name}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedImages((prev) => ({
+                            ...prev,
+                            [item.image]: true,
+                          }))
+                        }
+                        className="w-full h-full object-cover block"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                  <div className="flex items-baseline gap-2 font-mono-tabular">
+                    <span className="text-base font-bold text-slate-900 dark:text-white">
+                      {formatCurrencyBRL(effectivePrice)}
+                    </span>
+                    {item.promoPrice && (
+                      <span className="text-xs line-through text-slate-400">
+                        {formatCurrencyBRL(item.price)}
                       </span>
-                      {item.promoPrice && (
-                        <span className="text-xs line-through text-slate-400">
-                          {formatCurrencyBRL(item.price)}
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={!canOrderNow}
-                      onClick={() => setCustomizingItem(item)}
-                      className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-colors disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-600 dark:disabled:text-slate-400 whitespace-nowrap shrink-0"
-                    >
-                      {!availableToday
-                        ? `Somente ${formatMenuItemDaysLabel(restrictedDays)}`
-                        : item.available
-                          ? 'Adicionar'
-                          : 'Esgotado'}
-                    </button>
+                    )}
                   </div>
+
+                  <button
+                    type="button"
+                    disabled={!canOrderNow}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCustomizingItem(item);
+                    }}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-colors disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-600 dark:disabled:text-slate-400 whitespace-nowrap shrink-0"
+                  >
+                    {!availableToday
+                      ? `Somente ${formatMenuItemDaysLabel(restrictedDays)}`
+                      : item.available
+                        ? item.addonGroups.length > 0
+                          ? 'Escolher opções'
+                          : 'Adicionar'
+                        : 'Esgotado'}
+                  </button>
                 </div>
               </article>
             );
