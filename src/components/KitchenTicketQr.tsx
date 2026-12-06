@@ -63,7 +63,11 @@ export function KitchenTicketQr({ order, size = 148 }: KitchenTicketQrProps) {
       </div>
       <p className="text-[10px] font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
         PEDIDO #{order.orderNumber} ·{' '}
-        {order.deliveryMode === 'entrega' ? 'CHAMAR MOTOBOY' : 'BALCÃO'}
+        {order.deliveryMode === 'entrega'
+          ? 'CHAMAR MOTOBOY'
+          : order.deliveryMode === 'salao'
+            ? 'SALÃO / MESA'
+            : 'BALCÃO'}
       </p>
       <p className="text-[9px] font-mono-tabular text-slate-500 dark:text-slate-400">
         {payload}

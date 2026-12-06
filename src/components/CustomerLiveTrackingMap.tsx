@@ -388,7 +388,10 @@ export function CustomerLiveTrackingMap({
   }
 
   const order = tracking.order;
-  const steps = order.deliveryMode === 'retirada' ? PICKUP_STEPS : DELIVERY_STEPS;
+  const steps =
+    order.deliveryMode === 'retirada' || order.deliveryMode === 'salao'
+      ? PICKUP_STEPS
+      : DELIVERY_STEPS;
   const currentStepIdx = steps.findIndex((s) => s.status === order.status);
 
   // Live remaining distance & ETA estimate when moto GPS is active

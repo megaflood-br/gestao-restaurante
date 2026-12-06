@@ -497,7 +497,7 @@ export function buildFinancialReportsData(
 
   const totalWindowOrdersRev = windowOrders.reduce((sum, o) => sum + o.total, 0);
 
-  const channelList: OrderSource[] = ['cardapio', 'whatsapp', 'balcao'];
+  const channelList: OrderSource[] = ['cardapio', 'whatsapp', 'balcao', 'salao'];
   const channelMix: ChannelMixPoint[] = channelList.map((source) => {
     const matching = windowOrders.filter((o) => o.source === source);
     const revenue = round2(matching.reduce((sum, o) => sum + o.total, 0));

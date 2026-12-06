@@ -1037,7 +1037,11 @@ export function KitchenWorkspaceShell({
                                 {order.customerName} ·{' '}
                                 {order.deliveryMode === 'entrega'
                                   ? 'Entrega (Motoboy)'
-                                  : 'Retirada no Balcão'}{' '}
+                                  : order.deliveryMode === 'salao'
+                                    ? order.tableNumber
+                                      ? `Almoço no Salão (${order.tableNumber})`
+                                      : 'Almoço no Salão'
+                                    : 'Retirada no Balcão'}{' '}
                                 ·{' '}
                                 <span className="font-mono-tabular">
                                   {formatElapsedMinutes(order.createdAt, nowMs)}
@@ -1149,7 +1153,11 @@ export function KitchenWorkspaceShell({
                                 ? 'Enviando...'
                                 : order.deliveryMode === 'entrega'
                                   ? 'Marcar como Preparado (Enviar Motoboy)'
-                                  : 'Marcar como Preparado (Balcão)'}
+                                  : order.deliveryMode === 'salao'
+                                    ? order.tableNumber
+                                      ? `Marcar como Preparado (${order.tableNumber})`
+                                      : 'Marcar como Preparado (Salão)'
+                                    : 'Marcar como Preparado (Balcão)'}
                             </span>
                           </button>
                         </div>
@@ -1195,7 +1203,11 @@ export function KitchenWorkspaceShell({
                               ? `Com Motoboy${courierName ? ` (${courierName})` : ''}`
                               : order.deliveryMode === 'entrega'
                                 ? 'Pronto · No setor do Motoboy'
-                                : 'Pronto p/ Retirada'}
+                                : order.deliveryMode === 'salao'
+                                  ? order.tableNumber
+                                    ? `Pronto · Servir na ${order.tableNumber}`
+                                    : 'Pronto · Servir no Salão'
+                                  : 'Pronto p/ Retirada'}
                           </span>
                         </div>
                         <p className="text-xs text-slate-600 dark:text-slate-300">
@@ -2279,7 +2291,11 @@ export function KitchenWorkspaceShell({
                     MODO:{' '}
                     {printingOrder.deliveryMode === 'entrega'
                       ? `ENTREGA (${printingOrder.neighborhood})`
-                      : 'RETIRADA NO BALCÃO'}
+                      : printingOrder.deliveryMode === 'salao'
+                        ? printingOrder.tableNumber
+                          ? `ALMOÇO NO SALÃO · ${printingOrder.tableNumber.toUpperCase()}`
+                          : 'ALMOÇO NO SALÃO'
+                        : 'RETIRADA NO BALCÃO'}
                   </p>
                 </div>
 

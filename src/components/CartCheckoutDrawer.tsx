@@ -153,6 +153,7 @@ export function CartCheckoutDrawer({
 }: CartCheckoutDrawerProps) {
   const [step, setStep] = useState<'cart' | 'checkout' | 'confirmed'>('cart');
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('entrega');
+  const [tableNumber, setTableNumber] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [cep, setCep] = useState('');
@@ -435,18 +436,29 @@ export function CartCheckoutDrawer({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          source: 'cardapio',
+          source: deliveryMode === 'salao' ? 'salao' : 'cardapio',
           customerName,
           customerPhone,
-          address: deliveryMode === 'retirada' ? 'Retirada no Balcão' : address,
-          neighborhood:
+          address:
             deliveryMode === 'retirada'
+              ? 'Retirada no Balcão'
+              : deliveryMode === 'salao'
+                ? tableNumber.trim()
+                  ? `Salão · ${tableNumber.trim()}`
+                  : 'Almoço no Salão'
+                : address,
+          neighborhood:
+            deliveryMode === 'retirada' || deliveryMode === 'salao'
               ? storeLoc.neighborhood || storeLoc.city || store.neighborhood
               : neighborhood,
           city: deliveryMode === 'entrega' ? cepCity || storeLoc.city || undefined : undefined,
           cep: deliveryMode === 'entrega' && cep.trim() ? cep.trim() : undefined,
           complement,
           deliveryMode,
+          tableNumber:
+            deliveryMode === 'salao' && tableNumber.trim()
+              ? tableNumber.trim()
+              : undefined,
           paymentMethod,
           changeFor:
             paymentMethod === 'dinheiro' && needsChange
@@ -731,13 +743,13 @@ export function CartCheckoutDrawer({
               {/* Delivery Mode */}
               <div>
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
-                  Como deseja receber seu pedido?
+                  Como deseja receber ou consumir seu pedido?
                 </p>
-                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
                   <button
                     type="button"
                     onClick={() => setDeliveryMode('entrega')}
-                    className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                    className={`py-2 px-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       deliveryMode === 'entrega'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-400'
@@ -748,13 +760,24 @@ export function CartCheckoutDrawer({
                   <button
                     type="button"
                     onClick={() => setDeliveryMode('retirada')}
-                    className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                    className={`py-2 px-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                       deliveryMode === 'retirada'
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Retirada no Balcão (Grátis)
+                    Retirada (Grátis)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeliveryMode('salao')}
+                    className={`py-2 px-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                      deliveryMode === 'salao'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    No Salão (Grátis)
                   </button>
                 </div>
               </div>
@@ -971,6 +994,32 @@ export function CartCheckoutDrawer({
                       </strong>
                     </div>
                   )}
+                </div>
+              ) : deliveryMode === 'salao' ? (
+                <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2.5 text-xs text-slate-600 dark:text-slate-300">
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Almoço no Salão (Consumo no Local)
+                    </p>
+                    <p className="mt-0.5">
+                      {store.address} · {store.neighborhood} · sem taxa de entrega.
+                    </p>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="chk-table"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Número da Mesa (opcional)
+                    </label>
+                    <input
+                      id="chk-table"
+                      value={tableNumber}
+                      onChange={(e) => setTableNumber(e.target.value)}
+                      placeholder="Ex.: Mesa 04 (deixe em branco se ainda estiver chegando)"
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                  </div>
                 </div>
               ) : (
                 <div className="p-3.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-600 dark:text-slate-300">

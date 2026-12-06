@@ -109,6 +109,7 @@ export function ManualOrderModal({
 
   const [source, setSource] = useState<OrderSource>('balcao');
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('entrega');
+  const [tableNumber, setTableNumber] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [crmSearch, setCrmSearch] = useState('');
   const [customerName, setCustomerName] = useState('');
@@ -424,13 +425,24 @@ export function ManualOrderModal({
           customerId: matchedCustomer?.id,
           customerName,
           customerPhone,
-          address: deliveryMode === 'retirada' ? 'Retirada no Balcão' : address,
-          neighborhood:
+          address:
             deliveryMode === 'retirada'
+              ? 'Retirada no Balcão'
+              : deliveryMode === 'salao'
+                ? tableNumber.trim()
+                  ? `Salão · ${tableNumber.trim()}`
+                  : 'Almoço no Salão'
+                : address,
+          neighborhood:
+            deliveryMode === 'retirada' || deliveryMode === 'salao'
               ? storeLoc.neighborhood || storeLoc.city || state.store.neighborhood
               : neighborhood,
           city: deliveryMode === 'entrega' ? storeLoc.city || undefined : undefined,
           deliveryMode,
+          tableNumber:
+            deliveryMode === 'salao' && tableNumber.trim()
+              ? tableNumber.trim()
+              : undefined,
           paymentMethod,
           distanceKm:
             deliveryMode === 'entrega' && distanceKm !== null ? distanceKm : undefined,
@@ -498,6 +510,7 @@ export function ManualOrderModal({
       setPriority('normal');
       setPriorityReason('');
       setNotes('');
+      setTableNumber('');
       setRetroNote('');
       setRetroCourierId('');
       onClose();
@@ -828,10 +841,17 @@ export function ManualOrderModal({
                 <select
                   id="man-source"
                   value={source}
-                  onChange={(e) => setSource(e.target.value as OrderSource)}
+                  onChange={(e) => {
+                    const next = e.target.value as OrderSource;
+                    setSource(next);
+                    if (next === 'salao') {
+                      setDeliveryMode('salao');
+                    }
+                  }}
                   className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 >
                   <option value="balcao">Balcão / Telefone</option>
+                  <option value="salao">Salão / Mesa (Almoço no Local)</option>
                   <option value="whatsapp">WhatsApp (Atendimento Manual)</option>
                 </select>
               </div>
@@ -845,14 +865,64 @@ export function ManualOrderModal({
                 <select
                   id="man-mode"
                   value={deliveryMode}
-                  onChange={(e) => setDeliveryMode(e.target.value as DeliveryMode)}
+                  onChange={(e) => {
+                    const next = e.target.value as DeliveryMode;
+                    setDeliveryMode(next);
+                    if (next === 'salao' && source === 'balcao') {
+                      setSource('salao');
+                    } else if (next !== 'salao' && source === 'salao') {
+                      setSource('balcao');
+                    }
+                  }}
                   className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 >
                   <option value="entrega">Entrega Motoboy</option>
                   <option value="retirada">Retirada no Balcão</option>
+                  <option value="salao">Almoço no Salão / Mesa</option>
                 </select>
               </div>
             </div>
+
+            {deliveryMode === 'salao' && (
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="man-table"
+                    className="text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    Mesa / Identificação no Salão (opcional)
+                  </label>
+                  <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                    Sem taxa de entrega
+                  </span>
+                </div>
+                <input
+                  id="man-table"
+                  value={tableNumber}
+                  onChange={(e) => setTableNumber(e.target.value)}
+                  placeholder="Ex.: Mesa 04, Varanda, Mesa Família..."
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {['Mesa 01', 'Mesa 02', 'Mesa 03', 'Mesa 04', 'Mesa 05', 'Mesa 06', 'Mesa 07', 'Mesa 08'].map(
+                    (mesa) => (
+                      <button
+                        key={mesa}
+                        type="button"
+                        onClick={() => setTableNumber(mesa)}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors ${
+                          tableNumber === mesa
+                            ? 'bg-brand-600 text-white border-brand-600'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {mesa}
+                      </button>
+                    ),
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="relative">
@@ -984,11 +1054,12 @@ export function ManualOrderModal({
                   htmlFor="man-phone"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  Telefone / WhatsApp{isRetroactive ? ' (opcional)' : ''}
+                  Telefone / WhatsApp
+                  {isRetroactive || deliveryMode === 'salao' ? ' (opcional)' : ''}
                 </label>
                 <input
                   id="man-phone"
-                  required={!isRetroactive}
+                  required={!isRetroactive && deliveryMode !== 'salao'}
                   autoComplete="off"
                   value={customerPhone}
                   onFocus={() => {

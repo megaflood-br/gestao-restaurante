@@ -3,6 +3,7 @@ import type {
   ChecklistRole,
   ChecklistShift,
   CourierStatus,
+  DeliveryMode,
   EmployeeLedgerType,
   EmployeePayType,
   EmployeeStatus,
@@ -94,6 +95,13 @@ export const ORDER_SOURCE_LABEL: Record<OrderSource, string> = {
   cardapio: 'Cardápio Digital',
   whatsapp: 'WhatsApp Bot',
   balcao: 'Balcão / Telefone',
+  salao: 'Salão / Mesa',
+};
+
+export const DELIVERY_MODE_LABEL: Record<DeliveryMode, string> = {
+  entrega: 'Entrega',
+  retirada: 'Retirada no Balcão',
+  salao: 'Almoço no Salão',
 };
 
 export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {

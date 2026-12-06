@@ -196,7 +196,7 @@ export function CouriersReportsSection({
   );
 
   const channelBreakdown = useMemo(() => {
-    const channels: OrderSource[] = ['cardapio', 'whatsapp', 'balcao'];
+    const channels: OrderSource[] = ['cardapio', 'whatsapp', 'balcao', 'salao'];
     return channels.map((source) => {
       const list = periodOrders.filter((o) => o.source === source);
       const total = list.reduce((sum, o) => sum + o.total, 0);

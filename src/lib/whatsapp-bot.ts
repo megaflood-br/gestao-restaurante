@@ -430,6 +430,7 @@ interface CreateWhatsappOrderArgs {
     notes?: string;
   }>;
   deliveryMode: DeliveryMode;
+  tableNumber?: string;
   address?: string;
   neighborhood?: string;
   useSavedAddress?: boolean;
@@ -574,7 +575,11 @@ function createOrderFromBot(params: {
   }
 
   const deliveryMode: DeliveryMode =
-    args.deliveryMode === 'retirada' ? 'retirada' : 'entrega';
+    args.deliveryMode === 'retirada'
+      ? 'retirada'
+      : args.deliveryMode === 'salao'
+        ? 'salao'
+        : 'entrega';
   const botDeliveryQuote = calculateDeliveryQuote({
     store: state.store,
     subtotal,
@@ -626,15 +631,24 @@ function createOrderFromBot(params: {
   const nextNumber = maxOrderNum + 1;
   const now = new Date().toISOString();
 
+  const cleanTableNumber =
+    deliveryMode === 'salao'
+      ? args.tableNumber?.trim().slice(0, 40) || undefined
+      : undefined;
+
   const resolvedAddress =
     deliveryMode === 'retirada'
       ? 'Retirada no Balcão'
-      : args.useSavedAddress && crmCustomer?.address
-        ? crmCustomer.address
-        : args.address?.trim() || crmCustomer?.address || 'Endereço informado via WhatsApp';
+      : deliveryMode === 'salao'
+        ? cleanTableNumber
+          ? `Salão · ${cleanTableNumber}`
+          : 'Almoço no Salão'
+        : args.useSavedAddress && crmCustomer?.address
+          ? crmCustomer.address
+          : args.address?.trim() || crmCustomer?.address || 'Endereço informado via WhatsApp';
 
   const resolvedNeighborhood =
-    deliveryMode === 'retirada'
+    deliveryMode === 'retirada' || deliveryMode === 'salao'
       ? state.store.neighborhood
       : args.neighborhood?.trim() || crmCustomer?.neighborhood || state.store.neighborhood;
 
@@ -659,6 +673,7 @@ function createOrderFromBot(params: {
     neighborhood: resolvedNeighborhood,
     complement: crmCustomer?.complement,
     deliveryMode,
+    tableNumber: cleanTableNumber,
     paymentMethod: args.paymentMethod || 'pix',
     changeFor: args.changeFor,
     couponCode: appliedCoupon,
@@ -900,9 +915,9 @@ function buildStoreContextPrompt(
         .join(', ');
       const restrictionNote =
         loc.restrictDeliveryToCity && loc.city
-          ? `ATENÇÃO: Entregamos SOMENTE na cidade de ${cityLabel}. Se o cliente pedir entrega em outra cidade ou cidade vizinha, recuse educadamente a entrega e ofereça retirada no balcão.`
+          ? `ATENÇÃO: Entregamos SOMENTE na cidade de ${cityLabel}. Se o cliente pedir entrega em outra cidade ou cidade vizinha, recuse educadamente a entrega e ofereça retirada no balcão ou almoço no nosso salão.`
           : `Cidade base: ${cityLabel}.`;
-      return `- Endereço da loja (localização e retirada): ${addrLabel}\n- Telefone/WhatsApp da loja: ${state.store.phone}\n- Área de entrega: ${restrictionNote}`;
+      return `- Endereço da loja (salão para almoço no local e retirada): ${addrLabel}\n- Modalidades de atendimento: Delivery (entrega), Retirada no Balcão e Almoço no Salão (servimos almoço no local!).\n- Telefone/WhatsApp da loja: ${state.store.phone}\n- Área de entrega: ${restrictionNote}`;
     })(),
     `- Taxa de entrega: ${formatCurrencyBRL(state.store.deliveryFee)} (grátis acima de ${formatCurrencyBRL(state.store.freeDeliveryMin)})`,
     `- Previsão média: ${state.store.estimatedMinutes} minutos`,
@@ -1016,6 +1031,17 @@ function extractDeliveryAndPayment(
   couponCode?: string;
 } {
   const msg = userMessage.toLowerCase();
+  const isSalon =
+    msg.includes('salão') ||
+    msg.includes('salao') ||
+    msg.includes('no local') ||
+    msg.includes('comer aí') ||
+    msg.includes('comer ai') ||
+    msg.includes('almoçar aí') ||
+    msg.includes('almocar ai') ||
+    msg.includes('almoçar no local') ||
+    msg.includes('almocar no local') ||
+    /\bmesa\s*\d*/i.test(msg);
   const isPickup =
     msg.includes('retirada') ||
     msg.includes('retirar') ||
@@ -1033,7 +1059,8 @@ function extractDeliveryAndPayment(
     msg.includes('avenida ');
 
   let deliveryMode: DeliveryMode | undefined;
-  if (isPickup) deliveryMode = 'retirada';
+  if (isSalon) deliveryMode = 'salao';
+  else if (isPickup) deliveryMode = 'retirada';
   else if (isDelivery) deliveryMode = 'entrega';
 
   let address: string | undefined;
@@ -1709,7 +1736,7 @@ function generateLocalBrendiFallback(params: {
             ? ` Aliás, você tem *${crmCustomer?.pointsBalance} pontos* e já pode resgatar *${redeemableRewards[0].title}* se quiser!`
             : '';
         return {
-          reply: `Anotado, ${firstName}: *${itemNames}*! Vai ser para *entrega* ou *retirada no balcão*?${upsell}${rewardHint}`,
+          reply: `Anotado, ${firstName}: *${itemNames}*! Vai ser para *entrega*, *retirada no balcão* ou *almoço no salão*?${upsell}${rewardHint}`,
         };
       }
 
@@ -1739,8 +1766,10 @@ function generateLocalBrendiFallback(params: {
           reply: `Combinado (${
             draft.deliveryMode === 'retirada'
               ? 'retirada no balcão'
-              : `entrega em ${draft.address}`
-          })${appliedRewardNotice}! E como você prefere pagar: *Pix*, *cartão na entrega* ou *dinheiro*?`,
+              : draft.deliveryMode === 'salao'
+                ? 'almoço no salão'
+                : `entrega em ${draft.address}`
+          })${appliedRewardNotice}! E como você prefere pagar: *Pix*, *cartão* ou *dinheiro*?`,
         };
       }
 
@@ -1791,8 +1820,12 @@ function generateLocalBrendiFallback(params: {
           reply: `Prontinho, ${firstName}! Pedido *#${created.order.orderNumber}* enviado para a cozinha.\n• Itens: ${itemNames}\n• ${
             created.order.deliveryMode === 'retirada'
               ? 'Retirada no Balcão'
-              : `Entrega: ${created.order.address}`
-          }${rewardLine}\n• Total: *${formatCurrencyBRL(created.order.total)}*\n• ${paymentLine}${pointsLine}\n\nPrevisão média de *${state.store.estimatedMinutes} min*. Te aviso por aqui quando sair!`,
+              : created.order.deliveryMode === 'salao'
+                ? created.order.tableNumber
+                  ? `Almoço no Salão (${created.order.tableNumber})`
+                  : 'Almoço no Salão (consumo no local)'
+                : `Entrega: ${created.order.address}`
+          }${rewardLine}\n• Total: *${formatCurrencyBRL(created.order.total)}*\n• ${paymentLine}${pointsLine}\n\nPrevisão média de *${state.store.estimatedMinutes} min*. Te aviso por aqui quando estiver pronto!`,
         };
       }
     } else if (matchedReward) {
@@ -1879,11 +1912,35 @@ function generateLocalBrendiFallback(params: {
     const cityLabel = loc.formattedCity || loc.city;
     const deliveryNote =
       loc.restrictDeliveryToCity && cityLabel
-        ? `Fazemos entregas em *${cityLabel}* e também retirada no balcão.`
-        : `Fazemos entregas e também retirada no balcão.`;
+        ? `Servimos *almoço no salão*, fazemos *retirada no balcão* e *entregas* em *${cityLabel}*.`
+        : `Servimos *almoço no salão*, fazemos *retirada no balcão* e *entregas*.`;
 
     return {
       reply: `Ficamos em *${fullAddress || state.store.address}*!${mapsLine}\n${deliveryNote} Atendemos *${state.store.openingHours}*. Quer ver o cardápio ou fazer um pedido?`,
+    };
+  }
+
+  // 8.55. Dine-in / lunch in salon inquiry
+  if (
+    normMsg.includes('salao') ||
+    normMsg.includes('comer ai') ||
+    normMsg.includes('almocar ai') ||
+    normMsg.includes('almoco no local') ||
+    normMsg.includes('almocar no local') ||
+    normMsg.includes('comer no local') ||
+    normMsg.includes('servem almoco') ||
+    normMsg.includes('tem mesa')
+  ) {
+    const loc = parseStoreLocation(state.store);
+    const fullAddress = [
+      state.store.address,
+      loc.neighborhood,
+      loc.formattedCity,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return {
+      reply: `Sim, ${firstName}! Também servimos *almoço no salão* aqui no restaurante (*${fullAddress || state.store.address}*)! Atendemos *${state.store.openingHours}* — você pode almoçar aqui conosco, retirar no balcão ou pedir para entrega. Quer ver o cardápio de hoje?`,
     };
   }
 
@@ -2212,7 +2269,12 @@ export async function generateBrendiBotReply(params: {
                       },
                       deliveryMode: {
                         type: 'string',
-                        enum: ['entrega', 'retirada'],
+                        enum: ['entrega', 'retirada', 'salao'],
+                      },
+                      tableNumber: {
+                        type: 'string',
+                        description:
+                          'Número ou identificação da mesa quando deliveryMode for "salao" (opcional).',
                       },
                       address: { type: 'string' },
                       neighborhood: { type: 'string' },

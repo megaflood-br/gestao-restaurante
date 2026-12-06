@@ -26,7 +26,7 @@ export type OrderStatus =
 
 export type OrderPriority = 'normal' | 'prioritario';
 
-export type OrderSource = 'cardapio' | 'whatsapp' | 'balcao';
+export type OrderSource = 'cardapio' | 'whatsapp' | 'balcao' | 'salao';
 
 export type PaymentMethod =
   | 'pix'
@@ -34,7 +34,7 @@ export type PaymentMethod =
   | 'dinheiro'
   | 'pagamento_online';
 
-export type DeliveryMode = 'entrega' | 'retirada';
+export type DeliveryMode = 'entrega' | 'retirada' | 'salao';
 
 export type CourierStatus = 'disponivel' | 'em_rota' | 'offline';
 
@@ -281,6 +281,7 @@ export interface Order {
   neighborhood: string;
   complement?: string;
   deliveryMode: DeliveryMode;
+  tableNumber?: string;
   paymentMethod: PaymentMethod;
   changeFor?: number;
   couponCode?: string;

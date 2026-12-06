@@ -61,6 +61,7 @@ interface CreateOrderPayload {
   cep?: string;
   complement?: string;
   deliveryMode: DeliveryMode;
+  tableNumber?: string;
   paymentMethod: PaymentMethod;
   changeFor?: number;
   couponCode?: string;
@@ -172,8 +173,13 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const isInHouseChannel =
+      body.source === 'balcao' ||
+      body.source === 'salao' ||
+      body.deliveryMode === 'salao';
+
     const availability = getStoreAvailability(db.store);
-    if (!isRetroactive && !availability.isOpen && body.source !== 'balcao') {
+    if (!isRetroactive && !availability.isOpen && !isInHouseChannel) {
       return NextResponse.json(
         {
           ok: false,
@@ -186,15 +192,16 @@ export async function POST(request: NextRequest) {
     }
 
     const phoneText = (body.customerPhone ?? '').trim();
+    const isPhoneOptional = isRetroactive || body.deliveryMode === 'salao' || body.source === 'salao';
     if (
       !body.customerName?.trim() ||
-      (!isRetroactive && !phoneText) ||
+      (!isPhoneOptional && !phoneText) ||
       !body.items?.length
     ) {
       return NextResponse.json(
         {
           ok: false,
-          error: isRetroactive
+          error: isPhoneOptional
             ? 'Preencha o nome do cliente e ao menos um item na comanda.'
             : 'Preencha nome, telefone e ao menos um item no pedido.',
         },
@@ -202,7 +209,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!isRetroactive && body.source !== 'balcao') {
+    if (!isRetroactive && !isInHouseChannel) {
       for (const orderItem of body.items) {
         const menuMatch = db.menuItems.find((m) => m.id === orderItem.menuItemId);
         if (menuMatch && !isMenuItemAvailableOnDay(menuMatch, availability.currentDayIndex)) {
@@ -368,23 +375,33 @@ export async function POST(request: NextRequest) {
           ]
         : [{ status: resolvedStatus, at: orderTimestamp }];
 
+    const cleanTableNumber =
+      body.deliveryMode === 'salao'
+        ? body.tableNumber?.trim().slice(0, 40) || undefined
+        : undefined;
+
     const newOrder: Order = {
       id: `ord-${nextNumber}-${Date.now()}`,
       orderNumber: nextNumber,
-      source: body.source ?? 'cardapio',
+      source: body.source ?? (body.deliveryMode === 'salao' ? 'salao' : 'cardapio'),
       customerId: matchedCustomer?.id,
       customerName: body.customerName.trim(),
       customerPhone: cleanPhoneDigits,
       address:
         body.deliveryMode === 'retirada'
           ? 'Retirada no Balcão'
-          : (body.address || '').trim() || 'Não informado',
+          : body.deliveryMode === 'salao'
+            ? cleanTableNumber
+              ? `Salão · ${cleanTableNumber}`
+              : 'Almoço no Salão'
+            : (body.address || '').trim() || 'Não informado',
       neighborhood:
-        body.deliveryMode === 'retirada'
+        body.deliveryMode === 'retirada' || body.deliveryMode === 'salao'
           ? db.store.neighborhood
           : (body.neighborhood || '').trim() || db.store.neighborhood,
       complement: body.complement?.trim() || undefined,
       deliveryMode: body.deliveryMode,
+      tableNumber: cleanTableNumber,
       paymentMethod: body.paymentMethod,
       changeFor: body.changeFor,
       couponCode: appliedCoupon,
@@ -680,6 +697,7 @@ export async function PATCH(request: NextRequest) {
       if (
         db.store.evolution.autoNotifyOnStatus &&
         body.status !== 'cancelado' &&
+        order.customerPhone &&
         !isPhoneOptedOut(db.store.evolution, order.customerPhone)
       ) {
         const templateKey = body.status;
@@ -705,6 +723,17 @@ export async function PATCH(request: NextRequest) {
             msg = msg.replace(
               'Logo sairá para entrega.',
               'Já pode passar para retirar no balcão!',
+            );
+          } else if (
+            body.status === 'pronto' &&
+            order.deliveryMode === 'salao' &&
+            msg.includes('Logo sairá para entrega')
+          ) {
+            msg = msg.replace(
+              'Logo sairá para entrega.',
+              order.tableNumber
+                ? `Já está saindo quentinho para a ${order.tableNumber}!`
+                : 'Já está saindo quentinho para servir no salão!',
             );
           }
 

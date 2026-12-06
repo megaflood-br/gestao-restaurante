@@ -67,13 +67,25 @@ export function OrderDetailDrawer({
   const statusMeta = ORDER_STATUS_META[order.status];
   const assignedCourier = couriers.find((c) => c.id === order.courierId);
 
+  const isReadyInHouse =
+    order.status === 'pronto' && order.deliveryMode !== 'entrega';
+  const effectiveNextStatus: OrderStatus | undefined = isReadyInHouse
+    ? 'finalizado'
+    : statusMeta.nextStatus;
+  const effectiveNextLabel =
+    order.status === 'pronto' && order.deliveryMode === 'salao'
+      ? 'Servir / Finalizar'
+      : order.status === 'pronto' && order.deliveryMode === 'retirada'
+        ? 'Entregar no Balcão'
+        : statusMeta.nextLabel;
+
   const handleAdvance = async () => {
-    if (!statusMeta.nextStatus) return;
+    if (!effectiveNextStatus) return;
     const courierForNext =
-      statusMeta.nextStatus === 'entrega' && order.deliveryMode === 'entrega'
+      effectiveNextStatus === 'entrega' && order.deliveryMode === 'entrega'
         ? selectedCourierId
         : order.courierId;
-    await onUpdateStatus(order.id, statusMeta.nextStatus, courierForNext);
+    await onUpdateStatus(order.id, effectiveNextStatus, courierForNext);
     onClose();
   };
 
@@ -292,11 +304,15 @@ export function OrderDetailDrawer({
 
             <div className="border-b border-dashed border-slate-300 dark:border-slate-700 pb-2 space-y-0.5">
               <p>CLIENTE: {order.customerName}</p>
-              <p>FONE: {order.customerPhone}</p>
+              {order.customerPhone && <p>FONE: {order.customerPhone}</p>}
               <p>
                 {order.deliveryMode === 'retirada'
                   ? 'RETIRADA NO BALCÃO'
-                  : `END: ${order.address} - ${order.neighborhood}`}
+                  : order.deliveryMode === 'salao'
+                    ? order.tableNumber
+                      ? `ALMOÇO NO SALÃO · ${order.tableNumber.toUpperCase()}`
+                      : 'ALMOÇO NO SALÃO'
+                    : `END: ${order.address} - ${order.neighborhood}`}
               </p>
               {order.complement && <p>COMP: {order.complement}</p>}
             </div>
@@ -386,8 +402,8 @@ export function OrderDetailDrawer({
               </button>
             )}
 
-            {statusMeta.nextStatus && (
-              statusMeta.nextStatus === 'finalizado' && order.status === 'entrega' ? (
+            {effectiveNextStatus && (
+              effectiveNextStatus === 'finalizado' && order.status === 'entrega' ? (
                 confirmFinalize ? (
                   <div className="flex items-center gap-2">
                     <button
@@ -411,7 +427,7 @@ export function OrderDetailDrawer({
                     onClick={() => setConfirmFinalize(true)}
                     className="px-4 py-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg whitespace-nowrap"
                   >
-                    {statusMeta.nextLabel}
+                    {effectiveNextLabel}
                   </button>
                 )
               ) : (
@@ -420,7 +436,7 @@ export function OrderDetailDrawer({
                   onClick={handleAdvance}
                   className="px-4 py-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg whitespace-nowrap"
                 >
-                  {statusMeta.nextLabel}
+                  {effectiveNextLabel}
                 </button>
               )
             )}

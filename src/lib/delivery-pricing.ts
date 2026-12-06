@@ -77,11 +77,14 @@ export function calculateDeliveryQuote(params: {
     destinationAddress,
   } = params;
 
-  if (deliveryMode === 'retirada') {
+  if (deliveryMode === 'retirada' || deliveryMode === 'salao') {
     return {
       deliveryFee: 0,
       freeDeliveryApplied: false,
-      matchedRuleLabel: 'Retirada no balcão (sem taxa)',
+      matchedRuleLabel:
+        deliveryMode === 'salao'
+          ? 'Almoço no salão (sem taxa)'
+          : 'Retirada no balcão (sem taxa)',
       estimatedMinutes: store.estimatedMinutes,
       outOfRange: false,
       cityBlocked: false,

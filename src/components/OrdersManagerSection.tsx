@@ -482,7 +482,11 @@ export function OrdersManagerSection({
                               {ORDER_SOURCE_LABEL[order.source]} ·{' '}
                               {order.deliveryMode === 'retirada'
                                 ? 'Retirada'
-                                : order.neighborhood}
+                                : order.deliveryMode === 'salao'
+                                  ? order.tableNumber
+                                    ? `Salão (${order.tableNumber})`
+                                    : 'Almoço no Salão'
+                                  : order.neighborhood}
                             </p>
 
                             <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
@@ -566,19 +570,31 @@ export function OrdersManagerSection({
                             ) : (
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  const isReadyLocal =
+                                    order.status === 'pronto' &&
+                                    order.deliveryMode !== 'entrega';
+                                  const targetStatus: OrderStatus = isReadyLocal
+                                    ? 'finalizado'
+                                    : meta.nextStatus!;
                                   onUpdateOrderStatus(
                                     order.id,
-                                    meta.nextStatus!,
-                                    meta.nextStatus === 'entrega' &&
+                                    targetStatus,
+                                    targetStatus === 'entrega' &&
                                       order.deliveryMode === 'entrega'
                                       ? chosenCourierId
                                       : order.courierId,
-                                  )
-                                }
+                                  );
+                                }}
                                 className="w-full py-1.5 px-2.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-md transition-colors"
                               >
-                                {meta.nextLabel}
+                                {order.status === 'pronto' &&
+                                order.deliveryMode === 'salao'
+                                  ? 'Servir / Finalizar'
+                                  : order.status === 'pronto' &&
+                                      order.deliveryMode === 'retirada'
+                                    ? 'Entregar no Balcão'
+                                    : meta.nextLabel}
                               </button>
                             )
                           )}
@@ -649,7 +665,11 @@ export function OrdersManagerSection({
                             {ORDER_SOURCE_LABEL[order.source]} ·{' '}
                             {order.deliveryMode === 'retirada'
                               ? 'Retirada'
-                              : order.neighborhood}
+                              : order.deliveryMode === 'salao'
+                                ? order.tableNumber
+                                  ? `Salão (${order.tableNumber})`
+                                  : 'Almoço no Salão'
+                                : order.neighborhood}
                           </div>
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
@@ -712,19 +732,31 @@ export function OrdersManagerSection({
                               ) : (
                                 <button
                                   type="button"
-                                  onClick={() =>
+                                  onClick={() => {
+                                    const isReadyLocal =
+                                      order.status === 'pronto' &&
+                                      order.deliveryMode !== 'entrega';
+                                    const targetStatus: OrderStatus = isReadyLocal
+                                      ? 'finalizado'
+                                      : meta.nextStatus!;
                                     onUpdateOrderStatus(
                                       order.id,
-                                      meta.nextStatus!,
-                                      meta.nextStatus === 'entrega' &&
+                                      targetStatus,
+                                      targetStatus === 'entrega' &&
                                         order.deliveryMode === 'entrega'
                                         ? order.courierId ?? defaultCourierId
                                         : order.courierId,
-                                    )
-                                  }
+                                    );
+                                  }}
                                   className="px-3 py-1.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-md"
                                 >
-                                  {meta.nextLabel}
+                                  {order.status === 'pronto' &&
+                                  order.deliveryMode === 'salao'
+                                    ? 'Servir / Finalizar'
+                                    : order.status === 'pronto' &&
+                                        order.deliveryMode === 'retirada'
+                                      ? 'Entregar no Balcão'
+                                      : meta.nextLabel}
                                 </button>
                               )
                             )}
