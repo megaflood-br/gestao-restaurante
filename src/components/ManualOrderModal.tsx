@@ -3,8 +3,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Award,
+  Calendar,
   Check,
+  Clock,
   Flame,
+  History,
   Minus,
   Navigation,
   Plus,
@@ -13,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatCurrencyBRL } from '@/lib/formatters';
+import { authFetch } from '@/lib/auth-client';
 import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
 import {
   getCuratedNeighborhoodsForCity,
@@ -43,6 +47,7 @@ import type {
   OrderItem,
   OrderPriority,
   OrderSource,
+  OrderStatus,
   PaymentMethod,
   StockIngredient,
   StockMovement,
@@ -55,7 +60,27 @@ interface ManualOrderModalProps {
   onClose: () => void;
   state: DeliveryStoreState;
   preselectedCustomer?: CrmCustomer | null;
+  initialRetroactive?: boolean;
   onOrderCreated: (order: Order, sideEffects?: OrderCreatedSideEffects) => void;
+}
+
+function toLocalDateInput(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function toLocalTimeInput(date: Date): string {
+  const h = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `${h}:${min}`;
+}
+
+function getDefaultRetroDate(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return toLocalDateInput(d);
 }
 
 function normalizeSearchText(value: string): string {
@@ -71,8 +96,17 @@ export function ManualOrderModal({
   onClose,
   state,
   preselectedCustomer,
+  initialRetroactive = false,
   onOrderCreated,
 }: ManualOrderModalProps) {
+  const [isRetroactive, setIsRetroactive] = useState(initialRetroactive);
+  const [retroDate, setRetroDate] = useState<string>(() => getDefaultRetroDate());
+  const [retroTime, setRetroTime] = useState<string>('12:30');
+  const [retroStatus, setRetroStatus] = useState<OrderStatus>('finalizado');
+  const [retroCourierId, setRetroCourierId] = useState<string>('');
+  const [retroNote, setRetroNote] = useState<string>('');
+  const [deductStock, setDeductStock] = useState<boolean>(false);
+
   const [source, setSource] = useState<OrderSource>('balcao');
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('entrega');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
@@ -116,6 +150,19 @@ export function ManualOrderModal({
     setDistanceKm(null);
     setDistanceHint(null);
   };
+
+  useEffect(() => {
+    if (open) {
+      setIsRetroactive(initialRetroactive);
+      setError('');
+      if (initialRetroactive) {
+        setRetroDate(getDefaultRetroDate());
+        setRetroTime('12:30');
+        setRetroStatus('finalizado');
+        setDeductStock(false);
+      }
+    }
+  }, [open, initialRetroactive]);
 
   useEffect(() => {
     if (open && preselectedCustomer) {
@@ -318,12 +365,27 @@ export function ManualOrderModal({
     }
   };
 
+  const todayDateInput = toLocalDateInput(new Date());
+
+  const applyRetroPreset = (daysAgo: number, fallbackTime?: string) => {
+    const d = new Date();
+    if (daysAgo === 0) {
+      d.setHours(Math.max(0, d.getHours() - 1));
+      setRetroDate(toLocalDateInput(d));
+      setRetroTime(toLocalTimeInput(d));
+    } else {
+      d.setDate(d.getDate() - daysAgo);
+      setRetroDate(toLocalDateInput(d));
+      if (fallbackTime) setRetroTime(fallbackTime);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
     setError('');
     if (selectedItems.length === 0) {
-      setError('Adicione ao menos 1 prato para criar o pedido.');
+      setError('Adicione ao menos 1 prato para criar a comanda.');
       return;
     }
     if (deliveryMode === 'entrega' && quote.cityBlocked) {
@@ -334,9 +396,27 @@ export function ManualOrderModal({
       return;
     }
 
+    let retroactiveIso: string | undefined;
+    if (isRetroactive) {
+      if (!retroDate || !retroTime) {
+        setError('Informe a data e o horário da comanda retroativa.');
+        return;
+      }
+      const parsed = new Date(`${retroDate}T${retroTime}:00`);
+      if (Number.isNaN(parsed.getTime())) {
+        setError('Data ou horário retroativo inválido.');
+        return;
+      }
+      if (parsed.getTime() > Date.now() + 5 * 60 * 1000) {
+        setError('A data e o horário do lançamento retroativo não podem ser futuros.');
+        return;
+      }
+      retroactiveIso = parsed.toISOString();
+    }
+
     setSubmitting(true);
     try {
-      const res = await fetch('/api/orders', {
+      const res = await authFetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -357,13 +437,27 @@ export function ManualOrderModal({
           deliveryFee,
           loyaltyRewardId: selectedReward?.id,
           saveToCrm,
-          priority,
+          priority: isRetroactive ? 'normal' : priority,
           priorityReason:
-            priority === 'prioritario'
+            !isRetroactive && priority === 'prioritario'
               ? priorityReason.trim() || 'Pedido marcado como prioritário'
               : undefined,
           notes,
           items: selectedItems,
+          ...(isRetroactive
+            ? {
+                retroactive: true,
+                retroactiveDate: retroactiveIso,
+                retroactiveStatus: retroStatus,
+                retroactiveNote: retroNote.trim() || undefined,
+                courierId:
+                  deliveryMode === 'entrega' && retroCourierId
+                    ? retroCourierId
+                    : undefined,
+                deductStock,
+                skipWhatsappNotification: true,
+              }
+            : {}),
         }),
       });
       const payload = (await res.json()) as {
@@ -379,7 +473,7 @@ export function ManualOrderModal({
         error?: string;
       };
       if (!res.ok || !payload.order) {
-        setError(payload.error ?? 'Erro ao registrar pedido manual.');
+        setError(payload.error ?? 'Erro ao registrar comanda.');
         setSubmitting(false);
         return;
       }
@@ -404,9 +498,11 @@ export function ManualOrderModal({
       setPriority('normal');
       setPriorityReason('');
       setNotes('');
+      setRetroNote('');
+      setRetroCourierId('');
       onClose();
     } catch {
-      setError('Falha ao salvar pedido manual.');
+      setError('Falha ao salvar comanda.');
     } finally {
       setSubmitting(false);
     }
@@ -426,23 +522,27 @@ export function ManualOrderModal({
       />
 
       <div className="relative z-10 w-full max-w-2xl max-h-[90vh] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div>
             <h2
               id="manual-order-title"
               className="text-base font-bold text-slate-900 dark:text-white"
             >
-              Novo Pedido Manual (Balcão / CRM / WhatsApp)
+              {isRetroactive
+                ? 'Lançar Comanda Retroativa'
+                : 'Novo Pedido Manual (Balcão / CRM / WhatsApp)'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Selecione um cliente cadastrado no CRM para preencher dados e resgatar prêmios, ou cadastre um novo.
+              {isRetroactive
+                ? 'Registre comandas de datas anteriores para manter caixa, relatórios financeiros e histórico do CRM sempre completos.'
+                : 'Selecione um cliente cadastrado no CRM para preencher dados e resgatar prêmios, ou cadastre um novo.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Fechar pedido manual"
-            className="p-2 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white"
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -450,6 +550,197 @@ export function ManualOrderModal({
 
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
           <div className="flex-1 overflow-y-auto p-6 space-y-5">
+            {/* Launch Mode Switcher: Current vs Retroactive Comanda */}
+            <div className="space-y-3">
+              <div
+                role="group"
+                aria-label="Tipo de lançamento"
+                className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl"
+              >
+                <button
+                  type="button"
+                  onClick={() => setIsRetroactive(false)}
+                  className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    !isRetroactive
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Pedido Atual (Agora)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsRetroactive(true)}
+                  className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    isRetroactive
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Comanda Retroativa</span>
+                </button>
+              </div>
+
+              {isRetroactive && (
+                <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-950 dark:text-amber-200 inline-flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+                      <span>Data, Horário e Controle da Comanda Retroativa</span>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => applyRetroPreset(0)}
+                        className="px-2 py-0.5 text-[11px] font-medium bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 rounded-md whitespace-nowrap"
+                      >
+                        Hoje (mais cedo)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyRetroPreset(1, '12:30')}
+                        className="px-2 py-0.5 text-[11px] font-medium bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 rounded-md whitespace-nowrap"
+                      >
+                        Ontem
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyRetroPreset(2, '12:30')}
+                        className="px-2 py-0.5 text-[11px] font-medium bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 rounded-md whitespace-nowrap"
+                      >
+                        Anteontem
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="retro-date"
+                        className="block text-[11px] font-medium text-amber-950 dark:text-amber-200 mb-1"
+                      >
+                        Data da Comanda
+                      </label>
+                      <input
+                        id="retro-date"
+                        type="date"
+                        required={isRetroactive}
+                        max={todayDateInput}
+                        value={retroDate}
+                        onChange={(e) => setRetroDate(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-lg text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="retro-time"
+                        className="block text-[11px] font-medium text-amber-950 dark:text-amber-200 mb-1"
+                      >
+                        Horário
+                      </label>
+                      <div className="relative">
+                        <Clock
+                          className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                          aria-hidden="true"
+                        />
+                        <input
+                          id="retro-time"
+                          type="time"
+                          required={isRetroactive}
+                          value={retroTime}
+                          onChange={(e) => setRetroTime(e.target.value)}
+                          className="w-full pl-8 pr-2.5 py-1.5 text-xs font-mono-tabular bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-lg text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="retro-status"
+                        className="block text-[11px] font-medium text-amber-950 dark:text-amber-200 mb-1"
+                      >
+                        Status da Comanda
+                      </label>
+                      <select
+                        id="retro-status"
+                        value={retroStatus}
+                        onChange={(e) =>
+                          setRetroStatus(e.target.value as OrderStatus)
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-lg text-slate-900 dark:text-slate-100"
+                      >
+                        <option value="finalizado">Finalizado (Concluído)</option>
+                        <option value="pendente">Pendente</option>
+                        <option value="preparo">Em Preparo</option>
+                        <option value="pronto">Pronto</option>
+                        <option value="entrega">Em Rota</option>
+                        <option value="cancelado">Cancelado</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="retro-note"
+                        className="block text-[11px] font-medium text-amber-950 dark:text-amber-200 mb-1"
+                      >
+                        Nº / Ref. Comanda Física (opcional)
+                      </label>
+                      <input
+                        id="retro-note"
+                        value={retroNote}
+                        onChange={(e) => setRetroNote(e.target.value)}
+                        placeholder="Ex.: Comanda papel #14 · Turno Almoço"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-lg text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+
+                    {deliveryMode === 'entrega' && state.couriers.length > 0 && (
+                      <div>
+                        <label
+                          htmlFor="retro-courier"
+                          className="block text-[11px] font-medium text-amber-950 dark:text-amber-200 mb-1"
+                        >
+                          Entregador (opcional)
+                        </label>
+                        <select
+                          id="retro-courier"
+                          value={retroCourierId}
+                          onChange={(e) => setRetroCourierId(e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-lg text-slate-900 dark:text-slate-100"
+                        >
+                          <option value="">Sem entregador vinculado</option>
+                          {state.couriers.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({c.vehicle})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5 pt-1 border-t border-amber-200/80 dark:border-amber-800/60">
+                    <label className="flex items-center gap-2 text-xs text-amber-950 dark:text-amber-100 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={deductStock}
+                        onChange={(e) => setDeductStock(e.target.checked)}
+                        className="accent-amber-600 w-3.5 h-3.5 shrink-0"
+                      />
+                      <span>
+                        Baixar insumos do estoque atual pela Ficha Técnica
+                      </span>
+                    </label>
+                    <p className="text-[11px] text-amber-900/85 dark:text-amber-300/90">
+                      Não envia aviso no WhatsApp nem toca alerta na cozinha. Contabiliza nos relatórios financeiros e CRM na data selecionada.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
             {/* CRM Customer Selector */}
             <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -693,11 +984,11 @@ export function ManualOrderModal({
                   htmlFor="man-phone"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  Telefone / WhatsApp
+                  Telefone / WhatsApp{isRetroactive ? ' (opcional)' : ''}
                 </label>
                 <input
                   id="man-phone"
-                  required
+                  required={!isRetroactive}
                   autoComplete="off"
                   value={customerPhone}
                   onFocus={() => {
@@ -794,14 +1085,14 @@ export function ManualOrderModal({
                     </label>
                     <input
                       id="man-addr"
-                      required
+                      required={!isRetroactive}
                       value={address}
                       onChange={(e) => {
                         setAddress(e.target.value);
                         setDistanceKm(null);
                         setDistanceHint(null);
                       }}
-                      placeholder="Rua e número"
+                      placeholder={isRetroactive ? 'Rua e número (opcional)' : 'Rua e número'}
                       className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                     />
                   </div>
@@ -814,7 +1105,7 @@ export function ManualOrderModal({
                     </label>
                     <input
                       id="man-neigh"
-                      required
+                      required={!isRetroactive}
                       list="man-neighborhood-options"
                       value={neighborhood}
                       onChange={(e) => setNeighborhood(e.target.value)}
@@ -968,87 +1259,89 @@ export function ManualOrderModal({
               </div>
             </div>
 
-            {/* Kitchen Priority Selector */}
-            <div
-              className={`p-3.5 rounded-xl border space-y-2.5 ${
-                priority === 'prioritario'
-                  ? 'bg-red-50/70 dark:bg-red-950/30 border-red-300 dark:border-red-800'
-                  : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
-                  <Flame
-                    className={`w-4 h-4 ${
-                      priority === 'prioritario'
-                        ? 'text-red-600 dark:text-red-400'
-                        : 'text-slate-400'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span>Prioridade na Cozinha</span>
-                </span>
+            {/* Kitchen Priority Selector (only for live orders) */}
+            {!isRetroactive && (
+              <div
+                className={`p-3.5 rounded-xl border space-y-2.5 ${
+                  priority === 'prioritario'
+                    ? 'bg-red-50/70 dark:bg-red-950/30 border-red-300 dark:border-red-800'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                    <Flame
+                      className={`w-4 h-4 ${
+                        priority === 'prioritario'
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>Prioridade na Cozinha</span>
+                  </span>
 
-                <div className="inline-flex items-center gap-1 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => setPriority('normal')}
-                    className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
-                      priority === 'normal'
-                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    Normal
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPriority('prioritario')}
-                    className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
-                      priority === 'prioritario'
-                        ? 'bg-red-600 text-white'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-red-600'
-                    }`}
-                  >
-                    <Flame className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Prioritário (Alerta Cozinha)</span>
-                  </button>
-                </div>
-              </div>
-
-              {priority === 'prioritario' && (
-                <div className="space-y-2 pt-1">
-                  <div className="flex flex-wrap gap-1.5">
-                    {[
-                      'Cliente aguardando no balcão',
-                      'Cliente VIP',
-                      'Reenvio / Atraso anterior',
-                      'Pedido grande / Evento',
-                    ].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setPriorityReason(preset)}
-                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors ${
-                          priorityReason === preset
-                            ? 'bg-red-600 text-white border-red-600'
-                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    ))}
+                  <div className="inline-flex items-center gap-1 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setPriority('normal')}
+                      className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
+                        priority === 'normal'
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Normal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPriority('prioritario')}
+                      className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
+                        priority === 'prioritario'
+                          ? 'bg-red-600 text-white'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-red-600'
+                      }`}
+                    >
+                      <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Prioritário (Alerta Cozinha)</span>
+                    </button>
                   </div>
-                  <input
-                    id="man-priority-reason"
-                    value={priorityReason}
-                    onChange={(e) => setPriorityReason(e.target.value)}
-                    placeholder="Motivo da urgência para a cozinha (opcional)..."
-                    className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-red-200 dark:border-red-800 rounded-lg"
-                  />
                 </div>
-              )}
-            </div>
+
+                {priority === 'prioritario' && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        'Cliente aguardando no balcão',
+                        'Cliente VIP',
+                        'Reenvio / Atraso anterior',
+                        'Pedido grande / Evento',
+                      ].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setPriorityReason(preset)}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors ${
+                            priorityReason === preset
+                              ? 'bg-red-600 text-white border-red-600'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      id="man-priority-reason"
+                      value={priorityReason}
+                      onChange={(e) => setPriorityReason(e.target.value)}
+                      placeholder="Motivo da urgência para a cozinha (opcional)..."
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-red-200 dark:border-red-800 rounded-lg"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {!matchedCustomer && (
               <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
@@ -1097,13 +1390,19 @@ export function ManualOrderModal({
               <button
                 type="submit"
                 disabled={submitting || (deliveryMode === 'entrega' && Boolean(quote.cityBlocked))}
-                className="px-4 py-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg disabled:opacity-60"
+                className={`px-4 py-2 text-sm font-semibold text-white rounded-lg disabled:opacity-60 whitespace-nowrap ${
+                  isRetroactive
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-brand-600 hover:bg-brand-700'
+                }`}
               >
                 {submitting
                   ? 'Lançando...'
                   : deliveryMode === 'entrega' && quote.cityBlocked
                     ? 'Fora da cidade atendida'
-                    : 'Criar Pedido'}
+                    : isRetroactive
+                      ? 'Registrar Comanda Retroativa'
+                      : 'Criar Pedido'}
               </button>
             </div>
           </div>

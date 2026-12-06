@@ -6,6 +6,7 @@ import {
   BellOff,
   Columns3,
   Flame,
+  History,
   List,
   Plus,
   Printer,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   formatCurrencyBRL,
+  formatDateTimeBR,
   formatTimeBR,
   ORDER_SOURCE_LABEL,
   ORDER_STATUS_META,
@@ -95,6 +97,7 @@ export function OrdersManagerSection({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [manualRetroactiveMode, setManualRetroactiveMode] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [dispatchCouriers, setDispatchCouriers] = useState<Record<string, string>>({});
   const [confirmFinalizeOrderId, setConfirmFinalizeOrderId] = useState<string | null>(
@@ -113,6 +116,7 @@ export function OrdersManagerSection({
 
   useEffect(() => {
     if (preselectedCustomer) {
+      setManualRetroactiveMode(false);
       setManualOpen(true);
     }
   }, [preselectedCustomer]);
@@ -225,7 +229,22 @@ export function OrdersManagerSection({
 
           <button
             type="button"
-            onClick={() => setManualOpen(true)}
+            onClick={() => {
+              setManualRetroactiveMode(true);
+              setManualOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/50 rounded-lg whitespace-nowrap"
+          >
+            <History className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Comanda Retroativa</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setManualRetroactiveMode(false);
+              setManualOpen(true);
+            }}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg whitespace-nowrap"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
@@ -437,9 +456,16 @@ export function OrdersManagerSection({
                             <div className="flex items-center justify-between gap-2 text-xs">
                               <span className="font-mono-tabular font-bold text-slate-900 dark:text-white">
                                 #{order.orderNumber}
+                                {order.retroactive && (
+                                  <span className="ml-1.5 font-sans font-semibold text-[10px] text-amber-700 dark:text-amber-400">
+                                    · Retroativo
+                                  </span>
+                                )}
                               </span>
                               <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
-                                {formatTimeBR(order.createdAt)}
+                                {order.retroactive
+                                  ? formatDateTimeBR(order.createdAt)
+                                  : formatTimeBR(order.createdAt)}
                               </span>
                             </div>
 
@@ -605,7 +631,9 @@ export function OrdersManagerSection({
                             )}
                           </div>
                           <div className="font-normal text-slate-500">
-                            {formatTimeBR(order.createdAt)}
+                            {order.retroactive
+                              ? `${formatDateTimeBR(order.createdAt)} · Retroativo`
+                              : formatTimeBR(order.createdAt)}
                           </div>
                         </td>
                         <td className="py-3 px-4 min-w-[200px]">
@@ -716,10 +744,12 @@ export function OrdersManagerSection({
         open={manualOpen}
         onClose={() => {
           setManualOpen(false);
+          setManualRetroactiveMode(false);
           onClearPreselectedCustomer?.();
         }}
         state={state}
         preselectedCustomer={preselectedCustomer}
+        initialRetroactive={manualRetroactiveMode}
         onOrderCreated={onOrderCreated}
       />
 

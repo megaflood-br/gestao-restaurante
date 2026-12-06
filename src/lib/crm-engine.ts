@@ -193,7 +193,7 @@ export function upsertCustomerAndAwardOrderPoints(params: {
       ? customers.find((c) => c.id === order.customerId)
       : undefined) || findCustomerByPhone(customers, cleanPhone);
 
-  if (!target && !autoCreate) {
+  if (!target && (!autoCreate || !cleanPhone)) {
     return {
       customers,
       loyaltyRewards,
@@ -285,6 +285,11 @@ export function upsertCustomerAndAwardOrderPoints(params: {
     order.address !== 'Retirada no Balcão' &&
     order.address !== 'Endereço informado via WhatsApp';
 
+  const resolvedLastOrderAt =
+    target?.lastOrderAt && target.lastOrderAt > nowIso
+      ? target.lastOrderAt
+      : nowIso;
+
   const nextCustomer: CrmCustomer = {
     id: resolvedId,
     name: target?.name || resolvedName,
@@ -301,9 +306,12 @@ export function upsertCustomerAndAwardOrderPoints(params: {
     totalRedeemed,
     ordersCount: nextOrdersCount,
     totalSpent: Number(((target?.totalSpent ?? 0) + order.total).toFixed(2)),
-    lastOrderAt: nowIso,
+    lastOrderAt: resolvedLastOrderAt,
+    googleReviewed: target?.googleReviewed,
+    googleReviewedAt: target?.googleReviewedAt,
+    lastReviewInviteDate: target?.lastReviewInviteDate,
     createdAt: target?.createdAt ?? nowIso,
-    updatedAt: nowIso,
+    updatedAt: new Date().toISOString(),
   };
 
   const updatedCustomers = target

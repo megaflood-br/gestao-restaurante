@@ -305,6 +305,9 @@ export interface Order {
   notes?: string;
   items: OrderItem[];
   stockDeducted?: boolean;
+  retroactive?: boolean;
+  retroactiveRecordedAt?: string;
+  retroactiveNote?: string;
   createdAt: string;
   updatedAt: string;
   history: StatusTimestamp[];

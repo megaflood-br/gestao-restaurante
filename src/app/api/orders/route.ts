@@ -30,6 +30,7 @@ import {
   broadcastOrderEvent,
   getActivePriorityOrders,
 } from '@/lib/realtime-bus';
+import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
 import type {
   DeliveryMode,
   Order,
@@ -40,11 +41,20 @@ import type {
   PaymentMethod,
 } from '@/types/delivery';
 
+const VALID_RETROACTIVE_STATUSES: OrderStatus[] = [
+  'finalizado',
+  'pendente',
+  'preparo',
+  'pronto',
+  'entrega',
+  'cancelado',
+];
+
 interface CreateOrderPayload {
   source?: OrderSource;
   customerId?: string;
   customerName: string;
-  customerPhone: string;
+  customerPhone?: string;
   address: string;
   neighborhood: string;
   city?: string;
@@ -62,6 +72,13 @@ interface CreateOrderPayload {
   priorityReason?: string;
   notes?: string;
   items: OrderItem[];
+  retroactive?: boolean;
+  retroactiveDate?: string;
+  retroactiveStatus?: OrderStatus;
+  retroactiveNote?: string;
+  courierId?: string;
+  deductStock?: boolean;
+  skipWhatsappNotification?: boolean;
 }
 
 export async function GET(request: NextRequest) {
@@ -88,9 +105,75 @@ export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as CreateOrderPayload;
     const db = getDeliveryStore();
+    const isRetroactive = body.retroactive === true;
+
+    let orderTimestamp = new Date().toISOString();
+    let resolvedStatus: OrderStatus = 'pendente';
+    let resolvedCourierId: string | undefined;
+
+    if (isRetroactive) {
+      const { user } = authenticateRequest(request);
+      if (!user) {
+        return NextResponse.json(
+          { ok: false, error: 'Sessão expirada. Faça login para lançar comandas retroativas.' },
+          { status: 401 },
+        );
+      }
+      const allowedModules = getRolePolicy(user.role).allowedModules;
+      if (!allowedModules.includes('pedidos')) {
+        return NextResponse.json(
+          { ok: false, error: 'Sem permissão para criar comandas retroativas.' },
+          { status: 403 },
+        );
+      }
+
+      if (!body.retroactiveDate || typeof body.retroactiveDate !== 'string') {
+        return NextResponse.json(
+          { ok: false, error: 'Informe a data e o horário da comanda retroativa.' },
+          { status: 400 },
+        );
+      }
+
+      const parsedDate = new Date(body.retroactiveDate);
+      if (Number.isNaN(parsedDate.getTime())) {
+        return NextResponse.json(
+          { ok: false, error: 'Data/horário retroativo inválido.' },
+          { status: 400 },
+        );
+      }
+
+      const nowMs = Date.now();
+      const maxPastMs = nowMs - 5 * 365 * 24 * 60 * 60 * 1000;
+      if (parsedDate.getTime() > nowMs + 5 * 60 * 1000) {
+        return NextResponse.json(
+          { ok: false, error: 'A data do lançamento retroativo não pode ser futura.' },
+          { status: 400 },
+        );
+      }
+      if (parsedDate.getTime() < maxPastMs) {
+        return NextResponse.json(
+          { ok: false, error: 'Data retroativa fora do limite permitido (máximo 5 anos).' },
+          { status: 400 },
+        );
+      }
+
+      orderTimestamp = parsedDate.toISOString();
+      resolvedStatus =
+        body.retroactiveStatus &&
+        VALID_RETROACTIVE_STATUSES.includes(body.retroactiveStatus)
+          ? body.retroactiveStatus
+          : 'finalizado';
+
+      if (body.courierId && body.deliveryMode === 'entrega') {
+        const courierExists = db.couriers.some((c) => c.id === body.courierId);
+        if (courierExists) {
+          resolvedCourierId = body.courierId;
+        }
+      }
+    }
 
     const availability = getStoreAvailability(db.store);
-    if (!availability.isOpen && body.source !== 'balcao') {
+    if (!isRetroactive && !availability.isOpen && body.source !== 'balcao') {
       return NextResponse.json(
         {
           ok: false,
@@ -102,14 +185,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!body.customerName?.trim() || !body.customerPhone?.trim() || !body.items?.length) {
+    const phoneText = (body.customerPhone ?? '').trim();
+    if (
+      !body.customerName?.trim() ||
+      (!isRetroactive && !phoneText) ||
+      !body.items?.length
+    ) {
       return NextResponse.json(
-        { ok: false, error: 'Preencha nome, telefone e ao menos um item no pedido.' },
+        {
+          ok: false,
+          error: isRetroactive
+            ? 'Preencha o nome do cliente e ao menos um item na comanda.'
+            : 'Preencha nome, telefone e ao menos um item no pedido.',
+        },
         { status: 400 },
       );
     }
 
-    if (body.source !== 'balcao') {
+    if (!isRetroactive && body.source !== 'balcao') {
       for (const orderItem of body.items) {
         const menuMatch = db.menuItems.find((m) => m.id === orderItem.menuItemId);
         if (menuMatch && !isMenuItemAvailableOnDay(menuMatch, availability.currentDayIndex)) {
@@ -224,7 +317,8 @@ export async function POST(request: NextRequest) {
     const matchedCustomer =
       (body.customerId
         ? db.customers.find((c) => c.id === body.customerId)
-        : undefined) || findCustomerByPhone(db.customers, body.customerPhone);
+        : undefined) ||
+      (phoneText ? findCustomerByPhone(db.customers, phoneText) : undefined);
 
     let appliedRewardId: string | undefined;
     let appliedRewardTitle: string | undefined;
@@ -259,24 +353,36 @@ export async function POST(request: NextRequest) {
     const rewardNote = appliedRewardTitle
       ? `Prêmio fidelidade resgatado: ${appliedRewardTitle}`
       : '';
+    const cleanRetroNote = isRetroactive
+      ? body.retroactiveNote?.trim().slice(0, 140) || undefined
+      : undefined;
     const mergedNotes = [body.notes?.trim(), rewardNote].filter(Boolean).join(' · ');
 
-    const isPriority = body.priority === 'prioritario';
+    const isPriority = !isRetroactive && body.priority === 'prioritario';
+    const cleanPhoneDigits = phoneText.replace(/\D/g, '');
+    const initialHistory =
+      isRetroactive && resolvedStatus !== 'pendente'
+        ? [
+            { status: 'pendente' as OrderStatus, at: orderTimestamp },
+            { status: resolvedStatus, at: orderTimestamp },
+          ]
+        : [{ status: resolvedStatus, at: orderTimestamp }];
+
     const newOrder: Order = {
       id: `ord-${nextNumber}-${Date.now()}`,
       orderNumber: nextNumber,
       source: body.source ?? 'cardapio',
       customerId: matchedCustomer?.id,
       customerName: body.customerName.trim(),
-      customerPhone: body.customerPhone.replace(/\D/g, ''),
+      customerPhone: cleanPhoneDigits,
       address:
         body.deliveryMode === 'retirada'
           ? 'Retirada no Balcão'
-          : body.address.trim(),
+          : (body.address || '').trim() || 'Não informado',
       neighborhood:
         body.deliveryMode === 'retirada'
           ? db.store.neighborhood
-          : body.neighborhood.trim(),
+          : (body.neighborhood || '').trim() || db.store.neighborhood,
       complement: body.complement?.trim() || undefined,
       deliveryMode: body.deliveryMode,
       paymentMethod: body.paymentMethod,
@@ -292,59 +398,86 @@ export async function POST(request: NextRequest) {
           : undefined,
       discount,
       total,
-      status: 'pendente',
+      status: resolvedStatus,
+      courierId: resolvedCourierId,
       priority: isPriority ? 'prioritario' : 'normal',
       priorityReason: isPriority
         ? body.priorityReason?.trim() || 'Pedido marcado como prioritário'
         : undefined,
       notes: mergedNotes || undefined,
       items: body.items,
-      createdAt: now,
-      updatedAt: now,
-      history: [{ status: 'pendente', at: now }],
+      retroactive: isRetroactive || undefined,
+      retroactiveRecordedAt: isRetroactive ? now : undefined,
+      retroactiveNote: cleanRetroNote,
+      createdAt: orderTimestamp,
+      updatedAt: orderTimestamp,
+      history: initialHistory,
     };
 
-    const stockResult = applyOrderStockDeduction({
-      order: newOrder,
-      menuItems: db.menuItems,
-      ingredients: db.ingredients,
-      nowIso: now,
-    });
+    const shouldDeductStock = isRetroactive
+      ? body.deductStock === true && resolvedStatus !== 'cancelado'
+      : true;
 
-    if (stockResult.deducted) {
-      newOrder.stockDeducted = true;
-      db.ingredients = stockResult.ingredients;
-      db.stockMovements = [...stockResult.newMovements, ...db.stockMovements];
+    let stockMovementsGenerated: typeof db.stockMovements = [];
+    if (shouldDeductStock) {
+      const stockResult = applyOrderStockDeduction({
+        order: newOrder,
+        menuItems: db.menuItems,
+        ingredients: db.ingredients,
+        nowIso: orderTimestamp,
+      });
+
+      if (stockResult.deducted) {
+        newOrder.stockDeducted = true;
+        db.ingredients = stockResult.ingredients;
+        db.stockMovements = [...stockResult.newMovements, ...db.stockMovements];
+        stockMovementsGenerated = stockResult.newMovements;
+      }
     }
 
-    const crmResult = upsertCustomerAndAwardOrderPoints({
-      customers: db.customers,
-      loyaltyConfig: db.loyaltyConfig,
-      loyaltyPromotions: db.loyaltyPromotions,
-      loyaltyRewards: db.loyaltyRewards,
-      loyaltyTransactions: db.loyaltyTransactions,
-      order: newOrder,
-      autoCreate: body.saveToCrm !== false,
-      redeemedRewardId: appliedRewardId,
-    });
+    const shouldUpdateCrm =
+      resolvedStatus !== 'cancelado' &&
+      (Boolean(matchedCustomer) ||
+        (body.saveToCrm !== false && cleanPhoneDigits.length >= 8));
 
-    db.customers = crmResult.customers;
-    db.loyaltyRewards = crmResult.loyaltyRewards;
-    db.loyaltyTransactions = crmResult.loyaltyTransactions;
-    if (crmResult.customer) {
-      newOrder.customerId = crmResult.customer.id;
-    }
-    if (crmResult.pointsEarned > 0) {
-      newOrder.loyaltyPointsEarned = crmResult.pointsEarned;
-    }
-    if (crmResult.pointsRedeemed > 0) {
-      newOrder.loyaltyPointsRedeemed = crmResult.pointsRedeemed;
+    let crmPointsEarned = 0;
+    if (shouldUpdateCrm) {
+      const crmResult = upsertCustomerAndAwardOrderPoints({
+        customers: db.customers,
+        loyaltyConfig: db.loyaltyConfig,
+        loyaltyPromotions: db.loyaltyPromotions,
+        loyaltyRewards: db.loyaltyRewards,
+        loyaltyTransactions: db.loyaltyTransactions,
+        order: newOrder,
+        autoCreate: body.saveToCrm !== false,
+        redeemedRewardId: appliedRewardId,
+      });
+
+      db.customers = crmResult.customers;
+      db.loyaltyRewards = crmResult.loyaltyRewards;
+      db.loyaltyTransactions = crmResult.loyaltyTransactions;
+      if (crmResult.customer) {
+        newOrder.customerId = crmResult.customer.id;
+      }
+      if (crmResult.pointsEarned > 0) {
+        newOrder.loyaltyPointsEarned = crmResult.pointsEarned;
+      }
+      if (crmResult.pointsRedeemed > 0) {
+        newOrder.loyaltyPointsRedeemed = crmResult.pointsRedeemed;
+      }
+      crmPointsEarned = crmResult.pointsEarned;
     }
 
-    db.orders = [newOrder, ...db.orders];
+    db.orders = [newOrder, ...db.orders].sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
 
     let createdLog = null;
     if (
+      !isRetroactive &&
+      !body.skipWhatsappNotification &&
+      cleanPhoneDigits &&
       db.store.evolution.autoNotifyOnStatus &&
       !isPhoneOptedOut(db.store.evolution, newOrder.customerPhone)
     ) {
@@ -393,7 +526,7 @@ export async function POST(request: NextRequest) {
       activePriorityOrders,
     });
 
-    if (newOrder.priority === 'prioritario') {
+    if (!isRetroactive && newOrder.priority === 'prioritario') {
       broadcastOrderEvent({
         id: `evt-prio-${newOrder.id}-${Date.now()}`,
         type: 'order:priority_alert',
@@ -409,12 +542,12 @@ export async function POST(request: NextRequest) {
         ok: true,
         order: newOrder,
         whatsappLog: createdLog,
-        stockMovements: stockResult.newMovements,
+        stockMovements: stockMovementsGenerated,
         ingredients: db.ingredients,
         customers: db.customers,
         loyaltyRewards: db.loyaltyRewards,
         loyaltyTransactions: db.loyaltyTransactions,
-        customerPointsEarned: crmResult.pointsEarned,
+        customerPointsEarned: crmPointsEarned,
       },
       { status: 201 },
     );

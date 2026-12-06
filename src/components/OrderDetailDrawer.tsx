@@ -95,7 +95,9 @@ export function OrderDetailDrawer({
           <div>
             <p className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
               Pedido #{order.orderNumber} · {ORDER_SOURCE_LABEL[order.source]} ·{' '}
-              {formatTimeBR(order.createdAt)}
+              {order.retroactive
+                ? formatDateTimeBR(order.createdAt)
+                : formatTimeBR(order.createdAt)}
             </p>
             <h2
               id="order-drawer-title"
@@ -105,6 +107,7 @@ export function OrderDetailDrawer({
             </h2>
             <p className={`mt-0.5 text-xs font-semibold ${statusMeta.textClass}`}>
               {statusMeta.label}
+              {order.retroactive ? ' · Comanda Retroativa' : ''}
               {order.priority === 'prioritario' ? ' · Prioridade Máxima Cozinha' : ''}
               {order.stockDeducted
                 ? ' · Estoque baixado automaticamente'
@@ -112,6 +115,14 @@ export function OrderDetailDrawer({
                   ? ' · Estoque estornado'
                   : ''}
             </p>
+            {order.retroactive && (
+              <p className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400">
+                {order.retroactiveNote ? `${order.retroactiveNote} · ` : ''}
+                {order.retroactiveRecordedAt
+                  ? `Registrado no sistema em ${formatDateTimeBR(order.retroactiveRecordedAt)}`
+                  : 'Lançamento retroativo'}
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -270,8 +281,13 @@ export function OrderDetailDrawer({
             <div className="text-center border-b border-dashed border-slate-300 dark:border-slate-700 pb-2">
               <p className="font-bold uppercase">{store.name}</p>
               <p>{store.phone}</p>
-              <p className="mt-1 font-bold">COMANDA #{order.orderNumber}</p>
+              <p className="mt-1 font-bold">
+                {order.retroactive
+                  ? `COMANDA RETROATIVA #${order.orderNumber}`
+                  : `COMANDA #${order.orderNumber}`}
+              </p>
               <p>{formatDateTimeBR(order.createdAt)}</p>
+              {order.retroactiveNote && <p>REF: {order.retroactiveNote}</p>}
             </div>
 
             <div className="border-b border-dashed border-slate-300 dark:border-slate-700 pb-2 space-y-0.5">
