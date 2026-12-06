@@ -54,17 +54,25 @@ import {
   WEEKDAY_OPTIONS,
 } from '@/lib/store-hours';
 import { StoreLocationPickerMap } from '@/components/StoreLocationPickerMap';
+import { AiSimulatorPanel } from '@/components/AiSimulatorPanel';
 import type {
   BotTone,
+  CrmCustomer,
   DailyMenuDeliveryFormat,
   DeliveryFeeMode,
   DeliveryStoreState,
   DistanceFeeTier,
   EvolutionConfig,
   EvolutionTemplates,
+  LoyaltyReward,
+  LoyaltyTransaction,
   NeighborhoodFeeRule,
+  Order,
+  StockIngredient,
+  StockMovement,
   StoreHourShift,
   StoreSettings,
+  WhatsappLog,
 } from '@/types/delivery';
 
 export type SettingsTabId =
@@ -84,6 +92,18 @@ interface SettingsSectionProps {
   onUpdateStore: (updates: Partial<StoreSettings>) => Promise<void>;
   onToggleStoreOpen: () => Promise<void>;
   onUpdateEvolution: (evolution: EvolutionConfig) => void;
+  onAppendLogs?: (logs: WhatsappLog[]) => void;
+  onOrderCreatedFromBot?: (
+    order: Order,
+    stockMovements?: StockMovement[],
+    ingredients?: StockIngredient[],
+    crmSideEffects?: {
+      customers?: CrmCustomer[];
+      loyaltyRewards?: LoyaltyReward[];
+      loyaltyTransactions?: LoyaltyTransaction[];
+    },
+  ) => void;
+  onOpenOrders?: () => void;
   onResetWorkspace?: (options: {
     mode: 'clean' | 'demo';
     storeName?: string;
@@ -184,7 +204,7 @@ const SETTINGS_TAB_GROUPS: Array<{
       {
         id: 'ia',
         label: 'Atendente Virtual IA',
-        description: 'Personalidade, tom de voz e regras',
+        description: 'Personalidade, regras e simulador de testes',
         icon: Sparkles,
       },
       {
@@ -242,6 +262,9 @@ export function SettingsSection({
   onUpdateStore,
   onToggleStoreOpen,
   onUpdateEvolution,
+  onAppendLogs,
+  onOrderCreatedFromBot,
+  onOpenOrders,
   onResetWorkspace,
   onOpenChatInbox,
 }: SettingsSectionProps) {
@@ -1616,7 +1639,7 @@ export function SettingsSection({
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
           >
             <MessageSquare className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-            <span>Ir para Atendimento IA</span>
+            <span>Ir para Atendimento WhatsApp</span>
           </button>
         )}
       </div>
@@ -3421,48 +3444,49 @@ export function SettingsSection({
             </div>
           )}
 
-          {/* TAB 2: ATENDENTE VIRTUAL IA (BRENDA) */}
+          {/* TAB 2: ATENDENTE VIRTUAL IA (BRENDA) + SIMULADOR DE TESTES */}
           {activeTab === 'ia' && (
-            <form
-              onSubmit={handleSaveEvolutionConfig}
-              className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-6"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-3.5">
-                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-brand-50 dark:bg-brand-950/50 border border-slate-200 dark:border-slate-700 shrink-0 flex items-center justify-center">
-                    {avatarFailed ? (
-                      <Bot className="w-6 h-6 text-brand-600 dark:text-brand-400" aria-hidden="true" />
-                    ) : (
-                      <img
-                        src={BRENDA_AVATAR_URL}
-                        alt={`Atendente ${assistantName || 'Brenda'}`}
-                        referrerPolicy="no-referrer"
-                        onError={() => setAvatarFailed(true)}
-                        className="w-full h-full object-cover"
-                      />
-                    )}
+            <div className="space-y-6">
+              <form
+                onSubmit={handleSaveEvolutionConfig}
+                className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-6"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-brand-50 dark:bg-brand-950/50 border border-slate-200 dark:border-slate-700 shrink-0 flex items-center justify-center">
+                      {avatarFailed ? (
+                        <Bot className="w-6 h-6 text-brand-600 dark:text-brand-400" aria-hidden="true" />
+                      ) : (
+                        <img
+                          src={BRENDA_AVATAR_URL}
+                          alt={`Atendente ${assistantName || 'Brenda'}`}
+                          referrerPolicy="no-referrer"
+                          onError={() => setAvatarFailed(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                        Personalidade e Regras da {assistantName || 'Brenda'}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Motor: {envStatus.openAiConfigured ? `OpenAI (${envStatus.openAiModel})` : 'Assistente Local Conversacional (configure OpenAI na aba Credenciais)'}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                      Personalidade e Regras da {assistantName || 'Brenda'}
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Motor: {envStatus.openAiConfigured ? `OpenAI (${envStatus.openAiModel})` : 'Assistente Local Conversacional (configure OpenAI na aba Credenciais)'}
-                    </p>
-                  </div>
-                </div>
 
-                {onOpenChatInbox && (
-                  <button
-                    type="button"
-                    onClick={onOpenChatInbox}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-950/50 border border-brand-200 dark:border-brand-800 rounded-lg whitespace-nowrap shrink-0 self-start sm:self-auto"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Testar Conversa Ao Vivo</span>
-                  </button>
-                )}
-              </div>
+                  {onOpenChatInbox && (
+                    <button
+                      type="button"
+                      onClick={onOpenChatInbox}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-950/50 border border-brand-200 dark:border-brand-800 rounded-lg whitespace-nowrap shrink-0 self-start sm:self-auto"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Abrir Chat WhatsApp</span>
+                    </button>
+                  )}
+                </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <div>
@@ -3591,21 +3615,29 @@ export function SettingsSection({
                 </label>
               </div>
 
-              <div className="flex justify-end pt-1">
-                <button
-                  type="submit"
-                  disabled={busyAction !== null}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg disabled:opacity-60"
-                >
-                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>
-                    {busyAction === 'update_config'
-                      ? 'Salvando...'
-                      : 'Salvar Regras da Atendente'}
-                  </span>
-                </button>
-              </div>
-            </form>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="submit"
+                    disabled={busyAction !== null}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {busyAction === 'update_config'
+                        ? 'Salvando...'
+                        : 'Salvar Regras da Atendente'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+
+              <AiSimulatorPanel
+                state={state}
+                onAppendLogs={onAppendLogs}
+                onOrderCreatedFromBot={onOrderCreatedFromBot}
+                onOpenOrders={onOpenOrders}
+              />
+            </div>
           )}
 
           {/* TAB 3: WHATSAPP, ANTI-BAN & MENSAGENS AUTOMÁTICAS */}

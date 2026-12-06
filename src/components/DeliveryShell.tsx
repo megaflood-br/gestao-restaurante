@@ -184,7 +184,7 @@ const NAV_GROUPS: NavGroup[] = [
     groupLabel: 'Operação',
     items: [
       { id: 'pedidos', label: 'Pedidos', icon: ClipboardList },
-      { id: 'atendimento', label: 'Atendimento IA', icon: MessageSquare },
+      { id: 'atendimento', label: 'Atendimento WhatsApp', icon: MessageSquare },
       { id: 'clientes', label: 'CRM & Fidelidade', icon: Users },
       { id: 'entregadores', label: 'Entregadores', icon: Bike },
       { id: 'funcionarios', label: 'Funcionários', icon: Briefcase },
@@ -2452,20 +2452,9 @@ export function DeliveryShell() {
               state={state}
               onUpdateEvolution={handleUpdateEvolution}
               onAppendLogs={handleAppendWhatsappLogs}
-              onOrderCreatedFromBot={(
-                order,
-                stockMovements,
-                ingredients,
-                crmSideEffects,
-              ) =>
-                handleOrderCreated(order, {
-                  stockMovements,
-                  ingredients,
-                  customers: crmSideEffects?.customers,
-                  loyaltyRewards: crmSideEffects?.loyaltyRewards,
-                  loyaltyTransactions: crmSideEffects?.loyaltyTransactions,
-                })
-              }
+              onUpsertCustomer={handleUpsertCustomer}
+              onSendRewardOffer={handleSendRewardOffer}
+              onLaunchOrderForCustomer={handleLaunchOrderForCustomer}
               onOpenOrders={() => setActiveModule('pedidos')}
               onOpenSettings={openSettingsAt}
             />
@@ -2677,6 +2666,22 @@ export function DeliveryShell() {
               onUpdateStore={handleUpdateStore}
               onToggleStoreOpen={handleToggleStoreOpen}
               onUpdateEvolution={handleUpdateEvolution}
+              onAppendLogs={handleAppendWhatsappLogs}
+              onOrderCreatedFromBot={(
+                order,
+                stockMovements,
+                ingredients,
+                crmSideEffects,
+              ) =>
+                handleOrderCreated(order, {
+                  stockMovements,
+                  ingredients,
+                  customers: crmSideEffects?.customers,
+                  loyaltyRewards: crmSideEffects?.loyaltyRewards,
+                  loyaltyTransactions: crmSideEffects?.loyaltyTransactions,
+                })
+              }
+              onOpenOrders={() => setActiveModule('pedidos')}
               onResetWorkspace={
                 currentUser.role === 'admin' ? handleResetWorkspace : undefined
               }
