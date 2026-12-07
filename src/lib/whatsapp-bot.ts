@@ -16,6 +16,11 @@ import {
   getWeekdayLabel,
   isMenuItemAvailableOnDay,
 } from '@/lib/store-hours';
+import {
+  getConfiguredCustomerMenuUrl,
+  isCustomerMenuHost,
+  stripPanelSubdomainFromOrigin,
+} from '@/lib/domain-routing';
 import type {
   AddonGroup,
   AddonOption,
@@ -141,6 +146,11 @@ export function resolvePublicMenuUrl(
   state: DeliveryStoreState,
   requestOrigin?: string,
 ): string {
+  const configuredMenuUrl = getConfiguredCustomerMenuUrl();
+  if (configuredMenuUrl) {
+    return configuredMenuUrl;
+  }
+
   const candidates = [
     process.env.APP_URL,
     process.env.NEXT_PUBLIC_APP_URL,
@@ -150,6 +160,16 @@ export function resolvePublicMenuUrl(
   for (const candidate of candidates) {
     const origin = sanitizePublicOrigin(candidate);
     if (origin) {
+      const stripped = stripPanelSubdomainFromOrigin(origin);
+      if (stripped) return stripped;
+      try {
+        const parsed = new URL(origin);
+        if (isCustomerMenuHost(parsed.host)) {
+          return parsed.origin;
+        }
+      } catch {
+        // ignore invalid origin
+      }
       return `${origin}/cardapio`;
     }
   }
@@ -1130,8 +1150,18 @@ function buildDailyTextMenuReply(
   dayIndex: number,
   appUrl: string,
 ): string {
+  const categoryOrderMap = new Map(
+    [...state.categories]
+      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
+      .map((cat, idx) => [cat.id, idx]),
+  );
   const availableDishes = state.menuItems
     .filter((i) => i.available && isMenuItemAvailableOnDay(i, dayIndex))
+    .sort((a, b) => {
+      const orderA = categoryOrderMap.get(a.categoryId) ?? 999;
+      const orderB = categoryOrderMap.get(b.categoryId) ?? 999;
+      return orderA - orderB;
+    })
     .map((i) => formatDishMenuLine(i))
     .join('\n');
 

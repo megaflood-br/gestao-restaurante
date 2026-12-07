@@ -95,30 +95,46 @@ export function DigitalMenuSection({
     [state.menuItems],
   );
 
+  const categoryOrderMap = useMemo(() => {
+    const map = new Map<string, number>();
+    const sorted = [...state.categories].sort(
+      (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999),
+    );
+    sorted.forEach((cat, idx) => map.set(cat.id, idx));
+    return map;
+  }, [state.categories]);
+
   const filteredItems = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return state.menuItems.filter((item) => {
-      if (
-        scheduleView === 'hoje' &&
-        !isMenuItemAvailableOnDay(item, availability.currentDayIndex)
-      ) {
-        return false;
-      }
-      if (selectedCategory !== 'todas' && item.categoryId !== selectedCategory) {
-        return false;
-      }
-      if (!query) return true;
-      return (
-        item.name.toLowerCase().includes(query) ||
-        item.description.toLowerCase().includes(query)
-      );
-    });
+    return state.menuItems
+      .filter((item) => {
+        if (
+          scheduleView === 'hoje' &&
+          !isMenuItemAvailableOnDay(item, availability.currentDayIndex)
+        ) {
+          return false;
+        }
+        if (selectedCategory !== 'todas' && item.categoryId !== selectedCategory) {
+          return false;
+        }
+        if (!query) return true;
+        return (
+          item.name.toLowerCase().includes(query) ||
+          item.description.toLowerCase().includes(query)
+        );
+      })
+      .sort((a, b) => {
+        const orderA = categoryOrderMap.get(a.categoryId) ?? 999;
+        const orderB = categoryOrderMap.get(b.categoryId) ?? 999;
+        return orderA - orderB;
+      });
   }, [
     state.menuItems,
     scheduleView,
     availability.currentDayIndex,
     selectedCategory,
     search,
+    categoryOrderMap,
   ]);
 
   const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);

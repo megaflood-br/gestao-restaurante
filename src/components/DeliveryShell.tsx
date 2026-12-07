@@ -37,6 +37,7 @@ import {
 import { upsertCustomerAndAwardOrderPoints } from '@/lib/crm-engine';
 import { getCurrentMonthKey } from '@/lib/finance-engine';
 import { getStoreAvailability } from '@/lib/store-hours';
+import { resolveClientCustomerMenuUrl } from '@/lib/domain-routing';
 import {
   authFetch,
   clearMemoryAuthToken,
@@ -1173,6 +1174,25 @@ export function DeliveryShell() {
     }).catch(() => {});
   };
 
+  const handleReorderCategories = (orderedCategories: MenuCategory[]) => {
+    const normalized = orderedCategories.map((cat, idx) => ({
+      ...cat,
+      sortOrder: idx + 1,
+    }));
+    persistState((prev) => ({
+      ...prev,
+      categories: normalized,
+    }));
+    fetch('/api/catalog', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        entity: 'categories_reorder',
+        orderedIds: normalized.map((c) => c.id),
+      }),
+    }).catch(() => {});
+  };
+
   const handleAddCoupon = (coupon: Coupon) => {
     persistState((prev) => ({
       ...prev,
@@ -2159,7 +2179,7 @@ export function DeliveryShell() {
   );
   const activeNav = activeGroup?.items.find((i) => i.id === effectiveModule);
 
-  const customerMenuUrl = origin ? `${origin}/cardapio` : '/cardapio';
+  const customerMenuUrl = resolveClientCustomerMenuUrl(origin);
 
   const handleCopyCustomerLink = async () => {
     try {
@@ -2523,6 +2543,7 @@ export function DeliveryShell() {
               onDeleteMenuItem={handleDeleteMenuItem}
               onAddCategory={handleAddCategory}
               onToggleCategory={handleToggleCategory}
+              onReorderCategories={handleReorderCategories}
               onAddCoupon={handleAddCoupon}
               onToggleCoupon={handleToggleCoupon}
               onDeleteCoupon={handleDeleteCoupon}
@@ -2537,6 +2558,7 @@ export function DeliveryShell() {
               onDeleteMenuItem={handleDeleteMenuItem}
               onAddCategory={handleAddCategory}
               onToggleCategory={handleToggleCategory}
+              onReorderCategories={handleReorderCategories}
               onAddCoupon={handleAddCoupon}
               onToggleCoupon={handleToggleCoupon}
               onDeleteCoupon={handleDeleteCoupon}
@@ -2613,7 +2635,7 @@ export function DeliveryShell() {
                       )}
                     </button>
                     <a
-                      href="/cardapio"
+                      href={customerMenuUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap"

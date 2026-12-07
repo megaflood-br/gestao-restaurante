@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowRight,
@@ -13,6 +13,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { setMemoryAuthToken } from '@/lib/auth-client';
+import { resolveClientCustomerMenuUrl } from '@/lib/domain-routing';
 import {
   getHomeRouteLabel,
   ROLE_DEFINITIONS,
@@ -46,6 +47,13 @@ export function PanelLoginScreen({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [menuHref, setMenuHref] = useState('/cardapio');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setMenuHref(resolveClientCustomerMenuUrl(window.location.origin));
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -386,12 +394,12 @@ export function PanelLoginScreen({
               Acessos rápidos para outros portais:
             </p>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs font-semibold">
-              <Link
-                href="/cardapio"
+              <a
+                href={menuHref}
                 className="text-brand-700 dark:text-brand-400 hover:underline whitespace-nowrap"
               >
                 Cardápio Online
-              </Link>
+              </a>
               <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
                 ·
               </span>

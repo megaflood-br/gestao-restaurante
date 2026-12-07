@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDeliveryStore } from '@/lib/server-store';
+import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import { normalizeMenuItemDays } from '@/lib/store-hours';
 import type { Coupon, MenuCategory, MenuItem } from '@/types/delivery';
 
@@ -48,15 +48,30 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.entity === 'category') {
+      const sorted = [...db.categories].sort(
+        (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999),
+      );
+      const requestedPos = Number(body.data.sortOrder);
+      const insertIndex =
+        Number.isFinite(requestedPos) && requestedPos >= 1
+          ? Math.max(0, Math.min(sorted.length, Math.floor(requestedPos) - 1))
+          : sorted.length;
       const category: MenuCategory = {
         id: `cat-${Date.now()}`,
         name: (body.data.name || 'Nova Categoria').trim(),
         description: (body.data.description || '').trim(),
-        sortOrder: db.categories.length + 1,
+        sortOrder: insertIndex + 1,
         active: body.data.active ?? true,
       };
-      db.categories = [...db.categories, category];
-      return NextResponse.json({ ok: true, category }, { status: 201 });
+      sorted.splice(insertIndex, 0, category);
+      db.categories = sorted.map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));
+      persistDeliveryStore();
+      const created =
+        db.categories.find((cat) => cat.id === category.id) ?? category;
+      return NextResponse.json(
+        { ok: true, category: created, categories: db.categories },
+        { status: 201 },
+      );
     }
 
     if (body.entity === 'coupon') {
@@ -102,13 +117,14 @@ export async function POST(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   try {
     const body = (await request.json()) as {
-      entity: 'menu_item' | 'category' | 'coupon';
-      id: string;
-      updates: Record<string, unknown>;
+      entity: 'menu_item' | 'category' | 'categories_reorder' | 'coupon';
+      id?: string;
+      updates?: Record<string, unknown>;
+      orderedIds?: string[];
     };
     const db = getDeliveryStore();
 
-    if (body.entity === 'menu_item') {
+    if (body.entity === 'menu_item' && body.id && body.updates) {
       const sanitizedUpdates = { ...body.updates };
       if ('availableDays' in sanitizedUpdates) {
         sanitizedUpdates.availableDays = normalizeMenuItemDays(
@@ -121,14 +137,37 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ ok: true, menuItems: db.menuItems });
     }
 
-    if (body.entity === 'category') {
-      db.categories = db.categories.map((cat) =>
-        cat.id === body.id ? { ...cat, ...body.updates } : cat,
-      );
+    if (body.entity === 'categories_reorder') {
+      const orderedIds = Array.isArray(body.orderedIds) ? body.orderedIds : [];
+      const byId = new Map(db.categories.map((cat) => [cat.id, cat]));
+      const next: MenuCategory[] = [];
+      for (const id of orderedIds) {
+        const found = byId.get(id);
+        if (found) {
+          next.push(found);
+          byId.delete(id);
+        }
+      }
+      for (const remaining of byId.values()) {
+        next.push(remaining);
+      }
+      db.categories = next.map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, categories: db.categories });
     }
 
-    if (body.entity === 'coupon') {
+    if (body.entity === 'category' && body.id && body.updates) {
+      db.categories = db.categories
+        .map((cat) =>
+          cat.id === body.id ? { ...cat, ...body.updates } : cat,
+        )
+        .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
+        .map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));
+      persistDeliveryStore();
+      return NextResponse.json({ ok: true, categories: db.categories });
+    }
+
+    if (body.entity === 'coupon' && body.id && body.updates) {
       db.coupons = db.coupons.map((c) =>
         c.id === body.id ? { ...c, ...body.updates } : c,
       );

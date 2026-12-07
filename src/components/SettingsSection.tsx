@@ -53,6 +53,7 @@ import {
   parseOpeningHoursString,
   WEEKDAY_OPTIONS,
 } from '@/lib/store-hours';
+import { resolveClientCustomerMenuUrl } from '@/lib/domain-routing';
 import { StoreLocationPickerMap } from '@/components/StoreLocationPickerMap';
 import { AiSimulatorPanel } from '@/components/AiSimulatorPanel';
 import type {
@@ -1138,7 +1139,7 @@ export function SettingsSection({
     });
   };
 
-  const customerMenuUrl = origin ? `${origin}/cardapio` : '/cardapio';
+  const customerMenuUrl = resolveClientCustomerMenuUrl(origin);
   const courierPortalUrl = origin ? `${origin}/motoboy` : '/motoboy';
   const kitchenPortalUrl = origin ? `${origin}/cozinha` : '/cozinha';
   const staffPortalUrl = origin ? `${origin}/equipe` : '/equipe';
@@ -3261,7 +3262,7 @@ export function SettingsSection({
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <a
-                    href="/cardapio"
+                    href={customerMenuUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap"

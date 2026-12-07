@@ -2,6 +2,8 @@
 
 import { useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   CalendarDays,
   Camera,
   CheckCircle2,
@@ -42,6 +44,7 @@ interface CatalogCouponsSectionProps {
   onDeleteMenuItem: (id: string) => void;
   onAddCategory: (category: MenuCategory) => void;
   onToggleCategory: (id: string, active: boolean) => void;
+  onReorderCategories?: (categories: MenuCategory[]) => void;
   onAddCoupon: (coupon: Coupon) => void;
   onToggleCoupon: (id: string, active: boolean) => void;
   onDeleteCoupon: (id: string) => void;
@@ -79,6 +82,7 @@ export function CatalogCouponsSection({
   onDeleteMenuItem,
   onAddCategory,
   onToggleCategory,
+  onReorderCategories,
   onAddCoupon,
   onToggleCoupon,
   onDeleteCoupon,
@@ -122,6 +126,15 @@ export function CatalogCouponsSection({
 
   const [catName, setCatName] = useState('');
   const [catDesc, setCatDesc] = useState('');
+  const [catPosition, setCatPosition] = useState('');
+
+  const sortedCategories = useMemo(
+    () =>
+      [...state.categories].sort(
+        (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999),
+      ),
+    [state.categories],
+  );
 
   const availableCount = state.menuItems.filter((i) => i.available).length;
   const pausedCount = state.menuItems.length - availableCount;
@@ -495,34 +508,72 @@ export function CatalogCouponsSection({
     setCouponDesc('');
   };
 
+  const handleMoveCategory = (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= sortedCategories.length ||
+      toIndex >= sortedCategories.length
+    ) {
+      return;
+    }
+    const next = [...sortedCategories];
+    const [moved] = next.splice(fromIndex, 1);
+    if (!moved) return;
+    next.splice(toIndex, 0, moved);
+    const normalized = next.map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));
+    onReorderCategories?.(normalized);
+  };
+
   const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!catName.trim()) return;
+    const parsedPos = Number(catPosition);
+    const sortOrder =
+      Number.isFinite(parsedPos) && parsedPos >= 1
+        ? Math.min(sortedCategories.length + 1, Math.floor(parsedPos))
+        : sortedCategories.length + 1;
+
     const res = await fetch('/api/catalog', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         entity: 'category',
-        data: { name: catName.trim(), description: catDesc.trim() },
+        data: { name: catName.trim(), description: catDesc.trim(), sortOrder },
       }),
     }).catch(() => null);
     const data = res
-      ? ((await res.json()) as { ok: boolean; category?: MenuCategory })
+      ? ((await res.json()) as {
+          ok: boolean;
+          category?: MenuCategory;
+          categories?: MenuCategory[];
+        })
       : null;
 
-    if (data?.ok && data.category) {
+    if (data?.ok && Array.isArray(data.categories) && onReorderCategories) {
+      onReorderCategories(data.categories);
+    } else if (data?.ok && data.category) {
       onAddCategory(data.category);
     } else {
-      onAddCategory({
+      const next = [...sortedCategories];
+      const newCat: MenuCategory = {
         id: `cat-${Date.now()}`,
         name: catName.trim(),
         description: catDesc.trim(),
-        sortOrder: state.categories.length + 1,
+        sortOrder,
         active: true,
-      });
+      };
+      next.splice(sortOrder - 1, 0, newCat);
+      if (onReorderCategories) {
+        onReorderCategories(next.map((c, idx) => ({ ...c, sortOrder: idx + 1 })));
+      } else {
+        onAddCategory(newCat);
+      }
     }
     setCatName('');
     setCatDesc('');
+    setCatPosition('');
   };
 
   return (
@@ -656,7 +707,7 @@ export function CatalogCouponsSection({
                 className="px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
               >
                 <option value="todas">Todas as categorias</option>
-                {state.categories.map((c) => (
+                {sortedCategories.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>
@@ -1137,6 +1188,24 @@ export function CatalogCouponsSection({
                   className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 />
               </div>
+              <div>
+                <label
+                  htmlFor="cat-position"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Posição na ordem do cardápio
+                </label>
+                <input
+                  id="cat-position"
+                  type="number"
+                  min={1}
+                  max={sortedCategories.length + 1}
+                  value={catPosition}
+                  onChange={(e) => setCatPosition(e.target.value)}
+                  placeholder={`Ex.: ${sortedCategories.length + 1} (final da lista)`}
+                  className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                />
+              </div>
               <button
                 type="submit"
                 className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg"
@@ -1146,41 +1215,99 @@ export function CatalogCouponsSection({
             </form>
           </section>
 
-          <section className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800">
-            {state.categories.map((cat) => {
-              const count = state.menuItems.filter(
-                (i) => i.categoryId === cat.id,
-              ).length;
-              return (
-                <div
-                  key={cat.id}
-                  className="p-4 sm:px-6 flex items-center justify-between gap-4"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {cat.name}{' '}
-                      <span className="font-mono-tabular font-normal text-xs text-slate-500">
-                        · {count} {count === 1 ? 'item' : 'itens'}
-                      </span>
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {cat.description}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onToggleCategory(cat.id, !cat.active)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md border ${
-                      cat.active
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                        : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
-                    }`}
+          <section className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Ordem de Exibição no Cardápio
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Escolha a posição ou use as setas para reorganizar como as categorias aparecem para o cliente.
+                </p>
+              </div>
+            </div>
+
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {sortedCategories.map((cat, index) => {
+                const count = state.menuItems.filter(
+                  (i) => i.categoryId === cat.id,
+                ).length;
+                return (
+                  <div
+                    key={cat.id}
+                    className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
-                    {cat.active ? 'Visível' : 'Oculta'}
-                  </button>
-                </div>
-              );
-            })}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <select
+                        aria-label={`Posição da categoria ${cat.name}`}
+                        value={index + 1}
+                        onChange={(e) =>
+                          handleMoveCategory(index, Number(e.target.value) - 1)
+                        }
+                        className="w-16 px-2 py-1.5 text-xs font-mono-tabular font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white shrink-0"
+                      >
+                        {sortedCategories.map((_, posIdx) => (
+                          <option key={posIdx + 1} value={posIdx + 1}>
+                            {posIdx + 1}º
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {cat.name}{' '}
+                          <span className="font-mono-tabular font-normal text-xs text-slate-500">
+                            · {count} {count === 1 ? 'item' : 'itens'}
+                          </span>
+                        </p>
+                        {cat.description && (
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            {cat.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                      <div className="inline-flex items-center border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-950">
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          onClick={() => handleMoveCategory(index, index - 1)}
+                          aria-label={`Mover ${cat.name} para cima`}
+                          title="Mover para cima"
+                          className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === sortedCategories.length - 1}
+                          onClick={() => handleMoveCategory(index, index + 1)}
+                          aria-label={`Mover ${cat.name} para baixo`}
+                          title="Mover para baixo"
+                          className="p-1.5 border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onToggleCategory(cat.id, !cat.active)}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap ${
+                          cat.active
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                        }`}
+                      >
+                        {cat.active ? 'Visível' : 'Oculta'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </section>
         </div>
       )}
@@ -1247,7 +1374,7 @@ export function CatalogCouponsSection({
                       onChange={(e) => setItemCategory(e.target.value)}
                       className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                     >
-                      {state.categories.map((c) => (
+                      {sortedCategories.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name}
                         </option>
