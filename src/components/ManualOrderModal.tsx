@@ -45,6 +45,7 @@ import type {
   LoyaltyTransaction,
   Order,
   OrderItem,
+  OrderPaymentStatus,
   OrderPriority,
   OrderSource,
   OrderStatus,
@@ -120,6 +121,9 @@ export function ManualOrderModal({
   const [address, setAddress] = useState('');
   const [neighborhood, setNeighborhood] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('pix');
+  const [paymentStatus, setPaymentStatus] = useState<OrderPaymentStatus>(
+    initialRetroactive ? 'pago' : 'pendente',
+  );
   const [priority, setPriority] = useState<OrderPriority>('normal');
   const [priorityReason, setPriorityReason] = useState('');
   const [notes, setNotes] = useState('');
@@ -155,6 +159,7 @@ export function ManualOrderModal({
   useEffect(() => {
     if (open) {
       setIsRetroactive(initialRetroactive);
+      setPaymentStatus(initialRetroactive ? 'pago' : 'pendente');
       setError('');
       if (initialRetroactive) {
         setRetroDate(getDefaultRetroDate());
@@ -444,6 +449,7 @@ export function ManualOrderModal({
               ? tableNumber.trim()
               : undefined,
           paymentMethod,
+          paymentStatus,
           distanceKm:
             deliveryMode === 'entrega' && distanceKm !== null ? distanceKm : undefined,
           deliveryFee,
@@ -513,6 +519,7 @@ export function ManualOrderModal({
       setTableNumber('');
       setRetroNote('');
       setRetroCourierId('');
+      setPaymentStatus('pendente');
       onClose();
     } catch {
       setError('Falha ao salvar comanda.');
@@ -572,7 +579,10 @@ export function ManualOrderModal({
               >
                 <button
                   type="button"
-                  onClick={() => setIsRetroactive(false)}
+                  onClick={() => {
+                    setIsRetroactive(false);
+                    setPaymentStatus('pendente');
+                  }}
                   className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                     !isRetroactive
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
@@ -584,7 +594,10 @@ export function ManualOrderModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsRetroactive(true)}
+                  onClick={() => {
+                    setIsRetroactive(true);
+                    setPaymentStatus('pago');
+                  }}
                   className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                     isRetroactive
                       ? 'bg-amber-600 text-white shadow-xs'
@@ -1293,7 +1306,7 @@ export function ManualOrderModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label
                   htmlFor="man-pay"
@@ -1304,13 +1317,42 @@ export function ManualOrderModal({
                 <select
                   id="man-pay"
                   value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                  onChange={(e) => {
+                    const next = e.target.value as PaymentMethod;
+                    setPaymentMethod(next);
+                    if (next === 'pagamento_online') {
+                      setPaymentStatus('pago');
+                    }
+                  }}
                   className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 >
                   <option value="pix">Pix</option>
                   <option value="cartao_entrega">Cartão na Entrega</option>
                   <option value="dinheiro">Dinheiro</option>
                   <option value="pagamento_online">Pagamento Online</option>
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="man-pay-status"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Situação do Pagamento
+                </label>
+                <select
+                  id="man-pay-status"
+                  value={paymentStatus}
+                  onChange={(e) =>
+                    setPaymentStatus(e.target.value as OrderPaymentStatus)
+                  }
+                  className={`w-full px-3 py-2 text-sm border rounded-lg font-medium ${
+                    paymentStatus === 'pendente'
+                      ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                      : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                  }`}
+                >
+                  <option value="pago">Pago (Quitado)</option>
+                  <option value="pendente">Pendente de Pagamento (A Receber)</option>
                 </select>
               </div>
               <div>

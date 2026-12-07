@@ -9,6 +9,8 @@ import type {
   EmployeeStatus,
   LoyaltyPromotionType,
   LoyaltyRewardType,
+  Order,
+  OrderPaymentStatus,
   OrderPriority,
   OrderSource,
   OrderStatus,
@@ -110,6 +112,34 @@ export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
   dinheiro: 'Dinheiro',
   pagamento_online: 'Pagamento Online',
 };
+
+export const PAYMENT_STATUS_META: Record<
+  OrderPaymentStatus,
+  { label: string; shortLabel: string; textClass: string }
+> = {
+  pago: {
+    label: 'Pago',
+    shortLabel: 'Pago',
+    textClass: 'text-emerald-700 dark:text-emerald-400',
+  },
+  pendente: {
+    label: 'Pendente de Pagamento',
+    shortLabel: 'Pgto Pendente',
+    textClass: 'text-amber-700 dark:text-amber-400',
+  },
+};
+
+export function resolveOrderPaymentStatus(
+  order: Pick<Order, 'paymentStatus' | 'status' | 'paymentMethod'>,
+): OrderPaymentStatus {
+  if (order.paymentStatus === 'pago' || order.paymentStatus === 'pendente') {
+    return order.paymentStatus;
+  }
+  if (order.status === 'finalizado' || order.paymentMethod === 'pagamento_online') {
+    return 'pago';
+  }
+  return 'pendente';
+}
 
 export const COURIER_STATUS_LABEL: Record<CourierStatus, string> = {
   disponivel: 'Disponível',

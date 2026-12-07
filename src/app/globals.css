@@ -63,11 +63,13 @@
     visibility: hidden;
   }
   .thermal-receipt-80mm,
-  .thermal-receipt-80mm * {
+  .thermal-receipt-80mm *,
+  .thermal-batch-print-root,
+  .thermal-batch-print-root * {
     visibility: visible;
   }
   .thermal-receipt-80mm {
-    position: fixed;
+    position: absolute;
     left: 0;
     top: 0;
     width: 80mm;
@@ -80,9 +82,28 @@
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-  .thermal-receipt-80mm img {
+  .thermal-batch-print-root {
+    display: block !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 80mm;
+    padding: 4mm;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 11px;
+    line-height: 1.35;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .thermal-receipt-80mm img,
+  .thermal-batch-print-root img {
     display: block;
     margin: 0 auto;
     image-rendering: pixelated;
+  }
+  .thermal-batch-ticket {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

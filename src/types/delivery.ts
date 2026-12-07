@@ -1,5 +1,6 @@
 export type DeliveryModuleId =
   | 'pedidos'
+  | 'comandas'
   | 'atendimento'
   | 'entregadores'
   | 'clientes'
@@ -33,6 +34,8 @@ export type PaymentMethod =
   | 'cartao_entrega'
   | 'dinheiro'
   | 'pagamento_online';
+
+export type OrderPaymentStatus = 'pago' | 'pendente';
 
 export type DeliveryMode = 'entrega' | 'retirada' | 'salao';
 
@@ -283,6 +286,8 @@ export interface Order {
   deliveryMode: DeliveryMode;
   tableNumber?: string;
   paymentMethod: PaymentMethod;
+  paymentStatus?: OrderPaymentStatus;
+  paidAt?: string;
   changeFor?: number;
   couponCode?: string;
   subtotal: number;

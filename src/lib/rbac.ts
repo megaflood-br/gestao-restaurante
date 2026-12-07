@@ -18,6 +18,7 @@ export const SYSTEM_ROLES: SystemRole[] = [
 
 export const ALL_DELIVERY_MODULES: DeliveryModuleId[] = [
   'pedidos',
+  'comandas',
   'atendimento',
   'clientes',
   'entregadores',
@@ -43,6 +44,7 @@ export const MODULE_GROUPS_FOR_PERMISSIONS: Array<{
     groupLabel: 'Operação',
     modules: [
       'pedidos',
+      'comandas',
       'atendimento',
       'clientes',
       'entregadores',
@@ -69,6 +71,7 @@ export const MODULE_GROUPS_FOR_PERMISSIONS: Array<{
 
 export const MODULE_LABELS: Record<DeliveryModuleId, string> = {
   pedidos: 'Pedidos',
+  comandas: 'Comandas & Histórico',
   atendimento: 'Atendimento IA',
   clientes: 'CRM & Fidelidade',
   entregadores: 'Entregadores',
@@ -112,6 +115,7 @@ export const ROLE_DEFINITIONS: Record<SystemRole, RoleDefinition> = {
     defaultModule: 'pedidos',
     allowedModules: [
       'pedidos',
+      'comandas',
       'atendimento',
       'clientes',
       'entregadores',

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Printer, X, Bike, Flame } from 'lucide-react';
+import { Printer, X, Bike, Flame, CheckCircle2, Clock } from 'lucide-react';
 import {
   formatCurrencyBRL,
   formatDateTimeBR,
@@ -9,11 +9,14 @@ import {
   ORDER_SOURCE_LABEL,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABEL,
+  PAYMENT_STATUS_META,
+  resolveOrderPaymentStatus,
 } from '@/lib/formatters';
 import { KitchenTicketQr } from '@/components/KitchenTicketQr';
 import type {
   Courier,
   Order,
+  OrderPaymentStatus,
   OrderPriority,
   OrderStatus,
   StoreSettings,
@@ -34,6 +37,10 @@ interface OrderDetailDrawerProps {
     priority: OrderPriority,
     priorityReason?: string,
   ) => Promise<void>;
+  onUpdatePaymentStatus?: (
+    orderId: string,
+    paymentStatus: OrderPaymentStatus,
+  ) => Promise<void> | void;
 }
 
 export function OrderDetailDrawer({
@@ -43,11 +50,13 @@ export function OrderDetailDrawer({
   onClose,
   onUpdateStatus,
   onUpdatePriority,
+  onUpdatePaymentStatus,
 }: OrderDetailDrawerProps) {
   const [selectedCourierId, setSelectedCourierId] = useState('');
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmFinalize, setConfirmFinalize] = useState(false);
   const [updatingPriority, setUpdatingPriority] = useState(false);
+  const [updatingPayment, setUpdatingPayment] = useState(false);
 
   useEffect(() => {
     if (order) {
@@ -65,6 +74,8 @@ export function OrderDetailDrawer({
   if (!order) return null;
 
   const statusMeta = ORDER_STATUS_META[order.status];
+  const paymentStatus = resolveOrderPaymentStatus(order);
+  const paymentStatusMeta = PAYMENT_STATUS_META[paymentStatus];
   const assignedCourier = couriers.find((c) => c.id === order.courierId);
 
   const isReadyInHouse =
@@ -191,6 +202,58 @@ export function OrderDetailDrawer({
               </div>
             )}
           </div>
+
+          {/* Payment Status Control */}
+          {order.status !== 'cancelado' && (
+            <div
+              className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+                paymentStatus === 'pendente'
+                  ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800'
+                  : 'bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/80'
+              }`}
+            >
+              <div className="min-w-0 space-y-0.5 text-xs">
+                <p className={`font-bold inline-flex items-center gap-1.5 ${paymentStatusMeta.textClass}`}>
+                  {paymentStatus === 'pago' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{paymentStatusMeta.label}</span>
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  {paymentStatus === 'pago'
+                    ? order.paidAt
+                      ? `Confirmado em ${formatDateTimeBR(order.paidAt)}`
+                      : 'Pagamento confirmado'
+                    : 'Valor ainda não quitado · pode imprimir para cobrança'}
+                </p>
+              </div>
+
+              {onUpdatePaymentStatus && (
+                <button
+                  type="button"
+                  disabled={updatingPayment}
+                  onClick={async () => {
+                    setUpdatingPayment(true);
+                    const nextPay: OrderPaymentStatus =
+                      paymentStatus === 'pago' ? 'pendente' : 'pago';
+                    await onUpdatePaymentStatus(order.id, nextPay);
+                    setUpdatingPayment(false);
+                  }}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap disabled:opacity-50 ${
+                    paymentStatus === 'pendente'
+                      ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                      : 'bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                  }`}
+                >
+                  {paymentStatus === 'pendente'
+                    ? 'Confirmar Pagamento'
+                    : 'Marcar Pendente'}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Kitchen Priority Control */}
           {onUpdatePriority &&
@@ -363,6 +426,19 @@ export function OrderDetailDrawer({
               <p className="pt-1">
                 PGTO: {PAYMENT_METHOD_LABEL[order.paymentMethod]}
               </p>
+              {order.status !== 'cancelado' && (
+                <p
+                  className={
+                    paymentStatus === 'pendente'
+                      ? 'pt-1 font-bold text-center border border-dashed border-slate-500 dark:border-slate-500 py-1'
+                      : 'text-[11px]'
+                  }
+                >
+                  {paymentStatus === 'pendente'
+                    ? '*** PENDENTE DE PAGAMENTO ***'
+                    : 'SITUAÇÃO PGTO: PAGO'}
+                </p>
+              )}
             </div>
 
             <KitchenTicketQr order={order} />

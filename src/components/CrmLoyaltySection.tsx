@@ -4,13 +4,15 @@ import { useMemo, useState } from 'react';
 import {
   Award,
   CheckCircle2,
+  Clock,
   Edit3,
   Gift,
-  History,
   MapPin,
   MessageCircle,
   Phone,
   Plus,
+  Printer,
+  Receipt,
   Search,
   ShoppingBag,
   Sparkles,
@@ -22,10 +24,15 @@ import {
 } from 'lucide-react';
 import {
   formatCurrencyBRL,
+  formatDateTimeBR,
   formatTimeBR,
   LOYALTY_PROMO_TYPE_LABEL,
   LOYALTY_REWARD_TYPE_LABEL,
+  ORDER_SOURCE_LABEL,
   ORDER_STATUS_META,
+  PAYMENT_METHOD_LABEL,
+  PAYMENT_STATUS_META,
+  resolveOrderPaymentStatus,
 } from '@/lib/formatters';
 import {
   formatPhoneBR,
@@ -33,6 +40,8 @@ import {
   getCustomerOrders,
   normalizePhoneDigits,
 } from '@/lib/crm-engine';
+import { OrderDetailDrawer } from '@/components/OrderDetailDrawer';
+import { ThermalBatchPrintSheet } from '@/components/ThermalBatchPrintSheet';
 import type {
   CrmCustomer,
   DeliveryStoreState,
@@ -42,6 +51,10 @@ import type {
   LoyaltyPromotionType,
   LoyaltyReward,
   LoyaltyRewardType,
+  Order,
+  OrderPaymentStatus,
+  OrderPriority,
+  OrderStatus,
 } from '@/types/delivery';
 
 interface CrmLoyaltySectionProps {
@@ -67,9 +80,29 @@ interface CrmLoyaltySectionProps {
     updates: Partial<LoyaltyProgramConfig>,
   ) => Promise<void> | void;
   onLaunchOrderForCustomer: (customer: CrmCustomer) => void;
+  onUpdateOrderStatus?: (
+    orderId: string,
+    status: OrderStatus,
+    courierId?: string,
+  ) => Promise<void>;
+  onUpdateOrderPriority?: (
+    orderId: string,
+    priority: OrderPriority,
+    priorityReason?: string,
+  ) => Promise<void>;
+  onUpdateOrderPaymentStatus?: (
+    orderId: string,
+    paymentStatus: OrderPaymentStatus,
+  ) => Promise<void>;
 }
 
 type CrmTab = 'clientes' | 'promocoes' | 'premios';
+type CustomerComandaFilter =
+  | 'todas'
+  | 'fechadas'
+  | 'pendentes_pgto'
+  | 'em_aberto'
+  | 'canceladas';
 
 export function CrmLoyaltySection({
   state,
@@ -84,6 +117,9 @@ export function CrmLoyaltySection({
   onDeleteReward,
   onUpdateLoyaltyConfig,
   onLaunchOrderForCustomer,
+  onUpdateOrderStatus,
+  onUpdateOrderPriority,
+  onUpdateOrderPaymentStatus,
 }: CrmLoyaltySectionProps) {
   const customers = state.customers ?? [];
   const loyaltyConfig = state.loyaltyConfig;
@@ -96,6 +132,11 @@ export function CrmLoyaltySection({
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
     customers[0]?.id ?? '',
   );
+  const [comandaFilter, setComandaFilter] =
+    useState<CustomerComandaFilter>('todas');
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [printOrders, setPrintOrders] = useState<Order[]>([]);
+  const [printTitle, setPrintTitle] = useState('COMANDAS PENDENTES DE PAGAMENTO');
   const [feedback, setFeedback] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -182,6 +223,138 @@ export function CrmLoyaltySection({
     if (!activeCustomer) return [];
     return getCustomerOrders(state.orders, activeCustomer, activeCustomer.phone);
   }, [state.orders, activeCustomer]);
+
+  const activeCustomerPendingPaymentOrders = useMemo(
+    () =>
+      activeCustomerOrders.filter(
+        (o) =>
+          o.status !== 'cancelado' &&
+          resolveOrderPaymentStatus(o) === 'pendente',
+      ),
+    [activeCustomerOrders],
+  );
+
+  const activeCustomerPendingTotal = useMemo(
+    () =>
+      activeCustomerPendingPaymentOrders.reduce((sum, o) => sum + o.total, 0),
+    [activeCustomerPendingPaymentOrders],
+  );
+
+  const activeCustomerComandaCounts = useMemo(() => {
+    let fechadas = 0;
+    let pendentesPgto = 0;
+    let emAberto = 0;
+    let canceladas = 0;
+    for (const o of activeCustomerOrders) {
+      if (o.status === 'finalizado') fechadas += 1;
+      else if (o.status === 'cancelado') canceladas += 1;
+      else emAberto += 1;
+      if (
+        o.status !== 'cancelado' &&
+        resolveOrderPaymentStatus(o) === 'pendente'
+      ) {
+        pendentesPgto += 1;
+      }
+    }
+    return {
+      todas: activeCustomerOrders.length,
+      fechadas,
+      pendentesPgto,
+      emAberto,
+      canceladas,
+    };
+  }, [activeCustomerOrders]);
+
+  const filteredCustomerOrders = useMemo(() => {
+    return activeCustomerOrders.filter((o) => {
+      if (comandaFilter === 'fechadas') return o.status === 'finalizado';
+      if (comandaFilter === 'pendentes_pgto') {
+        return (
+          o.status !== 'cancelado' &&
+          resolveOrderPaymentStatus(o) === 'pendente'
+        );
+      }
+      if (comandaFilter === 'em_aberto') {
+        return o.status !== 'finalizado' && o.status !== 'cancelado';
+      }
+      if (comandaFilter === 'canceladas') return o.status === 'cancelado';
+      return true;
+    });
+  }, [activeCustomerOrders, comandaFilter]);
+
+  const unpaidSummaryByCustomerId = useMemo(() => {
+    const map = new Map<string, { count: number; total: number }>();
+    for (const cust of customers) {
+      const orders = getCustomerOrders(state.orders, cust, cust.phone);
+      let count = 0;
+      let total = 0;
+      for (const o of orders) {
+        if (
+          o.status !== 'cancelado' &&
+          resolveOrderPaymentStatus(o) === 'pendente'
+        ) {
+          count += 1;
+          total += o.total;
+        }
+      }
+      if (count > 0) {
+        map.set(cust.id, { count, total });
+      }
+    }
+    return map;
+  }, [customers, state.orders]);
+
+  const activeSelectedOrder = useMemo(() => {
+    if (!selectedOrderId) return null;
+    return state.orders.find((o) => o.id === selectedOrderId) ?? null;
+  }, [selectedOrderId, state.orders]);
+
+  const triggerBatchPrint = (ordersToPrint: Order[], title: string) => {
+    if (ordersToPrint.length === 0) return;
+    setSelectedOrderId(null);
+    setPrintOrders(ordersToPrint);
+    setPrintTitle(title);
+    setTimeout(() => {
+      window.print();
+    }, 80);
+  };
+
+  const handleTogglePaymentStatus = async (order: Order) => {
+    if (!onUpdateOrderPaymentStatus) return;
+    const current = resolveOrderPaymentStatus(order);
+    const next: OrderPaymentStatus = current === 'pago' ? 'pendente' : 'pago';
+    setBusyId(`pay-${order.id}`);
+    try {
+      await onUpdateOrderPaymentStatus(order.id, next);
+      setFeedback(
+        next === 'pago'
+          ? `Comanda #${order.orderNumber} marcada como Paga.`
+          : `Comanda #${order.orderNumber} marcada como Pendente de Pagamento.`,
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSettleAllPendingForCustomer = async () => {
+    if (
+      !onUpdateOrderPaymentStatus ||
+      activeCustomerPendingPaymentOrders.length === 0
+    ) {
+      return;
+    }
+    setBusyId('settle-all');
+    try {
+      for (const order of activeCustomerPendingPaymentOrders) {
+        await onUpdateOrderPaymentStatus(order.id, 'pago');
+      }
+      setFeedback(
+        `${activeCustomerPendingPaymentOrders.length} comanda(s) pendente(s) de ${activeCustomer?.name ?? 'cliente'} marcada(s) como Paga(s).`,
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const activeCustomerTransactions = useMemo(() => {
     if (!activeCustomer) return [];
@@ -606,11 +779,15 @@ export function CrmLoyaltySection({
                     cust.pointsBalance,
                     rewards,
                   );
+                  const unpaid = unpaidSummaryByCustomerId.get(cust.id);
                   return (
                     <button
                       key={cust.id}
                       type="button"
-                      onClick={() => setSelectedCustomerId(cust.id)}
+                      onClick={() => {
+                        setSelectedCustomerId(cust.id);
+                        setComandaFilter('todas');
+                      }}
                       className={`w-full text-left p-4 transition-colors ${
                         isSelected
                           ? 'bg-brand-50/70 dark:bg-brand-950/30'
@@ -639,17 +816,24 @@ export function CrmLoyaltySection({
                           ? `${cust.address} · ${cust.neighborhood}`
                           : 'Endereço não cadastrado'}
                       </p>
-                      <div className="mt-2 flex items-center justify-between gap-2 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
                         <span>
                           {cust.ordersCount}{' '}
-                          {cust.ordersCount === 1 ? 'pedido' : 'pedidos'} ·{' '}
+                          {cust.ordersCount === 1 ? 'comanda' : 'comandas'} ·{' '}
                           {formatCurrencyBRL(cust.totalSpent)}
                         </span>
-                        {unlocked.length > 0 && (
+                        {unpaid ? (
+                          <span className="font-sans font-semibold text-amber-700 dark:text-amber-400">
+                            {unpaid.count} pendente(s) ·{' '}
+                            <span className="font-mono-tabular">
+                              {formatCurrencyBRL(unpaid.total)}
+                            </span>
+                          </span>
+                        ) : unlocked.length > 0 ? (
                           <span className="font-sans font-semibold text-emerald-700 dark:text-emerald-400">
                             {unlocked.length} prêmio(s) disponível(is)
                           </span>
-                        )}
+                        ) : null}
                       </div>
                     </button>
                   );
@@ -946,60 +1130,253 @@ export function CrmLoyaltySection({
                   )}
                 </div>
 
-                {/* Order History */}
+                {/* Comandas do Cliente */}
                 <div className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <History className="w-4 h-4 text-slate-500" aria-hidden="true" />
-                      <span>Histórico de Pedidos ({activeCustomerOrders.length})</span>
+                      <Receipt
+                        className="w-4 h-4 text-brand-600"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Comandas do Cliente ({activeCustomerOrders.length})
+                      </span>
                     </h3>
+
+                    {activeCustomerPendingPaymentOrders.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerBatchPrint(
+                              activeCustomerPendingPaymentOrders,
+                              `COMANDAS PENDENTES — ${activeCustomer.name.toUpperCase()}`,
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/50 rounded-lg whitespace-nowrap"
+                        >
+                          <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            Imprimir Pendentes (
+                            {activeCustomerPendingPaymentOrders.length})
+                          </span>
+                        </button>
+                        {onUpdateOrderPaymentStatus && (
+                          <button
+                            type="button"
+                            disabled={busyId !== null}
+                            onClick={handleSettleAllPendingForCustomer}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <CheckCircle2
+                              className="w-3.5 h-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>Quitar Todas</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
+
+                  {activeCustomerPendingPaymentOrders.length > 0 && (
+                    <div className="px-3.5 py-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
+                        <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {activeCustomerPendingPaymentOrders.length}{' '}
+                          {activeCustomerPendingPaymentOrders.length === 1
+                            ? 'comanda pendente de pagamento'
+                            : 'comandas pendentes de pagamento'}
+                        </span>
+                      </span>
+                      <span className="font-mono-tabular font-bold text-amber-900 dark:text-amber-200">
+                        A receber: {formatCurrencyBRL(activeCustomerPendingTotal)}
+                      </span>
+                    </div>
+                  )}
+
+                  {activeCustomerOrders.length > 0 && (
+                    <div
+                      role="tablist"
+                      aria-label="Filtrar comandas do cliente"
+                      className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    >
+                      {(
+                        [
+                          {
+                            id: 'todas',
+                            label: 'Todas',
+                            count: activeCustomerComandaCounts.todas,
+                          },
+                          {
+                            id: 'fechadas',
+                            label: 'Fechadas',
+                            count: activeCustomerComandaCounts.fechadas,
+                          },
+                          {
+                            id: 'pendentes_pgto',
+                            label: 'Pgto Pendente',
+                            count: activeCustomerComandaCounts.pendentesPgto,
+                          },
+                          {
+                            id: 'em_aberto',
+                            label: 'Em Aberto',
+                            count: activeCustomerComandaCounts.emAberto,
+                          },
+                          {
+                            id: 'canceladas',
+                            label: 'Canceladas',
+                            count: activeCustomerComandaCounts.canceladas,
+                          },
+                        ] as const
+                      ).map((tab) => {
+                        const isActive = comandaFilter === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => setComandaFilter(tab.id)}
+                            className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                              isActive
+                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            <span>{tab.label}</span>
+                            <span className="ml-1 font-mono-tabular text-[11px] opacity-75">
+                              ({tab.count})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {activeCustomerOrders.length === 0 ? (
                     <p className="text-xs text-slate-500">
-                      Este cliente ainda não possui pedidos registrados.
+                      Este cliente ainda não possui comandas registradas.
+                    </p>
+                  ) : filteredCustomerOrders.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-4 text-center">
+                      Nenhuma comanda nesta categoria para este cliente.
                     </p>
                   ) : (
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-                      {activeCustomerOrders.slice(0, 8).map((order) => {
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg max-h-[480px] overflow-y-auto">
+                      {filteredCustomerOrders.map((order) => {
                         const meta = ORDER_STATUS_META[order.status];
+                        const payStatus = resolveOrderPaymentStatus(order);
+                        const payMeta = PAYMENT_STATUS_META[payStatus];
+                        const isCanceled = order.status === 'cancelado';
+                        const isPendingPay = !isCanceled && payStatus === 'pendente';
+
                         return (
                           <div
                             key={order.id}
-                            className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                            onClick={() => setSelectedOrderId(order.id)}
+                            className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs cursor-pointer transition-colors ${
+                              isPendingPay
+                                ? 'bg-amber-50/35 dark:bg-amber-950/15 hover:bg-amber-50/70 dark:hover:bg-amber-950/30'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                            }`}
                           >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="font-mono-tabular font-bold text-slate-900 dark:text-white">
                                   #{order.orderNumber}
                                 </span>
                                 <span className={`font-semibold ${meta.textClass}`}>
                                   {meta.label}
                                 </span>
+                                {!isCanceled && (
+                                  <span
+                                    className={`font-semibold ${payMeta.textClass}`}
+                                  >
+                                    · {payMeta.label}
+                                  </span>
+                                )}
+                                {order.retroactive && (
+                                  <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                    · Retroativa
+                                  </span>
+                                )}
                                 <span className="font-mono-tabular text-slate-400">
-                                  {formatTimeBR(order.createdAt)}
+                                  {formatDateTimeBR(order.createdAt)}
                                 </span>
                               </div>
-                              <p className="mt-1 text-slate-600 dark:text-slate-300 truncate">
+
+                              <p className="text-slate-600 dark:text-slate-300 truncate">
                                 {order.items
                                   .map((i) => `${i.quantity}x ${i.name}`)
                                   .join(', ')}
                               </p>
+
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {ORDER_SOURCE_LABEL[order.source]} ·{' '}
+                                {order.deliveryMode === 'retirada'
+                                  ? 'Retirada'
+                                  : order.deliveryMode === 'salao'
+                                    ? order.tableNumber
+                                      ? `Salão (${order.tableNumber})`
+                                      : 'Salão'
+                                    : order.neighborhood || 'Entrega'}{' '}
+                                · {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                              </p>
+
                               {order.loyaltyRewardTitle && (
-                                <p className="mt-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                                   Prêmio: {order.loyaltyRewardTitle}
                                 </p>
                               )}
                             </div>
-                            <div className="text-right font-mono-tabular shrink-0">
-                              <p className="font-bold text-slate-900 dark:text-white">
-                                {formatCurrencyBRL(order.total)}
-                              </p>
-                              {order.loyaltyPointsEarned ? (
-                                <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                                  +{order.loyaltyPointsEarned} pts
+
+                            <div
+                              className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="text-right font-mono-tabular">
+                                <p className="font-bold text-slate-900 dark:text-white">
+                                  {formatCurrencyBRL(order.total)}
                                 </p>
-                              ) : null}
+                                {order.loyaltyPointsEarned ? (
+                                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                                    +{order.loyaltyPointsEarned} pts
+                                  </p>
+                                ) : null}
+                              </div>
+
+                              <div className="inline-flex items-center gap-1.5">
+                                {!isCanceled && onUpdateOrderPaymentStatus && (
+                                  <button
+                                    type="button"
+                                    disabled={busyId !== null}
+                                    onClick={() => handleTogglePaymentStatus(order)}
+                                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors disabled:opacity-50 ${
+                                      isPendingPay
+                                        ? 'text-white bg-emerald-700 hover:bg-emerald-800'
+                                        : 'text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                    }`}
+                                  >
+                                    {isPendingPay ? 'Quitar' : 'Marcar Pendente'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    triggerBatchPrint(
+                                      [order],
+                                      `COMANDA #${order.orderNumber}`,
+                                    )
+                                  }
+                                  aria-label={`Imprimir comanda #${order.orderNumber}`}
+                                  title="Imprimir comanda 80mm"
+                                  className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
                           </div>
                         );
@@ -1749,6 +2126,26 @@ export function CrmLoyaltySection({
           </form>
         </div>
       )}
+
+      {!activeSelectedOrder && printOrders.length > 0 && (
+        <ThermalBatchPrintSheet
+          orders={printOrders}
+          store={state.store}
+          title={printTitle}
+        />
+      )}
+
+      <OrderDetailDrawer
+        order={activeSelectedOrder}
+        store={state.store}
+        couriers={state.couriers}
+        onClose={() => setSelectedOrderId(null)}
+        onUpdateStatus={
+          onUpdateOrderStatus ?? (async () => {})
+        }
+        onUpdatePriority={onUpdateOrderPriority}
+        onUpdatePaymentStatus={onUpdateOrderPaymentStatus}
+      />
     </div>
   );
 }

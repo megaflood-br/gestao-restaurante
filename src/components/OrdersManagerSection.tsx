@@ -21,6 +21,7 @@ import {
   ORDER_SOURCE_LABEL,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABEL,
+  resolveOrderPaymentStatus,
 } from '@/lib/formatters';
 import { ManualOrderModal } from '@/components/ManualOrderModal';
 import { OrderDetailDrawer } from '@/components/OrderDetailDrawer';
@@ -30,6 +31,7 @@ import type {
   CrmCustomer,
   DeliveryStoreState,
   Order,
+  OrderPaymentStatus,
   OrderPriority,
   OrderStatus,
 } from '@/types/delivery';
@@ -48,6 +50,10 @@ interface OrdersManagerSectionProps {
     orderId: string,
     priority: OrderPriority,
     priorityReason?: string,
+  ) => Promise<void>;
+  onUpdateOrderPaymentStatus?: (
+    orderId: string,
+    paymentStatus: OrderPaymentStatus,
   ) => Promise<void>;
 }
 
@@ -90,6 +96,7 @@ export function OrdersManagerSection({
   onOrderCreated,
   onUpdateOrderStatus,
   onUpdateOrderPriority,
+  onUpdateOrderPaymentStatus,
 }: OrdersManagerSectionProps) {
   const [viewMode, setViewMode] = useState<'kanban' | 'lista'>('kanban');
   const [search, setSearch] = useState('');
@@ -496,10 +503,16 @@ export function OrdersManagerSection({
                             </p>
 
                             <div className="pt-1 flex items-center justify-between text-xs">
-                              <span className="text-slate-500 dark:text-slate-400">
+                              <span className="text-slate-500 dark:text-slate-400 truncate">
                                 {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                                {order.status !== 'cancelado' &&
+                                  resolveOrderPaymentStatus(order) === 'pendente' && (
+                                    <span className="ml-1.5 font-semibold text-amber-700 dark:text-amber-400">
+                                      · Pgto pendente
+                                    </span>
+                                  )}
                               </span>
-                              <span className="font-mono-tabular font-bold text-slate-900 dark:text-white">
+                              <span className="font-mono-tabular font-bold text-slate-900 dark:text-white shrink-0">
                                 {formatCurrencyBRL(order.total)}
                               </span>
                             </div>
@@ -673,7 +686,13 @@ export function OrdersManagerSection({
                           </div>
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                          <div>{PAYMENT_METHOD_LABEL[order.paymentMethod]}</div>
+                          {order.status !== 'cancelado' &&
+                            resolveOrderPaymentStatus(order) === 'pendente' && (
+                              <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                                Pgto pendente
+                              </div>
+                            )}
                         </td>
                         <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
                           <span className={meta.textClass}>{meta.label}</span>
@@ -792,6 +811,7 @@ export function OrdersManagerSection({
         onClose={() => setSelectedOrder(null)}
         onUpdateStatus={onUpdateOrderStatus}
         onUpdatePriority={onUpdateOrderPriority}
+        onUpdatePaymentStatus={onUpdateOrderPaymentStatus}
       />
     </div>
   );

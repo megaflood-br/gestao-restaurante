@@ -35,6 +35,7 @@ import type {
   DeliveryMode,
   Order,
   OrderItem,
+  OrderPaymentStatus,
   OrderPriority,
   OrderSource,
   OrderStatus,
@@ -63,6 +64,7 @@ interface CreateOrderPayload {
   deliveryMode: DeliveryMode;
   tableNumber?: string;
   paymentMethod: PaymentMethod;
+  paymentStatus?: OrderPaymentStatus;
   changeFor?: number;
   couponCode?: string;
   loyaltyRewardId?: string;
@@ -403,6 +405,16 @@ export async function POST(request: NextRequest) {
       deliveryMode: body.deliveryMode,
       tableNumber: cleanTableNumber,
       paymentMethod: body.paymentMethod,
+      paymentStatus:
+        body.paymentStatus === 'pago' || body.paymentStatus === 'pendente'
+          ? body.paymentStatus
+          : body.paymentMethod === 'pagamento_online'
+            ? 'pago'
+            : undefined,
+      paidAt:
+        body.paymentStatus === 'pago' || body.paymentMethod === 'pagamento_online'
+          ? orderTimestamp
+          : undefined,
       changeFor: body.changeFor,
       couponCode: appliedCoupon,
       loyaltyRewardId: appliedRewardId,
@@ -584,6 +596,7 @@ export async function PATCH(request: NextRequest) {
       courierId?: string;
       priority?: OrderPriority;
       priorityReason?: string;
+      paymentStatus?: OrderPaymentStatus;
       acknowledgePriority?: { by: string };
     };
 
@@ -598,6 +611,12 @@ export async function PATCH(request: NextRequest) {
 
     const now = new Date().toISOString();
     const wasPriority = order.priority === 'prioritario';
+
+    if (body.paymentStatus === 'pago' || body.paymentStatus === 'pendente') {
+      order.paymentStatus = body.paymentStatus;
+      order.paidAt = body.paymentStatus === 'pago' ? now : undefined;
+      order.updatedAt = now;
+    }
 
     if (body.courierId !== undefined) {
       order.courierId = body.courierId;

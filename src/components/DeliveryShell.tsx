@@ -17,6 +17,7 @@ import {
   MessageSquare,
   Moon,
   PackageCheck,
+  Receipt,
   Settings,
   ShieldCheck,
   Sun,
@@ -71,6 +72,13 @@ const DigitalMenuSection = dynamic(
 );
 const OrdersManagerSection = dynamic(
   () => import('@/components/OrdersManagerSection').then((m) => m.OrdersManagerSection),
+  { ssr: false, loading: sectionLoading },
+);
+const ComandasHistorySection = dynamic(
+  () =>
+    import('@/components/ComandasHistorySection').then(
+      (m) => m.ComandasHistorySection,
+    ),
   { ssr: false, loading: sectionLoading },
 );
 const WhatsappEvolutionSection = dynamic(
@@ -157,6 +165,7 @@ import type {
   MenuCategory,
   MenuItem,
   Order,
+  OrderPaymentStatus,
   OrderPriority,
   OrderStatus,
   RecurringExpense,
@@ -185,6 +194,7 @@ const NAV_GROUPS: NavGroup[] = [
     groupLabel: 'Operação',
     items: [
       { id: 'pedidos', label: 'Pedidos', icon: ClipboardList },
+      { id: 'comandas', label: 'Comandas', icon: Receipt },
       { id: 'atendimento', label: 'Atendimento WhatsApp', icon: MessageSquare },
       { id: 'clientes', label: 'CRM & Fidelidade', icon: Users },
       { id: 'entregadores', label: 'Entregadores', icon: Bike },
@@ -1079,6 +1089,39 @@ export function DeliveryShell() {
           id: orderId,
           priority,
           priorityReason,
+        }),
+      });
+    } catch {
+      // Optimistic state remains
+    }
+  };
+
+  const handleUpdateOrderPaymentStatus = async (
+    orderId: string,
+    paymentStatus: OrderPaymentStatus,
+  ) => {
+    const now = new Date().toISOString();
+    persistState((prev) => ({
+      ...prev,
+      orders: prev.orders.map((order) =>
+        order.id === orderId
+          ? {
+              ...order,
+              paymentStatus,
+              paidAt: paymentStatus === 'pago' ? now : undefined,
+              updatedAt: now,
+            }
+          : order,
+      ),
+    }));
+
+    try {
+      await authFetch('/api/orders', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: orderId,
+          paymentStatus,
         }),
       });
     } catch {
@@ -2466,6 +2509,14 @@ export function DeliveryShell() {
               onOrderCreated={handleOrderCreated}
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onUpdateOrderPriority={handleUpdateOrderPriority}
+              onUpdateOrderPaymentStatus={handleUpdateOrderPaymentStatus}
+            />
+          ) : effectiveModule === 'comandas' ? (
+            <ComandasHistorySection
+              state={state}
+              onUpdateOrderStatus={handleUpdateOrderStatus}
+              onUpdateOrderPriority={handleUpdateOrderPriority}
+              onUpdateOrderPaymentStatus={handleUpdateOrderPaymentStatus}
             />
           ) : effectiveModule === 'atendimento' ? (
             <WhatsappEvolutionSection
@@ -2492,6 +2543,9 @@ export function DeliveryShell() {
               onDeleteReward={handleDeleteLoyaltyReward}
               onUpdateLoyaltyConfig={handleUpdateLoyaltyConfig}
               onLaunchOrderForCustomer={handleLaunchOrderForCustomer}
+              onUpdateOrderStatus={handleUpdateOrderStatus}
+              onUpdateOrderPriority={handleUpdateOrderPriority}
+              onUpdateOrderPaymentStatus={handleUpdateOrderPaymentStatus}
             />
           ) : effectiveModule === 'entregadores' ? (
             <CouriersReportsSection
@@ -2717,6 +2771,7 @@ export function DeliveryShell() {
               onOrderCreated={handleOrderCreated}
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onUpdateOrderPriority={handleUpdateOrderPriority}
+              onUpdateOrderPaymentStatus={handleUpdateOrderPaymentStatus}
             />
           )}
         </main>
