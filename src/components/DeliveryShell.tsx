@@ -1204,16 +1204,20 @@ export function DeliveryShell() {
   };
 
   const handleToggleCategory = (id: string, active: boolean) => {
+    handleUpdateCategory(id, { active });
+  };
+
+  const handleUpdateCategory = (id: string, updates: Partial<MenuCategory>) => {
     persistState((prev) => ({
       ...prev,
       categories: prev.categories.map((cat) =>
-        cat.id === id ? { ...cat, active } : cat,
+        cat.id === id ? { ...cat, ...updates } : cat,
       ),
     }));
     fetch('/api/catalog', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ entity: 'category', id, updates: { active } }),
+      body: JSON.stringify({ entity: 'category', id, updates }),
     }).catch(() => {});
   };
 
@@ -2597,6 +2601,7 @@ export function DeliveryShell() {
               onDeleteMenuItem={handleDeleteMenuItem}
               onAddCategory={handleAddCategory}
               onToggleCategory={handleToggleCategory}
+              onUpdateCategory={handleUpdateCategory}
               onReorderCategories={handleReorderCategories}
               onAddCoupon={handleAddCoupon}
               onToggleCoupon={handleToggleCoupon}
@@ -2612,6 +2617,7 @@ export function DeliveryShell() {
               onDeleteMenuItem={handleDeleteMenuItem}
               onAddCategory={handleAddCategory}
               onToggleCategory={handleToggleCategory}
+              onUpdateCategory={handleUpdateCategory}
               onReorderCategories={handleReorderCategories}
               onAddCoupon={handleAddCoupon}
               onToggleCoupon={handleToggleCoupon}

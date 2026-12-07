@@ -315,6 +315,7 @@ export function canRoleAccessModule(
   moduleId: DeliveryModuleId,
   customAllowedModules?: DeliveryModuleId[],
 ): boolean {
+  if (role === 'admin') return true;
   const list =
     customAllowedModules && customAllowedModules.length > 0
       ? customAllowedModules

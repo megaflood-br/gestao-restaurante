@@ -175,6 +175,8 @@ export interface MenuCategory {
   description: string;
   sortOrder: number;
   active: boolean;
+  /** Quando false, a IA do WhatsApp não envia os itens desta categoria ao listar os pratos/cardápio */
+  sendInWhatsappAi?: boolean;
 }
 
 export interface AddonOption {

@@ -783,37 +783,70 @@ function buildStoreContextPrompt(
   const storeAvailability = getStoreAvailability(state.store);
   const todayLabel = getWeekdayLabel(storeAvailability.currentDayIndex);
 
-  const menuSummary = state.menuItems
-    .map((item) => {
-      const price = item.promoPrice ?? item.price;
-      const availableToday = isMenuItemAvailableOnDay(
-        item,
-        storeAvailability.currentDayIndex,
-      );
-      const status = !item.available
-        ? 'Esgotado'
-        : availableToday
-          ? 'Disponível hoje'
-          : `Indisponível hoje — servido somente: ${formatMenuItemDaysLabel(item.availableDays)}`;
-      const addons = (item.addonGroups ?? [])
-        .filter((g) => getActiveGroupOptions(g).length > 0)
-        .map((g) => {
-          const isVar = isSizeOrVariationGroup(g);
-          const tag = isVar
-            ? 'PERGUNTAR AO CLIENTE ANTES DE FECHAR'
-            : 'opcional';
-          const opts = getActiveGroupOptions(g)
-            .map((o) =>
-              isVar
-                ? `${o.name} -> ${formatCurrencyBRL(price + o.price)}${o.price > 0 ? ` (+${formatCurrencyBRL(o.price)})` : ''}`
-                : `${o.name}${o.price > 0 ? ` +${formatCurrencyBRL(o.price)}` : ''}`,
-            )
-            .join(', ');
-          return `${g.title} (${tag}): ${opts}`;
-        })
-        .join(' | ');
-      return `- [ID: ${item.id}] ${item.name} (${status}) — base ${formatCurrencyBRL(price)} (${item.serves}). ${item.description}${addons ? ` | Opções/Adicionais: ${addons}` : ''}`;
+  const sortedCategories = [...state.categories].sort(
+    (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999),
+  );
+  const categoryById = new Map(sortedCategories.map((c) => [c.id, c]));
+  const categoryOrderMap = new Map(sortedCategories.map((c, idx) => [c.id, idx]));
+
+  const formatPromptItem = (item: MenuItem): string => {
+    const cat = categoryById.get(item.categoryId);
+    const price = item.promoPrice ?? item.price;
+    const availableToday = isMenuItemAvailableOnDay(
+      item,
+      storeAvailability.currentDayIndex,
+    );
+    const status = !item.available
+      ? 'Esgotado'
+      : availableToday
+        ? 'Disponível hoje'
+        : `Indisponível hoje — servido somente: ${formatMenuItemDaysLabel(item.availableDays)}`;
+    const addons = (item.addonGroups ?? [])
+      .filter((g) => getActiveGroupOptions(g).length > 0)
+      .map((g) => {
+        const isVar = isSizeOrVariationGroup(g);
+        const tag = isVar
+          ? 'PERGUNTAR AO CLIENTE ANTES DE FECHAR'
+          : 'opcional';
+        const opts = getActiveGroupOptions(g)
+          .map((o) =>
+            isVar
+              ? `${o.name} -> ${formatCurrencyBRL(price + o.price)}${o.price > 0 ? ` (+${formatCurrencyBRL(o.price)})` : ''}`
+              : `${o.name}${o.price > 0 ? ` +${formatCurrencyBRL(o.price)}` : ''}`,
+          )
+          .join(', ');
+        return `${g.title} (${tag}): ${opts}`;
+      })
+      .join(' | ');
+    const catLabel = cat ? `[Categoria: ${cat.name}] ` : '';
+    return `- [ID: ${item.id}] ${catLabel}${item.name} (${status}) — base ${formatCurrencyBRL(price)} (${item.serves}). ${item.description}${addons ? ` | Opções/Adicionais: ${addons}` : ''}`;
+  };
+
+  const sortedActiveCategoryItems = [...state.menuItems]
+    .filter((item) => {
+      const cat = categoryById.get(item.categoryId);
+      return !cat || cat.active !== false;
     })
+    .sort((a, b) => {
+      const orderA = categoryOrderMap.get(a.categoryId) ?? 999;
+      const orderB = categoryOrderMap.get(b.categoryId) ?? 999;
+      return orderA - orderB;
+    });
+
+  const menuSummary = sortedActiveCategoryItems
+    .filter((item) => {
+      const cat = categoryById.get(item.categoryId);
+      return !cat || cat.sendInWhatsappAi !== false;
+    })
+    .map(formatPromptItem)
+    .join('\n');
+
+  const hiddenFromAiMenuSummary = sortedActiveCategoryItems
+    .filter((item) => {
+      const cat = categoryById.get(item.categoryId);
+      return cat?.sendInWhatsappAi === false;
+    })
+    .map(formatPromptItem)
     .join('\n');
 
   const couponsSummary = state.coupons
@@ -897,8 +930,8 @@ function buildStoreContextPrompt(
     `1. Responda sempre em português do Brasil, em mensagens curtas e naturais de WhatsApp (1 a 3 frases curtas por vez).`,
     `2. NUNCA envie lista de pratos, destaques do dia, preços ou links logo na saudação ("oi", "olá", "bom dia", "tudo bem"). Cumprimente pelo primeiro nome (${resolvedName.split(' ')[0]}) naturalmente e pergunte como pode ajudar.`,
     appUrl
-      ? `3. SÓ envie o cardápio (lista de pratos disponíveis e link ${appUrl}) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços.`
-      : `3. SÓ envie o cardápio (lista de pratos disponíveis) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços.`,
+      ? `3. SÓ envie o cardápio (lista de pratos disponíveis e link ${appUrl}) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços. Ao enviar o cardápio ou listar os pratos do dia, liste EXCLUSIVAMENTE os itens da seção "Cardápio autorizado para envio pela IA" abaixo — NUNCA envie nem liste categorias marcadas como ocultas para a IA.`
+      : `3. SÓ envie o cardápio (lista de pratos disponíveis) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços. Ao enviar o cardápio ou listar os pratos do dia, liste EXCLUSIVAMENTE os itens da seção "Cardápio autorizado para envio pela IA" abaixo — NUNCA envie nem liste categorias marcadas como ocultas para a IA.`,
     `4. Conduza a conversa passo a passo: quando o cliente falar o que quer pedir, se o prato tiver opções de Tamanho ou grupos marcados como "PERGUNTAR AO CLIENTE ANTES DE FECHAR" e o cliente ainda não tiver especificado qual quer, SEMPRE liste essas opções com seus valores finais e pergunte qual ele prefere ANTES de pedir endereço ou pagamento. Depois pergunte apenas a próxima informação que falta (entrega/retirada, endereço ou pagamento), sem despejar textos longos.`,
     `5. Você JÁ CONHECE o histórico, endereço salvo e saldo de fidelidade deste cliente na Ficha CRM abaixo. Se for entrega e o cliente já tiver endereço cadastrado, pergunte se pode entregar no endereço salvo ("${crmCustomer?.address || 'cadastrado'}") em vez de pedir tudo do zero.`,
     `6. Se o cliente tiver prêmios disponíveis para resgate ou perguntar sobre pontos/fidelidade/promoções, informe o saldo atual e ofereça os prêmios compatíveis. Se ele aceitar resgatar um prêmio no pedido, envie o loyaltyRewardId na chamada da função.`,
@@ -958,8 +991,15 @@ function buildStoreContextPrompt(
         }`
       : `- Dados Pix da loja: Chave Pix ainda não cadastrada nas configurações. Se o cliente pedir o Pix, informe que aceitamos Pix e que a equipe enviará a chave em seguida (nunca invente uma chave Pix).`,
     ``,
-    `Cardápio atual (consulte internamente; só liste ao cliente pratos marcados como "Disponível hoje" e avise os dias corretos se o cliente pedir algo indisponível hoje):`,
-    menuSummary,
+    `Cardápio autorizado para envio pela IA (use APENAS esta lista quando o cliente perguntar os pratos/cardápio; só liste ao cliente pratos marcados como "Disponível hoje" e avise os dias corretos se o cliente pedir algo indisponível hoje):`,
+    menuSummary || 'Nenhum prato habilitado para envio automático no momento.',
+    ...(hiddenFromAiMenuSummary
+      ? [
+          ``,
+          `Categorias ocultas no envio do cardápio (PROIBIDO listar ou enviar quando o cliente perguntar quais são os pratos/opções/cardápio; só confirme preço ou lance no pedido se o cliente mencionar e pedir um desses itens especificamente pelo nome):`,
+          hiddenFromAiMenuSummary,
+        ]
+      : []),
     ``,
     `Cupons ativos:`,
     couponsSummary || 'Nenhum cupom ativo no momento.',
@@ -1150,13 +1190,22 @@ function buildDailyTextMenuReply(
   dayIndex: number,
   appUrl: string,
 ): string {
+  const sortedCategories = [...state.categories].sort(
+    (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999),
+  );
+  const categoryById = new Map(sortedCategories.map((cat) => [cat.id, cat]));
   const categoryOrderMap = new Map(
-    [...state.categories]
-      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
-      .map((cat, idx) => [cat.id, idx]),
+    sortedCategories.map((cat, idx) => [cat.id, idx]),
   );
   const availableDishes = state.menuItems
-    .filter((i) => i.available && isMenuItemAvailableOnDay(i, dayIndex))
+    .filter((i) => {
+      if (!i.available || !isMenuItemAvailableOnDay(i, dayIndex)) return false;
+      const cat = categoryById.get(i.categoryId);
+      if (cat && (cat.active === false || cat.sendInWhatsappAi === false)) {
+        return false;
+      }
+      return true;
+    })
     .sort((a, b) => {
       const orderA = categoryOrderMap.get(a.categoryId) ?? 999;
       const orderB = categoryOrderMap.get(b.categoryId) ?? 999;

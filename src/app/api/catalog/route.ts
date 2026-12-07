@@ -62,6 +62,10 @@ export async function POST(request: NextRequest) {
         description: (body.data.description || '').trim(),
         sortOrder: insertIndex + 1,
         active: body.data.active ?? true,
+        sendInWhatsappAi:
+          typeof body.data.sendInWhatsappAi === 'boolean'
+            ? body.data.sendInWhatsappAi
+            : true,
       };
       sorted.splice(insertIndex, 0, category);
       db.categories = sorted.map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));
@@ -157,9 +161,28 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (body.entity === 'category' && body.id && body.updates) {
+      const sanitizedCatUpdates: Partial<MenuCategory> = {};
+      if (typeof body.updates.name === 'string' && body.updates.name.trim()) {
+        sanitizedCatUpdates.name = body.updates.name.trim();
+      }
+      if (typeof body.updates.description === 'string') {
+        sanitizedCatUpdates.description = body.updates.description.trim();
+      }
+      if (typeof body.updates.active === 'boolean') {
+        sanitizedCatUpdates.active = body.updates.active;
+      }
+      if (typeof body.updates.sendInWhatsappAi === 'boolean') {
+        sanitizedCatUpdates.sendInWhatsappAi = body.updates.sendInWhatsappAi;
+      }
+      if (
+        typeof body.updates.sortOrder === 'number' &&
+        Number.isFinite(body.updates.sortOrder)
+      ) {
+        sanitizedCatUpdates.sortOrder = body.updates.sortOrder;
+      }
       db.categories = db.categories
         .map((cat) =>
-          cat.id === body.id ? { ...cat, ...body.updates } : cat,
+          cat.id === body.id ? { ...cat, ...sanitizedCatUpdates } : cat,
         )
         .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
         .map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));

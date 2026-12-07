@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Bot,
   CalendarDays,
   Camera,
   CheckCircle2,
@@ -44,6 +45,7 @@ interface CatalogCouponsSectionProps {
   onDeleteMenuItem: (id: string) => void;
   onAddCategory: (category: MenuCategory) => void;
   onToggleCategory: (id: string, active: boolean) => void;
+  onUpdateCategory?: (id: string, updates: Partial<MenuCategory>) => void;
   onReorderCategories?: (categories: MenuCategory[]) => void;
   onAddCoupon: (coupon: Coupon) => void;
   onToggleCoupon: (id: string, active: boolean) => void;
@@ -82,6 +84,7 @@ export function CatalogCouponsSection({
   onDeleteMenuItem,
   onAddCategory,
   onToggleCategory,
+  onUpdateCategory,
   onReorderCategories,
   onAddCoupon,
   onToggleCoupon,
@@ -127,6 +130,7 @@ export function CatalogCouponsSection({
   const [catName, setCatName] = useState('');
   const [catDesc, setCatDesc] = useState('');
   const [catPosition, setCatPosition] = useState('');
+  const [catSendInAi, setCatSendInAi] = useState(true);
 
   const sortedCategories = useMemo(
     () =>
@@ -540,7 +544,12 @@ export function CatalogCouponsSection({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         entity: 'category',
-        data: { name: catName.trim(), description: catDesc.trim(), sortOrder },
+        data: {
+          name: catName.trim(),
+          description: catDesc.trim(),
+          sortOrder,
+          sendInWhatsappAi: catSendInAi,
+        },
       }),
     }).catch(() => null);
     const data = res
@@ -563,6 +572,7 @@ export function CatalogCouponsSection({
         description: catDesc.trim(),
         sortOrder,
         active: true,
+        sendInWhatsappAi: catSendInAi,
       };
       next.splice(sortOrder - 1, 0, newCat);
       if (onReorderCategories) {
@@ -574,6 +584,7 @@ export function CatalogCouponsSection({
     setCatName('');
     setCatDesc('');
     setCatPosition('');
+    setCatSendInAi(true);
   };
 
   return (
@@ -1206,6 +1217,22 @@ export function CatalogCouponsSection({
                   className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 />
               </div>
+              <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={catSendInAi}
+                  onChange={(e) => setCatSendInAi(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                />
+                <span className="text-xs leading-relaxed">
+                  <span className="font-semibold text-slate-900 dark:text-white block">
+                    Enviar na IA do WhatsApp
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Quando ativado, a IA inclui os pratos desta categoria ao responder o cardápio para o cliente.
+                  </span>
+                </span>
+              </label>
               <button
                 type="submit"
                 className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg"
@@ -1219,10 +1246,10 @@ export function CatalogCouponsSection({
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Ordem de Exibição no Cardápio
+                  Ordem de Exibição & Envio pela IA
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Escolha a posição ou use as setas para reorganizar como as categorias aparecem para o cliente.
+                  Reorganize a ordem do cardápio, defina se a categoria fica visível na loja e escolha se a IA envia esta categoria quando o cliente perguntar os pratos.
                 </p>
               </div>
             </div>
@@ -1232,6 +1259,7 @@ export function CatalogCouponsSection({
                 const count = state.menuItems.filter(
                   (i) => i.categoryId === cat.id,
                 ).length;
+                const sendsInAi = cat.sendInWhatsappAi !== false;
                 return (
                   <div
                     key={cat.id}
@@ -1268,7 +1296,7 @@ export function CatalogCouponsSection({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-auto">
                       <div className="inline-flex items-center border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-950">
                         <button
                           type="button"
@@ -1291,6 +1319,29 @@ export function CatalogCouponsSection({
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateCategory?.(cat.id, {
+                            sendInWhatsappAi: !sendsInAi,
+                          })
+                        }
+                        aria-pressed={sendsInAi}
+                        title={
+                          sendsInAi
+                            ? 'A IA envia os itens desta categoria quando o cliente pergunta os pratos. Clique para desativar.'
+                            : 'A IA NÃO envia esta categoria ao listar os pratos. Clique para ativar.'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap transition-colors ${
+                          sendsInAi
+                            ? 'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
+                            : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                        }`}
+                      >
+                        <Bot className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{sendsInAi ? 'IA: Envia' : 'IA: Não envia'}</span>
+                      </button>
 
                       <button
                         type="button"

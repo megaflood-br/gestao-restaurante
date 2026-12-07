@@ -77,6 +77,7 @@ interface PersistedAuthPayload {
   users: AuthUserRecord[];
   claimedAdminId: string | null;
   rolePermissions: RolePermissionsMap;
+  migratedModules?: DeliveryModuleId[];
 }
 
 function loadAuthStoreFromDisk(): PersistedAuthPayload | null {
@@ -86,13 +87,43 @@ function loadAuthStoreFromDisk(): PersistedAuthPayload | null {
     const parsed = JSON.parse(raw) as Partial<PersistedAuthPayload>;
     if (!Array.isArray(parsed.users)) return null;
     const defaults = getDefaultRolePermissionsMap();
+    const mergedPermissions: RolePermissionsMap = parsed.rolePermissions
+      ? {
+          ...defaults,
+          ...parsed.rolePermissions,
+          // Administrador Total always gets every module (including newly added ones)
+          admin: defaults.admin,
+        }
+      : defaults;
+
+    const migrated = Array.isArray(parsed.migratedModules)
+      ? [...parsed.migratedModules]
+      : [];
+
+    // One-time migration: grant newly introduced 'comandas' module to 'gerente'
+    // if they already have 'pedidos' and haven't been migrated yet.
+    if (!migrated.includes('comandas')) {
+      const gerentePolicy = mergedPermissions.gerente;
+      if (
+        gerentePolicy &&
+        Array.isArray(gerentePolicy.allowedModules) &&
+        gerentePolicy.allowedModules.includes('pedidos') &&
+        !gerentePolicy.allowedModules.includes('comandas')
+      ) {
+        mergedPermissions.gerente = sanitizeRolePolicy('gerente', {
+          ...gerentePolicy,
+          allowedModules: [...gerentePolicy.allowedModules, 'comandas'],
+        });
+      }
+      migrated.push('comandas');
+    }
+
     return {
       users: parsed.users,
       claimedAdminId:
         typeof parsed.claimedAdminId === 'string' ? parsed.claimedAdminId : null,
-      rolePermissions: parsed.rolePermissions
-        ? { ...defaults, ...parsed.rolePermissions }
-        : defaults,
+      rolePermissions: mergedPermissions,
+      migratedModules: migrated,
     };
   } catch {
     return null;
@@ -108,7 +139,11 @@ function persistAuthStore(store: AuthServerState): void {
     const payload: PersistedAuthPayload = {
       users: store.users,
       claimedAdminId: store.claimedAdminId,
-      rolePermissions: store.rolePermissions,
+      rolePermissions: {
+        ...store.rolePermissions,
+        admin: getDefaultRolePermissionsMap().admin,
+      },
+      migratedModules: ['comandas'],
     };
     fs.writeFileSync(AUTH_PERSIST_PATH, JSON.stringify(payload), 'utf8');
   } catch {
@@ -130,15 +165,23 @@ function getAuthStore(): AuthServerState {
   } else if (!globalThis.__deliveryAuthStore.rolePermissions) {
     globalThis.__deliveryAuthStore.rolePermissions =
       getDefaultRolePermissionsMap();
+  } else {
+    globalThis.__deliveryAuthStore.rolePermissions.admin =
+      getDefaultRolePermissionsMap().admin;
   }
   return globalThis.__deliveryAuthStore;
 }
 
 export function getRolePermissionsMap(): RolePermissionsMap {
-  return structuredClone(getAuthStore().rolePermissions);
+  const map = structuredClone(getAuthStore().rolePermissions);
+  map.admin = getDefaultRolePermissionsMap().admin;
+  return map;
 }
 
 export function getRolePolicy(role: SystemRole): RolePermissionPolicy {
+  if (role === 'admin') {
+    return getDefaultRolePermissionsMap().admin;
+  }
   const map = getAuthStore().rolePermissions;
   return structuredClone(map[role] ?? getDefaultRolePermissionsMap()[role]);
 }
@@ -146,8 +189,10 @@ export function getRolePolicy(role: SystemRole): RolePermissionPolicy {
 export function getEffectivePolicyForUser(
   user: Pick<AuthUserPublic, 'role' | 'customAllowedModules'>,
 ): RolePermissionPolicy {
+  if (user.role === 'admin') {
+    return getDefaultRolePermissionsMap().admin;
+  }
   const base = getRolePolicy(user.role);
-  if (user.role === 'admin') return base;
   const custom = sanitizeCustomAllowedModules(
     user.role,
     user.customAllowedModules,
