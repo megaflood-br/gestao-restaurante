@@ -7,6 +7,7 @@ import {
   persistDeliveryStore,
   updateRuntimeApiCredentials,
 } from '@/lib/server-store';
+import { withTenantHandler } from '@/lib/tenant-request';
 import {
   connectEvolutionInstance,
   createEvolutionInstance,
@@ -124,7 +125,7 @@ function evaluateWebhookMatch(
   return { hasMessagesUpsert, webhookMatchesApp };
 }
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   const { user } = authenticateRequest(request);
   if (!user) {
     return NextResponse.json(
@@ -230,7 +231,7 @@ export async function GET(request: NextRequest) {
   });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const { user } = authenticateRequest(request);
     if (!user) {
@@ -929,3 +930,7 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+

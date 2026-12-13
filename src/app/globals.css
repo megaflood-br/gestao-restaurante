@@ -13,6 +13,11 @@
   --color-brand-800: #96230d;
   --color-brand-900: #69190a;
   --color-brand-950: #3d0d05;
+  --color-accent-50: #f1f5f9;
+  --color-accent-100: #e2e8f0;
+  --color-accent-500: #0f172a;
+  --color-accent-600: #0b1120;
+  --color-accent-700: #080d19;
 }
 
 @layer base {

@@ -12,6 +12,7 @@ import {
   sendEvolutionText,
 } from '@/lib/evolution-client';
 import { buildEmployeeReceiptText } from '@/lib/staff-engine';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type {
   Employee,
   EmployeeLedgerEntry,
@@ -20,7 +21,7 @@ import type {
   StaffTaskStatus,
 } from '@/types/delivery';
 
-export async function GET() {
+async function handleGET() {
   const db = getDeliveryStore();
   return NextResponse.json({
     employees: db.employees,
@@ -29,7 +30,7 @@ export async function GET() {
   });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       action:
@@ -395,7 +396,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   try {
     const url = new URL(request.url);
     const entity = url.searchParams.get('entity');
@@ -453,3 +454,8 @@ export async function DELETE(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+export const DELETE = withTenantHandler(handleDELETE);
+

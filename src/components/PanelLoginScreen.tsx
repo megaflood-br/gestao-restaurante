@@ -12,7 +12,12 @@ import {
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
-import { setMemoryAuthToken } from '@/lib/auth-client';
+import {
+  buildAuthHeaders,
+  getActiveTenantSlug,
+  setMemoryAuthToken,
+} from '@/lib/auth-client';
+import { usePlatformBranding } from '@/components/PlatformBrandingProvider';
 import { resolveClientCustomerMenuUrl } from '@/lib/domain-routing';
 import {
   getHomeRouteLabel,
@@ -38,9 +43,10 @@ export function PanelLoginScreen({
   contextSubtitle,
   onAuthenticated,
 }: PanelLoginScreenProps) {
+  const { branding } = usePlatformBranding();
   const [name, setName] = useState('');
   const [identifier, setIdentifier] = useState(
-    setupRequired ? 'admin@bellabistro.com.br' : '',
+    setupRequired ? 'admin@restaurante.com.br' : '',
   );
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -51,7 +57,12 @@ export function PanelLoginScreen({
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      setMenuHref(resolveClientCustomerMenuUrl(window.location.origin));
+      const slug = getActiveTenantSlug();
+      if (slug && slug !== 'default') {
+        setMenuHref(`/t/${slug}/cardapio`);
+      } else {
+        setMenuHref(resolveClientCustomerMenuUrl(window.location.origin));
+      }
     }
   }, []);
 
@@ -98,10 +109,9 @@ export function PanelLoginScreen({
       const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
-        headers: {
+        headers: buildAuthHeaders({
           'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
+        }),
         body: JSON.stringify(payload),
       });
 
@@ -138,24 +148,26 @@ export function PanelLoginScreen({
         <section className="lg:col-span-6 bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 flex flex-col justify-between gap-6">
           <div className="space-y-4">
             <div className="flex items-center gap-3">
-              {logoImage ? (
+              {logoImage || branding.logoImage ? (
                 <img
-                  src={logoImage}
-                  alt={storeName}
+                  src={logoImage || branding.logoImage}
+                  alt={storeName || branding.platformName}
                   referrerPolicy="no-referrer"
                   className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                 />
               ) : (
                 <span className="w-10 h-10 rounded-lg bg-brand-600 text-white text-base font-extrabold flex items-center justify-center shrink-0">
-                  P
+                  {(storeName || branding.platformName || 'G')
+                    .slice(0, 1)
+                    .toUpperCase()}
                 </span>
               )}
               <div className="min-w-0">
                 <p className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
-                  {storeName || 'PedidoFácil'}
+                  {storeName || branding.platformName}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Gestão Operacional · Acesso por Cargo
+                  {branding.platformName} · Acesso por Cargo
                 </p>
               </div>
             </div>
@@ -426,6 +438,15 @@ export function PanelLoginScreen({
                 className="text-slate-700 dark:text-slate-300 hover:underline whitespace-nowrap"
               >
                 Portal Motoboy
+              </Link>
+              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                ·
+              </span>
+              <Link
+                href="/admin"
+                className="text-brand-700 dark:text-brand-400 hover:underline whitespace-nowrap"
+              >
+                Admin Geral {branding.platformName}
               </Link>
             </div>
           </div>

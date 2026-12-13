@@ -7,14 +7,28 @@ import { applyOrderStockDeduction } from '@/lib/stock-engine';
 import { getStoreAvailability } from '@/lib/store-hours';
 import { DigitalMenuSection } from '@/components/DigitalMenuSection';
 import type { OrderCreatedSideEffects } from '@/components/CartCheckoutDrawer';
+import { buildAuthHeaders, setActiveTenantSlug } from '@/lib/auth-client';
 import type { DeliveryStoreState, Order } from '@/types/delivery';
 
-const STORAGE_KEY = 'casa-tempero-delivery-v1';
+function getTenantStorageKey(tenantSlug: string): string {
+  return tenantSlug === 'default'
+    ? 'casa-tempero-delivery-v1'
+    : `gastroo-delivery-v1:${tenantSlug}`;
+}
 
-export function PublicMenuPage() {
+export function PublicMenuPage({
+  tenantSlug = 'default',
+}: {
+  tenantSlug?: string;
+}) {
+  const storageKey = getTenantStorageKey(tenantSlug);
   const [state, setState] = useState<DeliveryStoreState>(INITIAL_DELIVERY_STATE);
   const [isDark, setIsDark] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    setActiveTenantSlug(tenantSlug);
+  }, [tenantSlug]);
 
   useEffect(() => {
     const timer = setInterval(() => setNowTick(Date.now()), 30000);
@@ -22,12 +36,13 @@ export function PublicMenuPage() {
   }, []);
 
   useEffect(() => {
+    setActiveTenantSlug(tenantSlug);
     setIsDark(document.documentElement.classList.contains('dark'));
 
     let cancelled = false;
     async function load() {
       try {
-        const localRaw = localStorage.getItem(STORAGE_KEY);
+        const localRaw = localStorage.getItem(storageKey);
         if (localRaw) {
           const parsed = JSON.parse(localRaw) as DeliveryStoreState;
           if (!cancelled && parsed.store && parsed.menuItems && parsed.orders) {
@@ -57,13 +72,16 @@ export function PublicMenuPage() {
       }
 
       try {
-        const res = await fetch('/api/delivery', { cache: 'no-store' });
+        const res = await fetch('/api/delivery', {
+          cache: 'no-store',
+          headers: buildAuthHeaders(),
+        });
         if (res.ok) {
           const serverData = (await res.json()) as DeliveryStoreState;
           if (!cancelled && serverData?.store) {
             setState(serverData);
             try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));
+              localStorage.setItem(storageKey, JSON.stringify(serverData));
             } catch {
               // ignore
             }
@@ -77,7 +95,7 @@ export function PublicMenuPage() {
     load();
 
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY || !event.newValue) return;
+      if (event.key !== storageKey || !event.newValue) return;
       try {
         const parsed = JSON.parse(event.newValue) as DeliveryStoreState;
         if (parsed.store && parsed.menuItems) {
@@ -93,7 +111,7 @@ export function PublicMenuPage() {
       cancelled = true;
       window.removeEventListener('storage', handleStorage);
     };
-  }, []);
+  }, [storageKey, tenantSlug]);
 
   const handleToggleTheme = () => {
     const nextDark = !isDark;
@@ -157,7 +175,7 @@ export function PublicMenuPage() {
       };
 
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(storageKey, JSON.stringify(next));
       } catch {
         // Ignore quota errors
       }

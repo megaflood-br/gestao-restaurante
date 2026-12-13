@@ -14,9 +14,10 @@ import {
 import { parseKitchenOrderQr } from '@/lib/kitchen-qr';
 import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
 import { canRoleAccessKitchenPortal } from '@/lib/rbac';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type { Courier, WhatsappLog } from '@/types/delivery';
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const { user } = authenticateRequest(request);
     if (user) {
@@ -316,3 +317,6 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+export const POST = withTenantHandler(handlePOST);
+

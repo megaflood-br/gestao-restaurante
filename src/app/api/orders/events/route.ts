@@ -6,11 +6,12 @@ import {
   subscribeOrderEvents,
   type OrderRealtimeEvent,
 } from '@/lib/realtime-bus';
+import { withTenantHandler } from '@/lib/tenant-request';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   const encoder = new TextEncoder();
   let cleanup: (() => void) | null = null;
 
@@ -81,3 +82,6 @@ export async function GET(request: NextRequest) {
     },
   });
 }
+
+export const GET = withTenantHandler(handleGET);
+

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type {
   StockIngredient,
   StockMovement,
@@ -7,7 +8,7 @@ import type {
   TechnicalSheetIngredient,
 } from '@/types/delivery';
 
-export async function GET() {
+async function handleGET() {
   const db = getDeliveryStore();
   return NextResponse.json({
     ok: true,
@@ -16,7 +17,7 @@ export async function GET() {
   });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       action: 'create_ingredient' | 'adjust_stock';
@@ -139,7 +140,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function PATCH(request: NextRequest) {
+async function handlePATCH(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       action: 'update_technical_sheet' | 'update_ingredient';
@@ -181,3 +182,8 @@ export async function PATCH(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+export const PATCH = withTenantHandler(handlePATCH);
+

@@ -4,6 +4,7 @@ import {
   persistDeliveryStore,
   syncStoreNameInTemplates,
 } from '@/lib/server-store';
+import { withTenantRequest } from '@/lib/tenant-request';
 import {
   calculateHumanTypingDelayMs,
   getEvolutionEnvConfig,
@@ -321,6 +322,15 @@ export async function GET() {
 }
 
 export async function handleEvolutionWebhookPost(
+  request: NextRequest,
+  forcedEvent?: string,
+) {
+  return withTenantRequest(request, async () =>
+    handleEvolutionWebhookPostInner(request, forcedEvent),
+  );
+}
+
+async function handleEvolutionWebhookPostInner(
   request: NextRequest,
   forcedEvent?: string,
 ) {

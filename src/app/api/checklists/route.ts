@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type { ChecklistRun, ChecklistTemplate } from '@/types/delivery';
 
-export async function GET() {
+async function handleGET() {
   const db = getDeliveryStore();
   return NextResponse.json({
     checklistTemplates: db.checklistTemplates,
@@ -10,7 +11,7 @@ export async function GET() {
   });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       action: 'create_template' | 'submit_run';
@@ -72,7 +73,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function PATCH(request: NextRequest) {
+async function handlePATCH(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       action: 'update_template' | 'update_run';
@@ -127,7 +128,7 @@ export async function PATCH(request: NextRequest) {
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   try {
     const url = new URL(request.url);
     const queryId = url.searchParams.get('templateId');
@@ -161,3 +162,9 @@ export async function DELETE(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+export const PATCH = withTenantHandler(handlePATCH);
+export const DELETE = withTenantHandler(handleDELETE);
+

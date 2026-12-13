@@ -39,9 +39,11 @@ import { upsertCustomerAndAwardOrderPoints } from '@/lib/crm-engine';
 import { getCurrentMonthKey } from '@/lib/finance-engine';
 import { getStoreAvailability } from '@/lib/store-hours';
 import { resolveClientCustomerMenuUrl } from '@/lib/domain-routing';
+import Link from 'next/link';
 import {
   authFetch,
   clearMemoryAuthToken,
+  setActiveTenantSlug,
   setMemoryAuthToken,
 } from '@/lib/auth-client';
 import {
@@ -53,12 +55,14 @@ import {
 } from '@/lib/rbac';
 import dynamic from 'next/dynamic';
 import { KitchenPriorityAlertBar } from '@/components/KitchenPriorityAlertBar';
+import { usePlatformBranding } from '@/components/PlatformBrandingProvider';
 import { useKitchenRealtime } from '@/lib/use-kitchen-realtime';
 import { PanelLoginScreen } from '@/components/PanelLoginScreen';
 import type { RegisterWastePayload } from '@/components/WasteControlSection';
 import type { AddEmployeeLedgerPayload } from '@/components/FuncionariosSection';
 import type { SettingsTabId } from '@/components/SettingsSection';
 import type { OrderCreatedSideEffects } from '@/components/CartCheckoutDrawer';
+import type { TenantRuntimeContextInfo } from '@/types/saas';
 
 const sectionLoading = () => (
   <div className="py-16 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -178,7 +182,11 @@ import type {
   WhatsappLog,
 } from '@/types/delivery';
 
-const STORAGE_KEY = 'casa-tempero-delivery-v1';
+function getTenantStorageKey(tenantSlug: string): string {
+  return tenantSlug === 'default'
+    ? 'casa-tempero-delivery-v1'
+    : `gastroo-delivery-v1:${tenantSlug}`;
+}
 
 interface NavGroup {
   groupLabel: string;
@@ -235,12 +243,24 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
   return result;
 }
 
-export function DeliveryShell() {
+export function DeliveryShell({
+  tenantSlug = 'default',
+}: {
+  tenantSlug?: string;
+}) {
   const router = useRouter();
+  const { branding } = usePlatformBranding();
+  const storageKey = getTenantStorageKey(tenantSlug);
+
+  // Sync active tenant slug synchronously before effects fire
+  setActiveTenantSlug(tenantSlug);
+
   const [authLoading, setAuthLoading] = useState(true);
   const [redirectingRoute, setRedirectingRoute] =
     useState<RoleHomeRoute | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUserPublic | null>(null);
+  const [sessionTenant, setSessionTenant] =
+    useState<TenantRuntimeContextInfo | null>(null);
   const [sessionAllowedModules, setSessionAllowedModules] = useState<
     DeliveryModuleId[]
   >([]);
@@ -261,6 +281,7 @@ export function DeliveryShell() {
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   useEffect(() => {
+    setActiveTenantSlug(tenantSlug);
     let active = true;
     async function loadSession() {
       try {
@@ -268,6 +289,9 @@ export function DeliveryShell() {
         const data = (await res.json()) as AuthSessionResponse;
         if (!active) return;
         setSetupRequired(Boolean(data.setupRequired));
+        if (data.tenant) {
+          setSessionTenant(data.tenant);
+        }
         if (data.authenticated && data.user) {
           if (data.token) {
             setMemoryAuthToken(data.token);
@@ -282,17 +306,20 @@ export function DeliveryShell() {
           const allowed = Array.isArray(data.allowedModules)
             ? data.allowedModules
             : getRoleDefinition(data.user.role).allowedModules;
+          const planAllowed = data.tenant?.allowedModules
+            ? allowed.filter((m) => data.tenant!.allowedModules.includes(m))
+            : allowed;
           setCurrentUser(data.user);
-          setSessionAllowedModules(allowed);
+          setSessionAllowedModules(planAllowed);
           setSessionCanToggleStoreOpen(
             typeof data.canToggleStoreOpen === 'boolean'
               ? data.canToggleStoreOpen
               : getRoleDefinition(data.user.role).canToggleStoreOpen,
           );
           setActiveModule((prev) =>
-            canRoleAccessModule(data.user!.role, prev, allowed)
+            planAllowed.includes(prev)
               ? prev
-              : getDefaultModuleForRole(data.user!.role, allowed),
+              : planAllowed[0] ?? getDefaultModuleForRole(data.user!.role, planAllowed),
           );
         } else {
           setCurrentUser(null);
@@ -313,10 +340,13 @@ export function DeliveryShell() {
     return () => {
       active = false;
     };
-  }, [router]);
+  }, [router, tenantSlug]);
 
   const handleAuthenticated = (session: AuthSessionResponse) => {
     setSetupRequired(Boolean(session.setupRequired));
+    if (session.tenant) {
+      setSessionTenant(session.tenant);
+    }
     if (session.user) {
       const targetRoute =
         session.homeRoute ?? getHomeRouteForRole(session.user.role);
@@ -328,14 +358,19 @@ export function DeliveryShell() {
       const allowed = Array.isArray(session.allowedModules)
         ? session.allowedModules
         : getRoleDefinition(session.user.role).allowedModules;
+      const planAllowed = session.tenant?.allowedModules
+        ? allowed.filter((m) => session.tenant!.allowedModules.includes(m))
+        : allowed;
       setCurrentUser(session.user);
-      setSessionAllowedModules(allowed);
+      setSessionAllowedModules(planAllowed);
       setSessionCanToggleStoreOpen(
         typeof session.canToggleStoreOpen === 'boolean'
           ? session.canToggleStoreOpen
           : getRoleDefinition(session.user.role).canToggleStoreOpen,
       );
-      setActiveModule(getDefaultModuleForRole(session.user.role, allowed));
+      setActiveModule(
+        planAllowed[0] ?? getDefaultModuleForRole(session.user.role, planAllowed),
+      );
     }
   };
 
@@ -370,7 +405,7 @@ export function DeliveryShell() {
       let localCleanResetAt: string | undefined;
       let loadedFromLocal = false;
       try {
-        const localRaw = localStorage.getItem(STORAGE_KEY);
+        const localRaw = localStorage.getItem(storageKey);
         if (localRaw) {
           const parsed = JSON.parse(localRaw) as DeliveryStoreState;
           if (!cancelled && parsed.store && parsed.menuItems && parsed.orders) {
@@ -520,7 +555,7 @@ export function DeliveryShell() {
       }
 
       try {
-        const res = await fetch('/api/delivery', { cache: 'no-store' });
+        const res = await authFetch('/api/delivery', { cache: 'no-store' });
         if (res.ok) {
           const serverData = (await res.json()) as DeliveryStoreState;
           const serverWasReset = Boolean(serverData.cleanResetAt);
@@ -537,7 +572,7 @@ export function DeliveryShell() {
           ) {
             setState(serverData);
             try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(serverData));
+              localStorage.setItem(storageKey, JSON.stringify(serverData));
               if (serverResetIsNewer) {
                 localStorage.removeItem('casa-tempero-staff-id');
                 localStorage.removeItem('casa-tempero-staff-phone');
@@ -557,7 +592,7 @@ export function DeliveryShell() {
     load();
 
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY || !event.newValue) return;
+      if (event.key !== storageKey || !event.newValue) return;
       try {
         const parsed = JSON.parse(event.newValue) as DeliveryStoreState;
         if (parsed.store && parsed.orders) {
@@ -648,7 +683,7 @@ export function DeliveryShell() {
     setState((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(storageKey, JSON.stringify(next));
       } catch {
         // Ignore storage quota errors
       }
@@ -697,7 +732,7 @@ export function DeliveryShell() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch('/api/delivery', { cache: 'no-store' });
+        const res = await authFetch('/api/delivery', { cache: 'no-store' });
         if (!res.ok || cancelled) return;
         const serverData = (await res.json()) as DeliveryStoreState;
         if (
@@ -834,7 +869,7 @@ export function DeliveryShell() {
       setState(freshState);
       setPreselectedOrderCustomer(null);
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(freshState));
+        localStorage.setItem(storageKey, JSON.stringify(freshState));
         localStorage.removeItem('casa-tempero-staff-id');
         localStorage.removeItem('casa-tempero-staff-phone');
         localStorage.removeItem('casa-tempero-courier-session');
@@ -2145,6 +2180,69 @@ export function DeliveryShell() {
     );
   }
 
+  if (sessionTenant?.isSuspended) {
+    return (
+      <div className="min-h-screen bg-[#f7f7f9] dark:bg-[#0c0d11] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white dark:bg-[#14151a] border border-slate-200 dark:border-white/10 rounded-xl p-6 space-y-4">
+          <div className="flex items-center gap-3">
+            {branding.logoImage ? (
+              <img
+                src={branding.logoImage}
+                alt={branding.platformName}
+                className="w-10 h-10 rounded-lg object-contain border border-slate-200 dark:border-white/10 p-1"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-lg bg-brand-600 text-white font-bold flex items-center justify-center">
+                {(branding.platformName || 'G').slice(0, 1).toUpperCase()}
+              </div>
+            )}
+            <div>
+              <h1 className="text-base font-bold text-slate-900 dark:text-white">
+                Assinatura temporariamente suspensa
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {sessionTenant.name} · Pacote {sessionTenant.planName}
+              </p>
+            </div>
+          </div>
+
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            O acesso ao painel está pausado devido a pendência na assinatura do{' '}
+            <strong>{branding.platformName}</strong>. Assim que o pagamento for
+            confirmado no Asaas, o sistema é liberado automaticamente.
+          </p>
+
+          <div className="flex flex-col gap-2 pt-1">
+            {sessionTenant.lastInvoiceUrl && (
+              <a
+                href={sessionTenant.lastInvoiceUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="w-full py-2.5 px-4 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold text-center"
+              >
+                Regularizar Pagamento (Abrir Fatura Asaas)
+              </a>
+            )}
+            <div className="flex items-center justify-between pt-2 text-xs text-slate-500">
+              <span>
+                {branding.supportEmail
+                  ? `Suporte: ${branding.supportEmail}`
+                  : `Suporte ${branding.platformName}`}
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="text-rose-600 font-semibold hover:underline"
+              >
+                Sair
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const isKitchenRole = currentUser.role === 'cozinheira';
   const coreKitchenModules: DeliveryModuleId[] = [
     'pedidos',
@@ -2168,7 +2266,7 @@ export function DeliveryShell() {
         onLogout={handleLogout}
         onRefresh={async () => {
           try {
-            const res = await fetch('/api/delivery');
+            const res = await authFetch('/api/delivery');
             if (res.ok) {
               const serverData = (await res.json()) as DeliveryStoreState;
               persistState(serverData);
@@ -2197,26 +2295,23 @@ export function DeliveryShell() {
   }
 
   const roleDef = getRoleDefinition(currentUser.role);
-  const canAccessSettings = canRoleAccessModule(
-    currentUser.role,
-    'configuracoes',
-    sessionAllowedModules,
-  );
-  const defaultModuleForSession = getDefaultModuleForRole(
-    currentUser.role,
-    sessionAllowedModules,
-  );
+  const isModuleAllowedByPlanAndRole = (modId: DeliveryModuleId): boolean => {
+    const planAllows =
+      !sessionTenant || sessionTenant.allowedModules.includes(modId);
+    if (!planAllows) return false;
+    return canRoleAccessModule(currentUser.role, modId, sessionAllowedModules);
+  };
+  const canAccessSettings = isModuleAllowedByPlanAndRole('configuracoes');
   const visibleNavGroups = NAV_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) =>
-      canRoleAccessModule(currentUser.role, item.id, sessionAllowedModules),
-    ),
+    items: group.items.filter((item) => isModuleAllowedByPlanAndRole(item.id)),
   })).filter((group) => group.items.length > 0);
+  const defaultModuleForSession: DeliveryModuleId =
+    visibleNavGroups[0]?.items[0]?.id ??
+    getDefaultModuleForRole(currentUser.role, sessionAllowedModules);
 
-  const effectiveModule: DeliveryModuleId = canRoleAccessModule(
-    currentUser.role,
+  const effectiveModule: DeliveryModuleId = isModuleAllowedByPlanAndRole(
     activeModule,
-    sessionAllowedModules,
   )
     ? activeModule
     : defaultModuleForSession;
@@ -2226,7 +2321,12 @@ export function DeliveryShell() {
   );
   const activeNav = activeGroup?.items.find((i) => i.id === effectiveModule);
 
-  const customerMenuUrl = resolveClientCustomerMenuUrl(origin);
+  const customerMenuUrl =
+    sessionTenant?.customDomain
+      ? `https://${sessionTenant.customDomain}`
+      : tenantSlug !== 'default'
+        ? `${origin}/t/${tenantSlug}/cardapio`
+        : resolveClientCustomerMenuUrl(origin);
 
   const handleCopyCustomerLink = async () => {
     try {
@@ -2256,19 +2356,19 @@ export function DeliveryShell() {
           }}
           className="inline-flex items-center gap-2.5 text-base font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 min-w-0"
         >
-          {state.store.logoImage ? (
+          {state.store.logoImage || branding.logoImage ? (
             <img
-              src={state.store.logoImage}
-              alt={state.store.name}
+              src={state.store.logoImage || branding.logoImage}
+              alt={state.store.name || branding.platformName}
               referrerPolicy="no-referrer"
               className="w-7 h-7 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0"
             />
           ) : (
             <span className="w-6 h-6 rounded-md bg-brand-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0">
-              P
+              {(branding.platformName || 'G').slice(0, 1).toUpperCase()}
             </span>
           )}
-          <span className="truncate">PedidoFácil</span>
+          <span className="truncate">{branding.platformName || 'Gastroo'}</span>
         </button>
         <button
           type="button"
@@ -2336,6 +2436,19 @@ export function DeliveryShell() {
       </nav>
 
       <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+        {sessionTenant && (
+          <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/5 flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+              {sessionTenant.planName}
+            </span>
+            <Link
+              href="/admin"
+              className="text-brand-600 dark:text-brand-400 font-semibold hover:underline shrink-0"
+            >
+              Admin Geral
+            </Link>
+          </div>
+        )}
         <div className="px-1 text-xs">
           <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
             {currentUser.name}

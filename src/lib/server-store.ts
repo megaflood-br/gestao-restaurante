@@ -1,15 +1,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { INITIAL_DELIVERY_STATE } from '@/lib/delivery-seed';
+import {
+  DEFAULT_TENANT_SLUG,
+  getCurrentTenantSlug,
+  normalizeTenantSlug,
+} from '@/lib/tenant-context';
 import type { DeliveryStoreState, EvolutionTemplates } from '@/types/delivery';
 
-const STORE_DATA_DIR = path.join(process.cwd(), '.data');
-const STORE_DATA_FILE = path.join(STORE_DATA_DIR, 'delivery-store.json');
+const STORE_DATA_DIR = path.resolve(process.cwd(), '.data');
+const TENANTS_DATA_DIR = path.resolve(STORE_DATA_DIR, 'tenants');
+const DEFAULT_STORE_FILE = path.resolve(STORE_DATA_DIR, 'delivery-store.json');
 
-function loadDeliveryStoreFromDisk(): DeliveryStoreState | null {
+function resolveTenantStoreFile(tenantSlug: string): string {
+  const safeSlug = normalizeTenantSlug(tenantSlug);
+  if (safeSlug === DEFAULT_TENANT_SLUG) {
+    return DEFAULT_STORE_FILE;
+  }
+  const tenantDir = path.resolve(TENANTS_DATA_DIR, safeSlug);
+  if (!tenantDir.startsWith(TENANTS_DATA_DIR + path.sep)) {
+    return DEFAULT_STORE_FILE;
+  }
+  return path.resolve(tenantDir, 'delivery-store.json');
+}
+
+function loadDeliveryStoreFromDisk(tenantSlug: string): DeliveryStoreState | null {
   try {
-    if (!fs.existsSync(STORE_DATA_FILE)) return null;
-    const raw = fs.readFileSync(STORE_DATA_FILE, 'utf8');
+    const filePath = resolveTenantStoreFile(tenantSlug);
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw) as DeliveryStoreState;
     if (parsed && parsed.store && Array.isArray(parsed.orders)) {
       return parsed;
@@ -20,17 +39,31 @@ function loadDeliveryStoreFromDisk(): DeliveryStoreState | null {
   return null;
 }
 
-export function persistDeliveryStore(): void {
-  if (!globalThis.__deliveryPlatformStore) return;
-  try {
-    if (!fs.existsSync(STORE_DATA_DIR)) {
-      fs.mkdirSync(STORE_DATA_DIR, { recursive: true });
+function getTenantStoresMap(): Map<string, DeliveryStoreState> {
+  if (!globalThis.__deliveryTenantStores) {
+    globalThis.__deliveryTenantStores = new Map();
+    if (globalThis.__deliveryPlatformStore) {
+      globalThis.__deliveryTenantStores.set(
+        DEFAULT_TENANT_SLUG,
+        globalThis.__deliveryPlatformStore,
+      );
     }
-    fs.writeFileSync(
-      STORE_DATA_FILE,
-      JSON.stringify(globalThis.__deliveryPlatformStore),
-      'utf8',
-    );
+  }
+  return globalThis.__deliveryTenantStores;
+}
+
+export function persistDeliveryStore(explicitTenantSlug?: string): void {
+  const slug = normalizeTenantSlug(explicitTenantSlug ?? getCurrentTenantSlug());
+  const stores = getTenantStoresMap();
+  const state = stores.get(slug);
+  if (!state) return;
+  try {
+    const filePath = resolveTenantStoreFile(slug);
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(filePath, JSON.stringify(state), 'utf8');
   } catch {
     // Ignore read-only filesystem errors
   }
@@ -46,6 +79,7 @@ export interface RuntimeApiCredentials {
 
 declare global {
   var __deliveryPlatformStore: DeliveryStoreState | undefined;
+  var __deliveryTenantStores: Map<string, DeliveryStoreState> | undefined;
   var __deliveryApiCredentials: RuntimeApiCredentials | undefined;
 }
 
@@ -138,18 +172,90 @@ export function maskSecret(secret: string): string {
   return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
 }
 
-export function getDeliveryStore(): DeliveryStoreState {
-  if (!globalThis.__deliveryPlatformStore) {
-    globalThis.__deliveryPlatformStore =
-      loadDeliveryStoreFromDisk() ?? structuredClone(INITIAL_DELIVERY_STATE);
+export function getDeliveryStore(explicitTenantSlug?: string): DeliveryStoreState {
+  const slug = normalizeTenantSlug(explicitTenantSlug ?? getCurrentTenantSlug());
+  const stores = getTenantStoresMap();
+  let state = stores.get(slug);
+  if (!state) {
+    state =
+      loadDeliveryStoreFromDisk(slug) ?? structuredClone(INITIAL_DELIVERY_STATE);
+    stores.set(slug, state);
+    if (slug === DEFAULT_TENANT_SLUG) {
+      globalThis.__deliveryPlatformStore = state;
+    }
   }
-  return globalThis.__deliveryPlatformStore;
+  return state;
 }
 
-export function resetDeliveryStore(): DeliveryStoreState {
-  globalThis.__deliveryPlatformStore = structuredClone(INITIAL_DELIVERY_STATE);
-  persistDeliveryStore();
-  return globalThis.__deliveryPlatformStore;
+export function provisionTenantDeliveryStore(params: {
+  tenantSlug: string;
+  storeName: string;
+  phone?: string;
+  seedDemoCatalog?: boolean;
+}): DeliveryStoreState {
+  const slug = normalizeTenantSlug(params.tenantSlug);
+  const base = structuredClone(INITIAL_DELIVERY_STATE);
+  const next = params.seedDemoCatalog
+    ? {
+        ...base,
+        store: {
+          ...base.store,
+          name: params.storeName.trim() || base.store.name,
+          phone: params.phone?.trim() || base.store.phone,
+          evolution: {
+            ...base.store.evolution,
+            instanceName: slug,
+            connectionStatus: 'desconectado' as const,
+            templates: syncStoreNameInTemplates(
+              base.store.evolution.templates,
+              params.storeName.trim() || base.store.name,
+              base.store.name,
+            ),
+            humanHandoffPhones: [],
+            optOutPhones: [],
+          },
+        },
+        orders: [],
+        whatsappLogs: [],
+        stockMovements: [],
+        financialEntries: [],
+        recurringExpenses: [],
+        courierSettlements: [],
+        checklistRuns: [],
+        wasteLogs: [],
+        customers: [],
+        loyaltyTransactions: [],
+        staffTasks: [],
+        employeeLedger: [],
+        cleanResetAt: new Date().toISOString(),
+      }
+    : createCleanDeliveryState(base, {
+        storeName: params.storeName,
+        clearCatalogAndStock: true,
+        clearTeam: true,
+      });
+
+  if (params.phone?.trim()) {
+    next.store.phone = params.phone.trim();
+  }
+  next.store.evolution.instanceName = slug;
+  next.store.evolution.connectionStatus = 'desconectado';
+
+  const stores = getTenantStoresMap();
+  stores.set(slug, next);
+  persistDeliveryStore(slug);
+  return next;
+}
+
+export function resetDeliveryStore(explicitTenantSlug?: string): DeliveryStoreState {
+  const slug = normalizeTenantSlug(explicitTenantSlug ?? getCurrentTenantSlug());
+  const fresh = structuredClone(INITIAL_DELIVERY_STATE);
+  getTenantStoresMap().set(slug, fresh);
+  if (slug === DEFAULT_TENANT_SLUG) {
+    globalThis.__deliveryPlatformStore = fresh;
+  }
+  persistDeliveryStore(slug);
+  return fresh;
 }
 
 export interface CleanWorkspaceOptions {
@@ -253,10 +359,15 @@ export function createCleanDeliveryState(
 
 export function clearDeliveryStore(
   options: CleanWorkspaceOptions = {},
+  explicitTenantSlug?: string,
 ): DeliveryStoreState {
-  const current = getDeliveryStore();
+  const slug = normalizeTenantSlug(explicitTenantSlug ?? getCurrentTenantSlug());
+  const current = getDeliveryStore(slug);
   const clean = createCleanDeliveryState(current, options);
-  globalThis.__deliveryPlatformStore = clean;
-  persistDeliveryStore();
+  getTenantStoresMap().set(slug, clean);
+  if (slug === DEFAULT_TENANT_SLUG) {
+    globalThis.__deliveryPlatformStore = clean;
+  }
+  persistDeliveryStore(slug);
   return clean;
 }

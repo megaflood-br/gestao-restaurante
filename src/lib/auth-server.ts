@@ -17,6 +17,13 @@ import {
   sanitizeRolePolicy,
   suggestSystemRoleFromEmployeeRole,
 } from '@/lib/rbac';
+import {
+  DEFAULT_TENANT_SLUG,
+  getCurrentTenantSlug,
+  normalizeTenantSlug,
+  runWithTenant,
+} from '@/lib/tenant-context';
+import { getTenantRuntimeContext } from '@/lib/saas-store';
 
 export const SESSION_COOKIE_NAME = 'pf_panel_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours
@@ -50,10 +57,12 @@ interface SessionPayload {
   role: SystemRole;
   ver: number;
   exp: number;
+  tid?: string;
 }
 
 declare global {
   var __deliveryAuthStore: AuthServerState | undefined;
+  var __deliveryTenantAuthStores: Map<string, AuthServerState> | undefined;
   var __deliveryAuthSigningSecret: string | undefined;
   var __deliveryEnvAdminHashCache:
     | { rawKey: string; hash: string }
@@ -71,7 +80,21 @@ function getSigningSecret(): string {
   return globalThis.__deliveryAuthSigningSecret;
 }
 
-const AUTH_PERSIST_PATH = path.join(process.cwd(), '.data', 'auth-store.json');
+const AUTH_DATA_DIR = path.resolve(process.cwd(), '.data');
+const AUTH_TENANTS_DIR = path.resolve(AUTH_DATA_DIR, 'tenants');
+const DEFAULT_AUTH_PERSIST_PATH = path.resolve(AUTH_DATA_DIR, 'auth-store.json');
+
+function resolveTenantAuthPath(tenantSlug: string): string {
+  const safeSlug = normalizeTenantSlug(tenantSlug);
+  if (safeSlug === DEFAULT_TENANT_SLUG) {
+    return DEFAULT_AUTH_PERSIST_PATH;
+  }
+  const tenantDir = path.resolve(AUTH_TENANTS_DIR, safeSlug);
+  if (!tenantDir.startsWith(AUTH_TENANTS_DIR + path.sep)) {
+    return DEFAULT_AUTH_PERSIST_PATH;
+  }
+  return path.resolve(tenantDir, 'auth-store.json');
+}
 
 interface PersistedAuthPayload {
   users: AuthUserRecord[];
@@ -80,10 +103,11 @@ interface PersistedAuthPayload {
   migratedModules?: DeliveryModuleId[];
 }
 
-function loadAuthStoreFromDisk(): PersistedAuthPayload | null {
+function loadAuthStoreFromDisk(tenantSlug: string): PersistedAuthPayload | null {
   try {
-    if (!fs.existsSync(AUTH_PERSIST_PATH)) return null;
-    const raw = fs.readFileSync(AUTH_PERSIST_PATH, 'utf8');
+    const filePath = resolveTenantAuthPath(tenantSlug);
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistedAuthPayload>;
     if (!Array.isArray(parsed.users)) return null;
     const defaults = getDefaultRolePermissionsMap();
@@ -130,9 +154,27 @@ function loadAuthStoreFromDisk(): PersistedAuthPayload | null {
   }
 }
 
-function persistAuthStore(store: AuthServerState): void {
+function getTenantAuthStoresMap(): Map<string, AuthServerState> {
+  if (!globalThis.__deliveryTenantAuthStores) {
+    globalThis.__deliveryTenantAuthStores = new Map();
+    if (globalThis.__deliveryAuthStore) {
+      globalThis.__deliveryTenantAuthStores.set(
+        DEFAULT_TENANT_SLUG,
+        globalThis.__deliveryAuthStore,
+      );
+    }
+  }
+  return globalThis.__deliveryTenantAuthStores;
+}
+
+function persistAuthStore(
+  store: AuthServerState,
+  explicitTenantSlug?: string,
+): void {
+  const slug = normalizeTenantSlug(explicitTenantSlug ?? getCurrentTenantSlug());
   try {
-    const dir = path.dirname(AUTH_PERSIST_PATH);
+    const filePath = resolveTenantAuthPath(slug);
+    const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
@@ -145,16 +187,19 @@ function persistAuthStore(store: AuthServerState): void {
       },
       migratedModules: ['comandas'],
     };
-    fs.writeFileSync(AUTH_PERSIST_PATH, JSON.stringify(payload), 'utf8');
+    fs.writeFileSync(filePath, JSON.stringify(payload), 'utf8');
   } catch {
     // Ignore read-only filesystem errors
   }
 }
 
-function getAuthStore(): AuthServerState {
-  if (!globalThis.__deliveryAuthStore) {
-    const fromDisk = loadAuthStoreFromDisk();
-    globalThis.__deliveryAuthStore = {
+function getAuthStore(explicitTenantSlug?: string): AuthServerState {
+  const slug = normalizeTenantSlug(explicitTenantSlug ?? getCurrentTenantSlug());
+  const stores = getTenantAuthStoresMap();
+  let store = stores.get(slug);
+  if (!store) {
+    const fromDisk = loadAuthStoreFromDisk(slug);
+    store = {
       users: fromDisk ? fromDisk.users : [],
       claimedAdminId: fromDisk ? fromDisk.claimedAdminId : null,
       loginAttempts: new Map(),
@@ -162,14 +207,44 @@ function getAuthStore(): AuthServerState {
         ? fromDisk.rolePermissions
         : getDefaultRolePermissionsMap(),
     };
-  } else if (!globalThis.__deliveryAuthStore.rolePermissions) {
-    globalThis.__deliveryAuthStore.rolePermissions =
-      getDefaultRolePermissionsMap();
+    stores.set(slug, store);
+    if (slug === DEFAULT_TENANT_SLUG) {
+      globalThis.__deliveryAuthStore = store;
+    }
+  } else if (!store.rolePermissions) {
+    store.rolePermissions = getDefaultRolePermissionsMap();
   } else {
-    globalThis.__deliveryAuthStore.rolePermissions.admin =
-      getDefaultRolePermissionsMap().admin;
+    store.rolePermissions.admin = getDefaultRolePermissionsMap().admin;
   }
-  return globalThis.__deliveryAuthStore;
+  return store;
+}
+
+export function provisionTenantInitialAdmin(
+  tenantSlug: string,
+  input: { name: string; email: string; password: string; phone?: string },
+): void {
+  const slug = normalizeTenantSlug(tenantSlug);
+  runWithTenant(slug, () => {
+    const store = getAuthStore(slug);
+    if (store.users.some((u) => u.role === 'admin' && u.active)) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const record: AuthUserRecord = {
+      id: `usr-admin-${Date.now()}`,
+      name: input.name.trim().slice(0, 80) || 'Administrador',
+      email: input.email.trim().toLowerCase().slice(0, 120),
+      phone: input.phone?.trim() || undefined,
+      role: 'admin',
+      active: true,
+      passwordHash: hashPassword(input.password),
+      tokenVersion: 1,
+      createdAt: now,
+    };
+    store.users = [record, ...store.users];
+    store.claimedAdminId = record.id;
+    persistAuthStore(store, slug);
+  });
 }
 
 export function getRolePermissionsMap(): RolePermissionsMap {
@@ -179,18 +254,35 @@ export function getRolePermissionsMap(): RolePermissionsMap {
 }
 
 export function getRolePolicy(role: SystemRole): RolePermissionPolicy {
-  if (role === 'admin') {
-    return getDefaultRolePermissionsMap().admin;
-  }
-  const map = getAuthStore().rolePermissions;
-  return structuredClone(map[role] ?? getDefaultRolePermissionsMap()[role]);
+  const tenantCtx = getTenantRuntimeContext(getCurrentTenantSlug());
+  const planAllowed = new Set<DeliveryModuleId>(tenantCtx.allowedModules);
+  const raw =
+    role === 'admin'
+      ? getDefaultRolePermissionsMap().admin
+      : structuredClone(
+          getAuthStore().rolePermissions[role] ??
+            getDefaultRolePermissionsMap()[role],
+        );
+  return {
+    ...raw,
+    allowedModules: raw.allowedModules.filter((m) => planAllowed.has(m)),
+  };
 }
 
 export function getEffectivePolicyForUser(
   user: Pick<AuthUserPublic, 'role' | 'customAllowedModules'>,
 ): RolePermissionPolicy {
+  const tenantCtx = getTenantRuntimeContext(getCurrentTenantSlug());
+  const planAllowed = new Set<DeliveryModuleId>(tenantCtx.allowedModules);
+
   if (user.role === 'admin') {
-    return getDefaultRolePermissionsMap().admin;
+    const adminBase = getDefaultRolePermissionsMap().admin;
+    return {
+      ...adminBase,
+      allowedModules: adminBase.allowedModules.filter((m) =>
+        planAllowed.has(m),
+      ),
+    };
   }
   const base = getRolePolicy(user.role);
   const custom = sanitizeCustomAllowedModules(
@@ -200,7 +292,7 @@ export function getEffectivePolicyForUser(
   if (custom && custom.length > 0) {
     return {
       ...base,
-      allowedModules: custom,
+      allowedModules: custom.filter((m) => planAllowed.has(m)),
     };
   }
   return base;
@@ -345,8 +437,11 @@ export function normalizeLoginIdentifier(raw: string): string {
 }
 
 export function isSetupRequired(): boolean {
-  const envAdmin = getEnvAdminConfig();
-  if (envAdmin.configured) return false;
+  const currentTenant = getCurrentTenantSlug();
+  if (currentTenant === DEFAULT_TENANT_SLUG) {
+    const envAdmin = getEnvAdminConfig();
+    if (envAdmin.configured) return false;
+  }
   const store = getAuthStore();
   if (store.claimedAdminId) return false;
   return !store.users.some((u) => u.role === 'admin' && u.active);
@@ -396,6 +491,7 @@ export function createSessionToken(user: {
     role: user.role,
     ver: user.tokenVersion,
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+    tid: getCurrentTenantSlug(),
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString(
     'base64url',
@@ -434,17 +530,22 @@ export function verifySessionToken(token: string): AuthUserPublic | null {
     return null;
   }
 
+  const currentTenant = getCurrentTenantSlug();
+  const tokenTenant = normalizeTenantSlug(payload.tid ?? DEFAULT_TENANT_SLUG);
+
   if (
     !payload ||
     typeof payload.sub !== 'string' ||
     typeof payload.exp !== 'number' ||
     payload.exp < Math.floor(Date.now() / 1000) ||
-    !isValidSystemRole(payload.role)
+    !isValidSystemRole(payload.role) ||
+    tokenTenant !== currentTenant
   ) {
     return null;
   }
 
   if (payload.sub === 'env-admin') {
+    if (currentTenant !== DEFAULT_TENANT_SLUG) return null;
     const envAdmin = getEnvAdminConfig();
     if (!envAdmin.configured) return null;
     return buildEnvAdminPublic();
@@ -705,8 +806,10 @@ export function loginWithCredentials(input: {
     };
   }
 
+  const currentTenant = getCurrentTenantSlug();
   const envAdmin = getEnvAdminConfig();
   if (
+    currentTenant === DEFAULT_TENANT_SLUG &&
     envAdmin.configured &&
     (identifier === envAdmin.email || identifier === 'admin')
   ) {
@@ -1063,17 +1166,21 @@ export function buildSessionPayloadResponse(
   user: AuthUserPublic | null,
   token?: string,
 ) {
+  const currentTenant = getCurrentTenantSlug();
   const envAdmin = getEnvAdminConfig();
   const policy = user ? getEffectivePolicyForUser(user) : null;
+  const tenant = getTenantRuntimeContext(currentTenant);
   return {
     authenticated: Boolean(user),
     setupRequired: isSetupRequired(),
-    envAdminConfigured: envAdmin.configured,
+    envAdminConfigured:
+      currentTenant === DEFAULT_TENANT_SLUG && envAdmin.configured,
     user,
     allowedModules: policy ? policy.allowedModules : [],
     canToggleStoreOpen: policy ? policy.canToggleStoreOpen : false,
     canAccessKitchenPortal: policy ? policy.canAccessKitchenPortal : false,
     homeRoute: user ? getHomeRouteForRole(user.role) : '/',
+    tenant,
     ...(user && token ? { token } : {}),
   };
 }

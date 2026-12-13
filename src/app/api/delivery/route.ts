@@ -7,13 +7,14 @@ import {
   syncStoreNameInTemplates,
 } from '@/lib/server-store';
 import { getRolePolicy, requireAuth } from '@/lib/auth-server';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type { StoreSettings } from '@/types/delivery';
 
-export async function GET() {
+async function handleGET() {
   return NextResponse.json(getDeliveryStore());
 }
 
-export async function PATCH(request: NextRequest) {
+async function handlePATCH(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       action: 'toggle_store' | 'update_store' | 'reset_clean' | 'restore_demo';
@@ -170,3 +171,7 @@ export async function PATCH(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const PATCH = withTenantHandler(handlePATCH);
+

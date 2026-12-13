@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
+import { withTenantHandler } from '@/lib/tenant-request';
 import {
   getEvolutionEnvConfig,
   isPhoneOptedOut,
@@ -84,7 +85,7 @@ interface CreateOrderPayload {
   skipWhatsappNotification?: boolean;
 }
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   const db = getDeliveryStore();
   const { searchParams } = new URL(request.url);
   const orderNumberParam = searchParams.get('orderNumber');
@@ -104,7 +105,7 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({ ok: true, orders: db.orders });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = (await request.json()) as CreateOrderPayload;
     const db = getDeliveryStore();
@@ -588,7 +589,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function PATCH(request: NextRequest) {
+async function handlePATCH(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       id: string;
@@ -844,3 +845,8 @@ export async function PATCH(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+export const PATCH = withTenantHandler(handlePATCH);
+

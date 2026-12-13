@@ -1,4 +1,5 @@
 import type { DeliveryModuleId } from '@/types/delivery';
+import type { TenantRuntimeContextInfo } from '@/types/saas';
 
 export type SystemRole =
   | 'admin'
@@ -42,6 +43,7 @@ export interface AuthSessionResponse {
   canAccessKitchenPortal?: boolean;
   homeRoute?: RoleHomeRoute;
   token?: string;
+  tenant?: TenantRuntimeContextInfo;
 }
 
 export interface RoleDefinition {

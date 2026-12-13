@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
 import { sendEvolutionText } from '@/lib/evolution-client';
 import { formatCurrencyBRL } from '@/lib/formatters';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type {
   CourierSettlement,
   FinancialEntry,
@@ -60,7 +61,7 @@ function buildReceiptText(params: {
   return lines.join('\n');
 }
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   const db = getDeliveryStore();
   const courierId = new URL(request.url).searchParams.get('courierId');
   const settlements = courierId
@@ -69,7 +70,7 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({ ok: true, settlements });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       action?: 'close_and_send' | 'resend_whatsapp';
@@ -315,3 +316,7 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+

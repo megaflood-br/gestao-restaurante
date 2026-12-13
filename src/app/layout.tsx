@@ -1,6 +1,11 @@
 import type { Metadata } from 'next';
 import { IBM_Plex_Mono, Plus_Jakarta_Sans } from 'next/font/google';
+import { PlatformBrandingProvider } from '@/components/PlatformBrandingProvider';
+import { buildBrandCssString } from '@/lib/brand-theme';
+import { getPlatformBranding } from '@/lib/saas-store';
 import './globals.css';
+
+export const dynamic = 'force-dynamic';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ['latin'],
@@ -16,17 +21,22 @@ const ibmPlexMono = IBM_Plex_Mono({
   display: 'swap',
 });
 
-export const metadata: Metadata = {
-  title: 'Gestão Delivery',
-  description:
-    'Sistema modular em Next.js e TypeScript para gestão de pedidos, clientes, financeiro e equipe.',
-  openGraph: {
-    title: 'Gestão Delivery',
-    description:
-      'Sistema modular em Next.js e TypeScript para gestão de pedidos, clientes, financeiro e equipe.',
-    type: 'website',
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const branding = getPlatformBranding();
+  const title = branding.platformName || 'Gastroo';
+  const description =
+    branding.tagline ||
+    'Plataforma Multi-Restaurantes, Delivery, Comandas e WhatsApp IA.';
+  return {
+    title,
+    description,
+    openGraph: {
+      title,
+      description,
+      type: 'website',
+    },
+  };
+}
 
 const themeInitScript = `
   (function () {
@@ -44,6 +54,13 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const branding = getPlatformBranding();
+  // buildBrandCssString strictly sanitizes values to validated #rrggbb hex literals
+  const brandCss = buildBrandCssString(
+    branding.primaryColor,
+    branding.secondaryColor,
+  );
+
   return (
     <html
       lang="pt-BR"
@@ -51,10 +68,13 @@ export default function RootLayout({
       className={`${plusJakartaSans.variable} ${ibmPlexMono.variable}`}
     >
       <head>
+        <style id="gastroo-brand-theme">{brandCss}</style>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body className="min-h-screen bg-[#f7f7f9] text-slate-900 dark:bg-[#0c0d11] dark:text-slate-100 antialiased">
-        {children}
+        <PlatformBrandingProvider initialBranding={branding}>
+          {children}
+        </PlatformBrandingProvider>
       </body>
     </html>
   );

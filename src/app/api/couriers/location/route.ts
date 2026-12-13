@@ -11,6 +11,7 @@ import {
   broadcastOrderEvent,
   getActiveCourierLocations,
 } from '@/lib/realtime-bus';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type { CourierLiveLocation } from '@/types/delivery';
 
 export const dynamic = 'force-dynamic';
@@ -92,7 +93,7 @@ async function resolveOrderDestLatLng(order: {
  * POST /api/couriers/location
  * Receives live GPS coordinates from /motoboy and broadcasts via SSE to admin & customer maps.
  */
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       courierId?: string;
@@ -212,7 +213,7 @@ export async function POST(request: NextRequest) {
  * - Without query params: Admin Live Fleet snapshot (store coords + couriers + active delivery orders).
  * - With ?orderNumber=1046: Customer live order tracking (privacy-guarded: courier GPS only during 'entrega').
  */
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   try {
     const db = getDeliveryStore();
     const url = new URL(request.url);
@@ -369,3 +370,7 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+

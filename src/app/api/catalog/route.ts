@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import { normalizeMenuItemDays } from '@/lib/store-hours';
+import { getTenantRuntimeContext } from '@/lib/saas-store';
+import { getCurrentTenantSlug } from '@/lib/tenant-context';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type { Coupon, MenuCategory, MenuItem } from '@/types/delivery';
 
-export async function GET() {
+async function handleGET() {
   const db = getDeliveryStore();
   return NextResponse.json({
     ok: true,
@@ -13,7 +16,7 @@ export async function GET() {
   });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       entity: 'menu_item' | 'category' | 'coupon';
@@ -22,6 +25,19 @@ export async function POST(request: NextRequest) {
     const db = getDeliveryStore();
 
     if (body.entity === 'menu_item') {
+      const tenantCtx = getTenantRuntimeContext(getCurrentTenantSlug());
+      if (
+        tenantCtx.limits.maxMenuItems !== null &&
+        db.menuItems.length >= tenantCtx.limits.maxMenuItems
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Limite do pacote ${tenantCtx.planName} atingido (${tenantCtx.limits.maxMenuItems} pratos no cardápio).`,
+          },
+          { status: 403 },
+        );
+      }
       const item: MenuItem = {
         id: `item-${Date.now()}`,
         categoryId: body.data.categoryId || db.categories[0]?.id || 'cat-executivas',
@@ -118,7 +134,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function PATCH(request: NextRequest) {
+async function handlePATCH(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       entity: 'menu_item' | 'category' | 'categories_reorder' | 'coupon';
@@ -209,7 +225,7 @@ export async function PATCH(request: NextRequest) {
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       entity: 'menu_item' | 'coupon';
@@ -238,3 +254,9 @@ export async function DELETE(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+export const PATCH = withTenantHandler(handlePATCH);
+export const DELETE = withTenantHandler(handleDELETE);
+

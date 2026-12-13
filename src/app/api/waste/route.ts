@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
 import { applyWasteStockDeduction } from '@/lib/stock-engine';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type {
   StockUnit,
   WasteReason,
   WasteTargetType,
 } from '@/types/delivery';
 
-export async function GET() {
+async function handleGET() {
   const db = getDeliveryStore();
   return NextResponse.json({
     wasteLogs: db.wasteLogs,
@@ -16,7 +17,7 @@ export async function GET() {
   });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       targetType: WasteTargetType;
@@ -77,3 +78,7 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+

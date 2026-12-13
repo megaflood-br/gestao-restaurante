@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
 import { getCurrentMonthKey } from '@/lib/finance-engine';
 import { requireModuleAccess } from '@/lib/auth-server';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type {
   FinancialCategory,
   FinancialEntry,
@@ -10,7 +11,7 @@ import type {
   RecurringFrequency,
 } from '@/types/delivery';
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   const auth = requireModuleAccess(request, [
     'custos',
     'relatorios_financeiros',
@@ -25,7 +26,7 @@ export async function GET(request: NextRequest) {
   });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   const auth = requireModuleAccess(request, ['custos']);
   if (!auth.ok) return auth.response;
 
@@ -158,7 +159,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function PATCH(request: NextRequest) {
+async function handlePATCH(request: NextRequest) {
   const auth = requireModuleAccess(request, ['custos']);
   if (!auth.ok) return auth.response;
 
@@ -183,7 +184,7 @@ export async function PATCH(request: NextRequest) {
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   const auth = requireModuleAccess(request, ['custos']);
   if (!auth.ok) return auth.response;
 
@@ -215,3 +216,9 @@ export async function DELETE(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+export const PATCH = withTenantHandler(handlePATCH);
+export const DELETE = withTenantHandler(handleDELETE);
+

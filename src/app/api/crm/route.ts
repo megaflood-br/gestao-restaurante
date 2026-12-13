@@ -7,6 +7,7 @@ import {
   sendEvolutionText,
 } from '@/lib/evolution-client';
 import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
+import { withTenantHandler } from '@/lib/tenant-request';
 import type {
   CrmCustomer,
   LoyaltyProgramConfig,
@@ -37,7 +38,7 @@ function authorizeCrmRequest(request: NextRequest) {
   return null;
 }
 
-export async function GET(request: NextRequest) {
+async function handleGET(request: NextRequest) {
   const authError = authorizeCrmRequest(request);
   if (authError) return authError;
   const db = getDeliveryStore();
@@ -50,7 +51,7 @@ export async function GET(request: NextRequest) {
   });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePOST(request: NextRequest) {
   const authError = authorizeCrmRequest(request);
   if (authError) return authError;
   try {
@@ -302,7 +303,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function handleDELETE(request: NextRequest) {
   const authError = authorizeCrmRequest(request);
   if (authError) return authError;
   try {
@@ -337,3 +338,8 @@ export async function DELETE(request: NextRequest) {
     );
   }
 }
+
+export const GET = withTenantHandler(handleGET);
+export const POST = withTenantHandler(handlePOST);
+export const DELETE = withTenantHandler(handleDELETE);
+
