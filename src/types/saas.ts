@@ -17,6 +17,7 @@ export interface PlatformBrandingConfig {
   platformName: string;
   tagline: string;
   logoImage?: string;
+  faviconImage?: string;
   primaryColor: string;
   secondaryColor: string;
   baseDomain?: string;
@@ -127,12 +128,103 @@ export interface AsaasBillingSettings {
   billingDescriptionPrefix: string;
 }
 
+export interface LandingMetricItem {
+  id: string;
+  value: string;
+  label: string;
+}
+
+export interface LandingFeatureItem {
+  id: string;
+  title: string;
+  description: string;
+  metricLabel?: string;
+}
+
+export interface LandingTestimonialItem {
+  id: string;
+  authorName: string;
+  authorRole: string;
+  restaurantName: string;
+  city?: string;
+  quote: string;
+  resultMetric?: string;
+}
+
+export interface LandingFaqItem {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+export interface LandingPageConfig {
+  serveOnBaseDomain: boolean;
+  heroTitle: string;
+  heroSubtitle: string;
+  heroPrimaryCtaText: string;
+  heroPrimaryCtaUrl: string;
+  heroSecondaryCtaText: string;
+  heroSecondaryCtaUrl: string;
+  heroImage?: string;
+  secondaryImage?: string;
+  heroTrustItems: string[];
+  metrics: LandingMetricItem[];
+  capabilitiesHeading: string;
+  capabilitiesSubheading: string;
+  features: LandingFeatureItem[];
+  pricingHeading: string;
+  pricingSubheading: string;
+  testimonialsHeading: string;
+  testimonials: LandingTestimonialItem[];
+  faqHeading: string;
+  faqs: LandingFaqItem[];
+  finalCtaTitle: string;
+  finalCtaSubtitle: string;
+  finalCtaButtonText: string;
+  whatsappCtaNumber?: string;
+  whatsappCtaMessage?: string;
+  footerLegalText?: string;
+  // Complete Google SEO & Social Metadata
+  seoTitle: string;
+  seoDescription: string;
+  seoKeywords: string[];
+  canonicalBaseUrl?: string;
+  ogTitle?: string;
+  ogDescription?: string;
+  ogImage?: string;
+  twitterHandle?: string;
+  googleSiteVerification?: string;
+  robotsIndex: boolean;
+  organizationName?: string;
+  organizationCity?: string;
+  organizationPhone?: string;
+  updatedAt: string;
+}
+
+export type SaasLeadStatus = 'new' | 'contacted' | 'converted' | 'archived';
+
+export interface SaasLeadRecord {
+  id: string;
+  name: string;
+  restaurantName: string;
+  email: string;
+  whatsapp: string;
+  interestedPlan?: string;
+  monthlyOrdersRange?: string;
+  message?: string;
+  status: SaasLeadStatus;
+  sourcePath?: string;
+  createdAt: string;
+}
+
 export interface SaasPlatformPublicSummary {
   branding: PlatformBrandingConfig;
+  landing: LandingPageConfig;
   plans: SaasPlan[];
   tenants: SaasTenant[];
   invoices: SaasInvoiceRecord[];
   webhookLogs: AsaasWebhookEventLog[];
+  leads: SaasLeadRecord[];
   asaasSettings: AsaasBillingSettings;
   asaasEnvStatus: {
     configured: boolean;

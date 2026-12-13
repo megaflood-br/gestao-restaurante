@@ -20,9 +20,16 @@ import type {
   AsaasBillingType,
   AsaasEnvironment,
   AsaasWebhookEventLog,
+  LandingFaqItem,
+  LandingFeatureItem,
+  LandingMetricItem,
+  LandingPageConfig,
+  LandingTestimonialItem,
   PlatformBrandingConfig,
   SaasBillingCycle,
   SaasInvoiceRecord,
+  SaasLeadRecord,
+  SaasLeadStatus,
   SaasPlan,
   SaasPlanLimits,
   SaasPlatformPublicSummary,
@@ -56,10 +63,12 @@ export interface SuperAdminPublic {
 
 interface SaasPlatformState {
   branding: PlatformBrandingConfig;
+  landing: LandingPageConfig;
   plans: SaasPlan[];
   tenants: SaasTenant[];
   invoices: SaasInvoiceRecord[];
   webhookLogs: AsaasWebhookEventLog[];
+  leads: SaasLeadRecord[];
   asaasSettings: AsaasBillingSettings;
   superAdmin: SuperAdminRecord | null;
 }
@@ -296,6 +305,175 @@ function buildDefaultPlans(): SaasPlan[] {
   ];
 }
 
+function buildDefaultLandingConfig(now: string): LandingPageConfig {
+  return {
+    serveOnBaseDomain: true,
+    heroTitle: 'Delivery próprio, WhatsApp com IA e gestão completa para restaurantes',
+    heroSubtitle:
+      'Reduza taxas de marketplaces, automatize pedidos no WhatsApp 24h e controle salão, comandas 80mm, entregadores, ficha técnica e DRE em uma única plataforma.',
+    heroPrimaryCtaText: 'Testar gratuitamente',
+    heroPrimaryCtaUrl: '#demonstracao',
+    heroSecondaryCtaText: 'Ver planos e benefícios',
+    heroSecondaryCtaUrl: '#planos',
+    heroImage: '/assets/landing/gastroo-hero.jpg',
+    secondaryImage: '/assets/landing/gastroo-kitchen.jpg',
+    heroTrustItems: [
+      'Zero comissão por pedido no cardápio próprio',
+      'Atendimento automático no WhatsApp com IA',
+      'Implantação assistida no mesmo dia',
+    ],
+    metrics: [
+      { id: 'm1', value: '0%', label: 'Comissão sobre pedidos do seu cardápio próprio' },
+      { id: 'm2', value: '24/7', label: 'Atendimento e fechamento de pedidos no WhatsApp com IA' },
+      { id: 'm3', value: '17', label: 'Módulos integrados do salão ao DRE financeiro' },
+      { id: 'm4', value: '< 2 min', label: 'Tempo médio para imprimir comanda 80mm e despachar' },
+    ],
+    capabilitiesHeading: 'Tudo que a operação do seu restaurante precisa no mesmo painel',
+    capabilitiesSubheading:
+      'Construído para restaurantes, hamburguerias, pizzarias e bistrôs que querem vender mais pelo canal próprio sem depender de planilhas ou vários sistemas.',
+    features: [
+      {
+        id: 'feat-1',
+        title: 'WhatsApp com IA que atende e fecha pedidos',
+        description:
+          'Responde dúvidas do cardápio em segundos, recomenda categorias configuráveis, calcula taxa de entrega por bairro e envia o pedido direto para a cozinha.',
+        metricLabel: 'Atendimento 24h sem filas',
+      },
+      {
+        id: 'feat-2',
+        title: 'Cardápio Digital Próprio & Domínio Personalizado',
+        description:
+          'Seu restaurante com endereço próprio, fotos otimizadas, cupons promocionais, adicionais e checkout rápido direto no celular do cliente.',
+        metricLabel: '0% de comissão por venda',
+      },
+      {
+        id: 'feat-3',
+        title: 'Gestor de Pedidos, Comandas 80mm e Cozinha',
+        description:
+          'Kanban em tempo real, impressão térmica automática, histórico completo de comandas fechadas ou pendentes e portal dedicado para cozinha e motoboys.',
+        metricLabel: 'Operação sincronizada',
+      },
+      {
+        id: 'feat-4',
+        title: 'CRM de Clientes e Clube Fidelidade',
+        description:
+          'Veja todas as comandas, histórico de compras, pratos favoritos e ticket médio de cada cliente para criar campanhas recorrentes que trazem recompra.',
+        metricLabel: 'Mais recorrência',
+      },
+      {
+        id: 'feat-5',
+        title: 'Estoque por Ficha Técnica, CMV e DRE',
+        description:
+          'Baixa automática de insumos a cada prato vendido, controle de desperdícios, fechamento de caixa e DRE gerencial para proteger sua margem de lucro.',
+        metricLabel: 'Margem sob controle',
+      },
+    ],
+    pricingHeading: 'Pacotes transparentes que acompanham o ritmo da sua cozinha',
+    pricingSubheading:
+      'Escolha o plano ideal para o momento do seu restaurante. Sem taxa por pedido, sem surpresas e com upgrade instantâneo.',
+    testimonialsHeading: 'Quem trocou planilhas e taxas abusivas pela operação no Gastroo',
+    testimonials: [
+      {
+        id: 'test-1',
+        authorName: 'Marina Ferraz',
+        authorRole: 'Sócia-proprietária',
+        restaurantName: 'Bella Bistrô & Grill',
+        city: 'São Paulo, SP',
+        quote:
+          'Em 45 dias migramos mais de 60% dos clientes recorrentes para o cardápio próprio e a IA no WhatsApp segurou o pico de sexta-feira sem perder nenhum pedido.',
+        resultMetric: '+38% margem no delivery',
+      },
+      {
+        id: 'test-2',
+        authorName: 'Rafael Nogueira',
+        authorRole: 'Diretor de Operações',
+        restaurantName: 'Forneria Brasa Viva',
+        city: 'Curitiba, PR',
+        quote:
+          'Ter comandas 80mm, histórico de pagamento pendente no CRM e estoque ligado na ficha técnica eliminou o retrabalho no fechamento do turno.',
+        resultMetric: '3h economizadas por dia',
+      },
+      {
+        id: 'test-3',
+        authorName: 'Camila Duarte',
+        authorRole: 'Fundadora',
+        restaurantName: 'Casa da Massa Artesanal',
+        city: 'Belo Horizonte, MG',
+        quote:
+          'Nossa equipe aprendeu o painel em uma tarde. Os motoboys acompanham as entregas no celular e o cliente recebe cada atualização automaticamente.',
+        resultMetric: '-42% tempo de despacho',
+      },
+    ],
+    faqHeading: 'Perguntas frequentes sobre o sistema Gastroo',
+    faqs: [
+      {
+        id: 'faq-1',
+        question: 'O Gastroo cobra comissão sobre os pedidos do meu cardápio digital?',
+        answer:
+          'Não. Você paga apenas a assinatura fixa do pacote escolhido, com 0% de comissão sobre os pedidos recebidos pelo seu cardápio próprio ou pelo WhatsApp.',
+      },
+      {
+        id: 'faq-2',
+        question: 'Como funciona o atendimento por WhatsApp com Inteligência Artificial?',
+        answer:
+          'A IA lê seu cardápio atualizado, envia apenas as categorias que você autorizar, tira dúvidas sobre ingredientes, calcula frete e registra o pedido direto no seu painel.',
+      },
+      {
+        id: 'faq-3',
+        question: 'Posso usar meu próprio domínio e impressora térmica 80mm?',
+        answer:
+          'Sim. Nos planos com domínio personalizado você conecta seu endereço próprio (ex.: seurestaurante.com.br) e imprime comandas de cozinha e balcão em impressoras térmicas 80mm.',
+      },
+      {
+        id: 'faq-4',
+        question: 'Quanto tempo leva para começar a operar no Gastroo?',
+        answer:
+          'Em poucos minutos seu ambiente isolado já fica no ar. Basta cadastrar seu cardápio ou importar seus itens e começar a receber pedidos imediatamente.',
+      },
+      {
+        id: 'faq-5',
+        question: 'Existe fidelidade ou multa para trocar de plano ou cancelar?',
+        answer:
+          'Não há multa de cancelamento. Você pode fazer upgrade ou ajustar seu pacote conforme o crescimento da sua operação diretamente com o suporte.',
+      },
+    ],
+    finalCtaTitle: 'Pronto para profissionalizar seu delivery e lucrar mais por pedido?',
+    finalCtaSubtitle:
+      'Solicite uma demonstração personalizada e comece seu período de teste com acompanhamento da nossa equipe.',
+    finalCtaButtonText: 'Solicitar demonstração gratuita',
+    whatsappCtaNumber: '',
+    whatsappCtaMessage:
+      'Olá! Quero conhecer os planos do Gastroo para o meu restaurante.',
+    footerLegalText:
+      'Gastroo Tecnologia para Gastronomia. Todos os direitos reservados.',
+    seoTitle: 'Gastroo | Sistema para Restaurantes, Delivery e WhatsApp IA',
+    seoDescription:
+      'Sistema completo para restaurantes sem comissão por pedido: cardápio digital próprio, WhatsApp com IA, comandas 80mm, CRM fidelidade, estoque e DRE.',
+    seoKeywords: [
+      'sistema para restaurantes',
+      'delivery próprio sem comissão',
+      'cardápio digital whatsapp ia',
+      'gestor de pedidos restaurante',
+      'comanda eletrônica 80mm',
+      'controle de estoque ficha técnica cmv',
+      'sistema multi restaurantes saas',
+      'gastroo',
+    ],
+    canonicalBaseUrl: 'https://gastroo.com.br',
+    ogTitle: 'Gastroo — Sistema Completo para Restaurantes, Delivery & WhatsApp IA',
+    ogDescription:
+      'Venda sem comissão no cardápio próprio, automatize pedidos no WhatsApp com IA e gerencie cozinha, entregadores, CRM e DRE em um só lugar.',
+    ogImage: '/assets/landing/gastroo-hero.jpg',
+    twitterHandle: '@gastrooapp',
+    googleSiteVerification: '',
+    robotsIndex: true,
+    organizationName: 'Gastroo',
+    organizationCity: 'São Paulo, SP',
+    organizationPhone: '',
+    updatedAt: now,
+  };
+}
+
 function buildInitialSaasState(): SaasPlatformState {
   const now = new Date().toISOString();
   const primaryStoreName =
@@ -318,6 +496,7 @@ function buildInitialSaasState(): SaasPlatformState {
       supportWhatsapp: '',
       updatedAt: now,
     },
+    landing: buildDefaultLandingConfig(now),
     plans: buildDefaultPlans(),
     tenants: [
       {
@@ -342,6 +521,7 @@ function buildInitialSaasState(): SaasPlatformState {
     ],
     invoices: [],
     webhookLogs: [],
+    leads: [],
     asaasSettings: {
       defaultBillingType: 'UNDEFINED',
       gracePeriodDays: 5,
@@ -374,6 +554,34 @@ function loadSaasFromDisk(): SaasPlatformState | null {
           defaults.branding.secondaryColor,
         ),
       },
+      landing: {
+        ...defaults.landing,
+        ...(parsed.landing ?? {}),
+        heroTrustItems:
+          Array.isArray(parsed.landing?.heroTrustItems) &&
+          parsed.landing.heroTrustItems.length > 0
+            ? parsed.landing.heroTrustItems
+            : defaults.landing.heroTrustItems,
+        metrics:
+          Array.isArray(parsed.landing?.metrics) &&
+          parsed.landing.metrics.length > 0
+            ? parsed.landing.metrics
+            : defaults.landing.metrics,
+        features:
+          Array.isArray(parsed.landing?.features) &&
+          parsed.landing.features.length > 0
+            ? parsed.landing.features
+            : defaults.landing.features,
+        testimonials: Array.isArray(parsed.landing?.testimonials)
+          ? parsed.landing.testimonials
+          : defaults.landing.testimonials,
+        faqs: Array.isArray(parsed.landing?.faqs)
+          ? parsed.landing.faqs
+          : defaults.landing.faqs,
+        seoKeywords: Array.isArray(parsed.landing?.seoKeywords)
+          ? parsed.landing.seoKeywords
+          : defaults.landing.seoKeywords,
+      },
       plans:
         Array.isArray(parsed.plans) && parsed.plans.length > 0
           ? parsed.plans
@@ -384,6 +592,7 @@ function loadSaasFromDisk(): SaasPlatformState | null {
           : defaults.tenants,
       invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
       webhookLogs: Array.isArray(parsed.webhookLogs) ? parsed.webhookLogs : [],
+      leads: Array.isArray(parsed.leads) ? parsed.leads : [],
       asaasSettings: {
         ...defaults.asaasSettings,
         ...(parsed.asaasSettings ?? {}),
@@ -416,6 +625,15 @@ export function getSaasStore(): SaasPlatformState {
   if (!globalThis.__gastrooSaasStore) {
     globalThis.__gastrooSaasStore =
       loadSaasFromDisk() ?? buildInitialSaasState();
+  } else {
+    if (!globalThis.__gastrooSaasStore.landing) {
+      globalThis.__gastrooSaasStore.landing = buildDefaultLandingConfig(
+        new Date().toISOString(),
+      );
+    }
+    if (!Array.isArray(globalThis.__gastrooSaasStore.leads)) {
+      globalThis.__gastrooSaasStore.leads = [];
+    }
   }
   return globalThis.__gastrooSaasStore;
 }
@@ -444,6 +662,12 @@ export function updatePlatformBranding(
         : typeof updates.logoImage === 'string' && updates.logoImage.trim()
           ? updates.logoImage.trim()
           : undefined,
+    faviconImage:
+      updates.faviconImage === undefined
+        ? store.branding.faviconImage
+        : typeof updates.faviconImage === 'string' && updates.faviconImage.trim()
+          ? updates.faviconImage.trim()
+          : undefined,
     primaryColor: sanitizeHexColor(
       updates.primaryColor,
       store.branding.primaryColor,
@@ -469,6 +693,373 @@ export function updatePlatformBranding(
   store.branding = next;
   persistSaasStore();
   return structuredClone(next);
+}
+
+// --- Landing Page & SEO Config ---
+
+function sanitizeSafeHref(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim().slice(0, 300);
+  if (!trimmed) return fallback;
+  if (
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://')
+  ) {
+    return trimmed;
+  }
+  return fallback;
+}
+
+export function getLandingConfig(): LandingPageConfig {
+  return structuredClone(getSaasStore().landing);
+}
+
+export function isLandingBaseDomainHost(rawHost: string | null | undefined): boolean {
+  const store = getSaasStore();
+  if (!store.landing.serveOnBaseDomain) return false;
+  const baseDomain = normalizeHostname(store.branding.baseDomain).replace(/^www\./, '');
+  const incoming = normalizeHostname(rawHost).replace(/^www\./, '');
+  if (!baseDomain || !incoming) return false;
+  return incoming === baseDomain;
+}
+
+export function updateLandingConfig(
+  updates: Partial<LandingPageConfig>,
+): LandingPageConfig {
+  const store = getSaasStore();
+  const curr = store.landing;
+
+  const sanitizeMetrics = (raw: unknown): LandingMetricItem[] => {
+    if (!Array.isArray(raw)) return curr.metrics;
+    return raw
+      .slice(0, 6)
+      .map((item, idx) => {
+        const obj = item as Partial<LandingMetricItem>;
+        return {
+          id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 40) : `m-${idx + 1}`,
+          value: String(obj.value ?? '').trim().slice(0, 24),
+          label: String(obj.label ?? '').trim().slice(0, 120),
+        };
+      })
+      .filter((m) => m.value && m.label);
+  };
+
+  const sanitizeFeatures = (raw: unknown): LandingFeatureItem[] => {
+    if (!Array.isArray(raw)) return curr.features;
+    return raw
+      .slice(0, 12)
+      .map((item, idx) => {
+        const obj = item as Partial<LandingFeatureItem>;
+        return {
+          id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 40) : `feat-${idx + 1}`,
+          title: String(obj.title ?? '').trim().slice(0, 100),
+          description: String(obj.description ?? '').trim().slice(0, 320),
+          metricLabel: obj.metricLabel ? String(obj.metricLabel).trim().slice(0, 50) : undefined,
+        };
+      })
+      .filter((f) => f.title && f.description);
+  };
+
+  const sanitizeTestimonials = (raw: unknown): LandingTestimonialItem[] => {
+    if (!Array.isArray(raw)) return curr.testimonials;
+    return raw
+      .slice(0, 8)
+      .map((item, idx) => {
+        const obj = item as Partial<LandingTestimonialItem>;
+        return {
+          id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 40) : `test-${idx + 1}`,
+          authorName: String(obj.authorName ?? '').trim().slice(0, 80),
+          authorRole: String(obj.authorRole ?? '').trim().slice(0, 80),
+          restaurantName: String(obj.restaurantName ?? '').trim().slice(0, 90),
+          city: obj.city ? String(obj.city).trim().slice(0, 60) : undefined,
+          quote: String(obj.quote ?? '').trim().slice(0, 420),
+          resultMetric: obj.resultMetric ? String(obj.resultMetric).trim().slice(0, 60) : undefined,
+        };
+      })
+      .filter((t) => t.authorName && t.quote);
+  };
+
+  const sanitizeFaqs = (raw: unknown): LandingFaqItem[] => {
+    if (!Array.isArray(raw)) return curr.faqs;
+    return raw
+      .slice(0, 15)
+      .map((item, idx) => {
+        const obj = item as Partial<LandingFaqItem>;
+        return {
+          id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 40) : `faq-${idx + 1}`,
+          question: String(obj.question ?? '').trim().slice(0, 180),
+          answer: String(obj.answer ?? '').trim().slice(0, 700),
+        };
+      })
+      .filter((f) => f.question && f.answer);
+  };
+
+  const sanitizeCanonical = (raw: unknown): string | undefined => {
+    if (typeof raw !== 'string') return curr.canonicalBaseUrl;
+    const trimmed = raw.trim().replace(/\/+$/, '');
+    if (!trimmed) return undefined;
+    try {
+      const parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return curr.canonicalBaseUrl;
+      return `${parsed.protocol}//${parsed.host}`;
+    } catch {
+      return curr.canonicalBaseUrl;
+    }
+  };
+
+  const next: LandingPageConfig = {
+    ...curr,
+    serveOnBaseDomain:
+      typeof updates.serveOnBaseDomain === 'boolean'
+        ? updates.serveOnBaseDomain
+        : curr.serveOnBaseDomain,
+    heroTitle:
+      typeof updates.heroTitle === 'string' && updates.heroTitle.trim()
+        ? updates.heroTitle.trim().slice(0, 140)
+        : curr.heroTitle,
+    heroSubtitle:
+      typeof updates.heroSubtitle === 'string' && updates.heroSubtitle.trim()
+        ? updates.heroSubtitle.trim().slice(0, 340)
+        : curr.heroSubtitle,
+    heroPrimaryCtaText:
+      typeof updates.heroPrimaryCtaText === 'string' && updates.heroPrimaryCtaText.trim()
+        ? updates.heroPrimaryCtaText.trim().slice(0, 50)
+        : curr.heroPrimaryCtaText,
+    heroPrimaryCtaUrl:
+      updates.heroPrimaryCtaUrl !== undefined
+        ? sanitizeSafeHref(updates.heroPrimaryCtaUrl, curr.heroPrimaryCtaUrl)
+        : curr.heroPrimaryCtaUrl,
+    heroSecondaryCtaText:
+      typeof updates.heroSecondaryCtaText === 'string' && updates.heroSecondaryCtaText.trim()
+        ? updates.heroSecondaryCtaText.trim().slice(0, 50)
+        : curr.heroSecondaryCtaText,
+    heroSecondaryCtaUrl:
+      updates.heroSecondaryCtaUrl !== undefined
+        ? sanitizeSafeHref(updates.heroSecondaryCtaUrl, curr.heroSecondaryCtaUrl)
+        : curr.heroSecondaryCtaUrl,
+    heroImage:
+      updates.heroImage === undefined
+        ? curr.heroImage
+        : typeof updates.heroImage === 'string' && updates.heroImage.trim()
+          ? updates.heroImage.trim()
+          : undefined,
+    secondaryImage:
+      updates.secondaryImage === undefined
+        ? curr.secondaryImage
+        : typeof updates.secondaryImage === 'string' && updates.secondaryImage.trim()
+          ? updates.secondaryImage.trim()
+          : undefined,
+    heroTrustItems: Array.isArray(updates.heroTrustItems)
+      ? updates.heroTrustItems
+          .map((t) => String(t).trim().slice(0, 90))
+          .filter(Boolean)
+          .slice(0, 5)
+      : curr.heroTrustItems,
+    metrics: updates.metrics !== undefined ? sanitizeMetrics(updates.metrics) : curr.metrics,
+    capabilitiesHeading:
+      typeof updates.capabilitiesHeading === 'string' && updates.capabilitiesHeading.trim()
+        ? updates.capabilitiesHeading.trim().slice(0, 140)
+        : curr.capabilitiesHeading,
+    capabilitiesSubheading:
+      typeof updates.capabilitiesSubheading === 'string'
+        ? updates.capabilitiesSubheading.trim().slice(0, 300)
+        : curr.capabilitiesSubheading,
+    features: updates.features !== undefined ? sanitizeFeatures(updates.features) : curr.features,
+    pricingHeading:
+      typeof updates.pricingHeading === 'string' && updates.pricingHeading.trim()
+        ? updates.pricingHeading.trim().slice(0, 140)
+        : curr.pricingHeading,
+    pricingSubheading:
+      typeof updates.pricingSubheading === 'string'
+        ? updates.pricingSubheading.trim().slice(0, 260)
+        : curr.pricingSubheading,
+    testimonialsHeading:
+      typeof updates.testimonialsHeading === 'string' && updates.testimonialsHeading.trim()
+        ? updates.testimonialsHeading.trim().slice(0, 140)
+        : curr.testimonialsHeading,
+    testimonials:
+      updates.testimonials !== undefined
+        ? sanitizeTestimonials(updates.testimonials)
+        : curr.testimonials,
+    faqHeading:
+      typeof updates.faqHeading === 'string' && updates.faqHeading.trim()
+        ? updates.faqHeading.trim().slice(0, 140)
+        : curr.faqHeading,
+    faqs: updates.faqs !== undefined ? sanitizeFaqs(updates.faqs) : curr.faqs,
+    finalCtaTitle:
+      typeof updates.finalCtaTitle === 'string' && updates.finalCtaTitle.trim()
+        ? updates.finalCtaTitle.trim().slice(0, 140)
+        : curr.finalCtaTitle,
+    finalCtaSubtitle:
+      typeof updates.finalCtaSubtitle === 'string'
+        ? updates.finalCtaSubtitle.trim().slice(0, 280)
+        : curr.finalCtaSubtitle,
+    finalCtaButtonText:
+      typeof updates.finalCtaButtonText === 'string' && updates.finalCtaButtonText.trim()
+        ? updates.finalCtaButtonText.trim().slice(0, 60)
+        : curr.finalCtaButtonText,
+    whatsappCtaNumber:
+      typeof updates.whatsappCtaNumber === 'string'
+        ? updates.whatsappCtaNumber.replace(/\D/g, '').slice(0, 20) || undefined
+        : curr.whatsappCtaNumber,
+    whatsappCtaMessage:
+      typeof updates.whatsappCtaMessage === 'string'
+        ? updates.whatsappCtaMessage.trim().slice(0, 220) || undefined
+        : curr.whatsappCtaMessage,
+    footerLegalText:
+      typeof updates.footerLegalText === 'string'
+        ? updates.footerLegalText.trim().slice(0, 200) || undefined
+        : curr.footerLegalText,
+    seoTitle:
+      typeof updates.seoTitle === 'string' && updates.seoTitle.trim()
+        ? updates.seoTitle.trim().slice(0, 110)
+        : curr.seoTitle,
+    seoDescription:
+      typeof updates.seoDescription === 'string' && updates.seoDescription.trim()
+        ? updates.seoDescription.trim().slice(0, 240)
+        : curr.seoDescription,
+    seoKeywords: Array.isArray(updates.seoKeywords)
+      ? updates.seoKeywords
+          .map((k) => String(k).trim().slice(0, 60))
+          .filter(Boolean)
+          .slice(0, 25)
+      : curr.seoKeywords,
+    canonicalBaseUrl:
+      updates.canonicalBaseUrl !== undefined
+        ? sanitizeCanonical(updates.canonicalBaseUrl)
+        : curr.canonicalBaseUrl,
+    ogTitle:
+      typeof updates.ogTitle === 'string'
+        ? updates.ogTitle.trim().slice(0, 110) || undefined
+        : curr.ogTitle,
+    ogDescription:
+      typeof updates.ogDescription === 'string'
+        ? updates.ogDescription.trim().slice(0, 240) || undefined
+        : curr.ogDescription,
+    ogImage:
+      updates.ogImage === undefined
+        ? curr.ogImage
+        : typeof updates.ogImage === 'string' && updates.ogImage.trim()
+          ? updates.ogImage.trim()
+          : undefined,
+    twitterHandle:
+      typeof updates.twitterHandle === 'string'
+        ? updates.twitterHandle.trim().slice(0, 40) || undefined
+        : curr.twitterHandle,
+    googleSiteVerification:
+      typeof updates.googleSiteVerification === 'string'
+        ? updates.googleSiteVerification.trim().slice(0, 120) || undefined
+        : curr.googleSiteVerification,
+    robotsIndex:
+      typeof updates.robotsIndex === 'boolean'
+        ? updates.robotsIndex
+        : curr.robotsIndex,
+    organizationName:
+      typeof updates.organizationName === 'string'
+        ? updates.organizationName.trim().slice(0, 80) || undefined
+        : curr.organizationName,
+    organizationCity:
+      typeof updates.organizationCity === 'string'
+        ? updates.organizationCity.trim().slice(0, 80) || undefined
+        : curr.organizationCity,
+    organizationPhone:
+      typeof updates.organizationPhone === 'string'
+        ? updates.organizationPhone.trim().slice(0, 32) || undefined
+        : curr.organizationPhone,
+    updatedAt: new Date().toISOString(),
+  };
+
+  store.landing = next;
+  persistSaasStore();
+  return structuredClone(next);
+}
+
+// --- SaaS Landing Page Leads ---
+
+export function listSaasLeads(): SaasLeadRecord[] {
+  return structuredClone(getSaasStore().leads);
+}
+
+export function createSaasLead(input: {
+  name: string;
+  restaurantName: string;
+  email: string;
+  whatsapp: string;
+  interestedPlan?: string;
+  monthlyOrdersRange?: string;
+  message?: string;
+  sourcePath?: string;
+}): { ok: true; lead: SaasLeadRecord } | { ok: false; error: string } {
+  const name = (input.name ?? '').trim().slice(0, 80);
+  const restaurantName = (input.restaurantName ?? '').trim().slice(0, 90);
+  const email = (input.email ?? '').trim().toLowerCase().slice(0, 120);
+  const whatsapp = (input.whatsapp ?? '').trim().slice(0, 32);
+
+  if (name.length < 2) {
+    return { ok: false, error: 'Informe seu nome.' };
+  }
+  if (restaurantName.length < 2) {
+    return { ok: false, error: 'Informe o nome do seu restaurante.' };
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: 'Informe um e-mail válido.' };
+  }
+  if (whatsapp.replace(/\D/g, '').length < 10) {
+    return { ok: false, error: 'Informe um WhatsApp válido com DDD.' };
+  }
+
+  const lead: SaasLeadRecord = {
+    id: `lead-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    name,
+    restaurantName,
+    email,
+    whatsapp,
+    interestedPlan: (input.interestedPlan ?? '').trim().slice(0, 60) || undefined,
+    monthlyOrdersRange:
+      (input.monthlyOrdersRange ?? '').trim().slice(0, 40) || undefined,
+    message: (input.message ?? '').trim().slice(0, 500) || undefined,
+    status: 'new',
+    sourcePath: (input.sourcePath ?? '/landing').trim().slice(0, 80),
+    createdAt: new Date().toISOString(),
+  };
+
+  const store = getSaasStore();
+  store.leads = [lead, ...store.leads].slice(0, 300);
+  persistSaasStore();
+  return { ok: true, lead: structuredClone(lead) };
+}
+
+export function updateSaasLeadStatus(
+  leadId: string,
+  status: SaasLeadStatus,
+): { ok: true; lead: SaasLeadRecord } | { ok: false; error: string } {
+  const valid: SaasLeadStatus[] = ['new', 'contacted', 'converted', 'archived'];
+  if (!valid.includes(status)) {
+    return { ok: false, error: 'Status inválido.' };
+  }
+  const store = getSaasStore();
+  const target = store.leads.find((l) => l.id === leadId);
+  if (!target) {
+    return { ok: false, error: 'Lead não encontrado.' };
+  }
+  target.status = status;
+  persistSaasStore();
+  return { ok: true, lead: structuredClone(target) };
+}
+
+export function deleteSaasLead(
+  leadId: string,
+): { ok: true } | { ok: false; error: string } {
+  const store = getSaasStore();
+  const before = store.leads.length;
+  store.leads = store.leads.filter((l) => l.id !== leadId);
+  if (store.leads.length === before) {
+    return { ok: false, error: 'Lead não encontrado.' };
+  }
+  persistSaasStore();
+  return { ok: true };
 }
 
 export function updateAsaasBillingSettings(
@@ -973,10 +1564,12 @@ export function getSaasPlatformSummary(): SaasPlatformPublicSummary {
   const envStatus = getAsaasEnvConfig();
   return {
     branding: structuredClone(store.branding),
+    landing: structuredClone(store.landing),
     plans: structuredClone(store.plans),
     tenants: structuredClone(store.tenants),
     invoices: structuredClone(store.invoices),
     webhookLogs: structuredClone(store.webhookLogs),
+    leads: structuredClone(store.leads),
     asaasSettings: structuredClone(store.asaasSettings),
     asaasEnvStatus: {
       configured: envStatus.configured,

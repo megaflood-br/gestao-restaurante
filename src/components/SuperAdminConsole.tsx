@@ -31,6 +31,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { LandingSeoAdminPanel } from '@/components/LandingSeoAdminPanel';
 import { usePlatformBranding } from '@/components/PlatformBrandingProvider';
 import { BRAND_COLOR_PRESETS, sanitizeHexColor } from '@/lib/brand-theme';
 import { readAndCompressImage } from '@/lib/image-upload';
@@ -43,15 +44,23 @@ import type { DeliveryModuleId } from '@/types/delivery';
 import type {
   AsaasBillingSettings,
   AsaasBillingType,
+  LandingPageConfig,
   PlatformBrandingConfig,
   SaasBillingCycle,
+  SaasLeadStatus,
   SaasPlatformPublicSummary,
   SaasPlan,
   SaasTenant,
   TenantSubscriptionStatus,
 } from '@/types/saas';
 
-type SuperAdminTab = 'overview' | 'tenants' | 'plans' | 'billing' | 'branding';
+type SuperAdminTab =
+  | 'overview'
+  | 'tenants'
+  | 'plans'
+  | 'billing'
+  | 'branding'
+  | 'landing';
 
 interface SuperAdminUser {
   id: string;
@@ -285,6 +294,7 @@ export function SuperAdminConsole() {
   // Branding editor state
   const [brandForm, setBrandForm] = useState<PlatformBrandingConfig>(branding);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const faviconInputRef = useRef<HTMLInputElement | null>(null);
 
   const showNotice = useCallback((type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
@@ -931,6 +941,46 @@ export function SuperAdminConsole() {
     }
   };
 
+  const handleFaviconFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const lowerName = file.name.toLowerCase();
+      if (
+        file.type === 'image/x-icon' ||
+        file.type === 'image/vnd.microsoft.icon' ||
+        file.type === 'image/svg+xml' ||
+        lowerName.endsWith('.ico') ||
+        lowerName.endsWith('.svg')
+      ) {
+        if (file.size > 350_000) {
+          showNotice('error', 'Favicon ICO/SVG deve ter no máximo 350 KB.');
+          return;
+        }
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => reject(new Error('Falha ao ler arquivo.'));
+          reader.readAsDataURL(file);
+        });
+        setBrandForm((prev) => ({ ...prev, faviconImage: dataUrl }));
+      } else {
+        const compressed = await readAndCompressImage(file, {
+          maxWidth: 128,
+          maxHeight: 128,
+          quality: 0.92,
+        });
+        setBrandForm((prev) => ({ ...prev, faviconImage: compressed }));
+      }
+    } catch {
+      showNotice('error', 'Não foi possível processar o arquivo de favicon.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const saveBranding = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusyActionId('save-branding');
@@ -953,8 +1003,72 @@ export function SuperAdminConsole() {
       setBrandForm(data.branding);
       showNotice(
         'success',
-        'Logo e cores da plataforma salvos e aplicados em tempo real!',
+        'Logo, favicon e cores da plataforma salvos e aplicados em tempo real!',
       );
+      await loadOverview();
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const saveLandingConfig = async (nextLanding: LandingPageConfig) => {
+    setBusyActionId('save-landing');
+    try {
+      const res = await superFetch('/api/saas/landing', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextLanding),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        showNotice('error', data.error || 'Erro ao salvar Landing Page e SEO.');
+        return;
+      }
+      showNotice(
+        'success',
+        'Landing Page e configurações de SEO Google publicadas com sucesso!',
+      );
+      await loadOverview();
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const updateLeadStatus = async (leadId: string, status: SaasLeadStatus) => {
+    setBusyActionId(`lead-${leadId}`);
+    try {
+      const res = await superFetch('/api/saas/leads', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: leadId, status }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        showNotice('error', data.error || 'Erro ao atualizar status do lead.');
+        return;
+      }
+      await loadOverview();
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const deleteLead = async (leadId: string) => {
+    setBusyActionId(`lead-${leadId}`);
+    try {
+      const res = await superFetch(
+        `/api/saas/leads?id=${encodeURIComponent(leadId)}`,
+        { method: 'DELETE' },
+      );
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        showNotice('error', data.error || 'Não foi possível excluir o lead.');
+        return;
+      }
+      showNotice('success', 'Lead removido.');
       await loadOverview();
     } finally {
       setBusyActionId(null);
@@ -1119,7 +1233,16 @@ export function SuperAdminConsole() {
       label: 'Assinaturas & Asaas',
       icon: CreditCard,
     },
-    { id: 'branding', label: 'Marca & Cores', icon: Palette },
+    { id: 'branding', label: 'Marca, Favicon & Cores', icon: Palette },
+    {
+      id: 'landing',
+      label: 'Landing & SEO Google',
+      icon: Globe,
+      badge:
+        overview && overview.leads.filter((l) => l.status === 'new').length > 0
+          ? String(overview.leads.filter((l) => l.status === 'new').length)
+          : undefined,
+    },
   ];
 
   const activeNavMeta = navItems.find((i) => i.id === activeTab) ?? navItems[0];
@@ -1211,6 +1334,14 @@ export function SuperAdminConsole() {
         </nav>
 
         <div className="p-3 border-t border-slate-200 dark:border-white/10 space-y-2">
+          <Link
+            href="/landing"
+            target="_blank"
+            className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+          >
+            <span>Ver Landing Page (/landing)</span>
+            <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+          </Link>
           <Link
             href="/"
             className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
@@ -2572,6 +2703,87 @@ export function SuperAdminConsole() {
                   </div>
                 </div>
 
+                {/* Favicon Upload */}
+                <div className="pt-2 border-t border-slate-100 dark:border-white/5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
+                    Favicon do Sistema (Aba do Navegador e Ícone no Google)
+                  </label>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                    <div className="w-12 h-12 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0c0d11] flex items-center justify-center overflow-hidden shrink-0">
+                      {brandForm.faviconImage ? (
+                        <img
+                          src={brandForm.faviconImage}
+                          alt="Favicon preview"
+                          className="w-8 h-8 object-contain"
+                        />
+                      ) : (
+                        <div
+                          className="w-8 h-8 rounded-lg text-white font-bold text-sm flex items-center justify-center"
+                          style={{
+                            backgroundColor: sanitizeHexColor(
+                              brandForm.primaryColor,
+                              '#d93818',
+                            ),
+                          }}
+                        >
+                          {(brandForm.platformName || 'G')
+                            .slice(0, 1)
+                            .toUpperCase()}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex-1 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          ref={faviconInputRef}
+                          type="file"
+                          accept="image/png,image/x-icon,image/vnd.microsoft.icon,image/webp,image/svg+xml,.ico"
+                          onChange={handleFaviconFileChange}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => faviconInputRef.current?.click()}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-white/5 inline-flex items-center gap-1.5"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          Enviar Favicon (PNG / ICO / SVG)
+                        </button>
+                        {brandForm.faviconImage && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBrandForm((prev) => ({
+                                ...prev,
+                                faviconImage: undefined,
+                              }))
+                            }
+                            className="px-3 py-1.5 rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                          >
+                            Restaurar ícone padrão
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="url"
+                        value={
+                          brandForm.faviconImage?.startsWith('data:')
+                            ? ''
+                            : brandForm.faviconImage ?? ''
+                        }
+                        onChange={(e) =>
+                          setBrandForm((prev) => ({
+                            ...prev,
+                            faviconImage: e.target.value || undefined,
+                          }))
+                        }
+                        placeholder="Ou cole uma URL HTTPS do favicon (recomendado 64×64 ou 128×128 PNG/ICO)..."
+                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0c0d11]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 {/* Color Pickers & Presets */}
                 <div className="pt-2 border-t border-slate-100 dark:border-white/5 space-y-3">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -2814,11 +3026,58 @@ export function SuperAdminConsole() {
                           Destaque Secundário
                         </span>
                       </div>
+                      <div className="pt-3 border-t border-slate-200/80 dark:border-white/10">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                          Prévia da Aba do Navegador (Favicon)
+                        </div>
+                        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-t-lg bg-white dark:bg-[#1a1b22] border border-b-0 border-slate-200 dark:border-white/10 text-xs text-slate-700 dark:text-slate-200 max-w-full">
+                          {brandForm.faviconImage ? (
+                            <img
+                              src={brandForm.faviconImage}
+                              alt="Favicon tab"
+                              className="w-4 h-4 rounded-sm object-contain shrink-0"
+                            />
+                          ) : (
+                            <span
+                              className="w-4 h-4 rounded-sm text-white text-[10px] font-bold flex items-center justify-center shrink-0"
+                              style={{
+                                backgroundColor: sanitizeHexColor(
+                                  brandForm.primaryColor,
+                                  '#d93818',
+                                ),
+                              }}
+                            >
+                              {(brandForm.platformName || 'G')
+                                .slice(0, 1)
+                                .toUpperCase()}
+                            </span>
+                          )}
+                          <span className="truncate font-medium">
+                            {brandForm.platformName || 'Gastroo'} — Painel
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
             </form>
+          )}
+
+          {/* ================= LANDING PAGE & SEO TAB ================= */}
+          {activeTab === 'landing' && overview && (
+            <LandingSeoAdminPanel
+              landing={overview.landing}
+              branding={overview.branding}
+              leads={overview.leads}
+              busyActionId={busyActionId}
+              onSaveLanding={saveLandingConfig}
+              onUpdateLeadStatus={updateLeadStatus}
+              onDeleteLead={deleteLead}
+              onCopy={(id, text) => void copyText(id, text)}
+              copiedId={copiedId}
+              onNotify={showNotice}
+            />
           )}
         </main>
       </div>

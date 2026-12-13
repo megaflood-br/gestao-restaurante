@@ -22,6 +22,21 @@ function applyCssVarsToDocument(primaryHex: string, secondaryHex: string): void 
   }
 }
 
+function applyFaviconToDocument(versionKey: string): void {
+  if (typeof document === 'undefined') return;
+  const href = `/api/saas/favicon?v=${encodeURIComponent(versionKey || String(Date.now()))}`;
+  const rels = ['icon', 'shortcut icon', 'apple-touch-icon'];
+  for (const rel of rels) {
+    let link = document.head.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = rel;
+      document.head.appendChild(link);
+    }
+    link.href = href;
+  }
+}
+
 export function PlatformBrandingProvider({
   initialBranding,
   children,
@@ -36,9 +51,16 @@ export function PlatformBrandingProvider({
     applyCssVarsToDocument(branding.primaryColor, branding.secondaryColor);
   }, [branding.primaryColor, branding.secondaryColor]);
 
+  useEffect(() => {
+    const versionKey = `${branding.updatedAt || ''}-${branding.primaryColor}-${Boolean(branding.faviconImage)}`;
+    applyFaviconToDocument(versionKey);
+  }, [branding.updatedAt, branding.primaryColor, branding.faviconImage]);
+
   const applyBranding = useCallback((next: PlatformBrandingConfig) => {
     setBranding(next);
     applyCssVarsToDocument(next.primaryColor, next.secondaryColor);
+    const versionKey = `${next.updatedAt || Date.now()}-${next.primaryColor}-${Boolean(next.faviconImage)}`;
+    applyFaviconToDocument(versionKey);
   }, []);
 
   const refreshBranding = useCallback(async () => {

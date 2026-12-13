@@ -27,13 +27,28 @@ export async function generateMetadata(): Promise<Metadata> {
   const description =
     branding.tagline ||
     'Plataforma Multi-Restaurantes, Delivery, Comandas e WhatsApp IA.';
+  const iconVersion = encodeURIComponent(branding.updatedAt || '1');
+  const faviconUrl = `/api/saas/favicon?v=${iconVersion}`;
+
   return {
     title,
     description,
+    icons: {
+      icon: [{ url: faviconUrl }],
+      shortcut: [{ url: faviconUrl }],
+      apple: [{ url: faviconUrl }],
+    },
     openGraph: {
       title,
       description,
       type: 'website',
+      locale: 'pt_BR',
+      siteName: title,
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
     },
   };
 }
