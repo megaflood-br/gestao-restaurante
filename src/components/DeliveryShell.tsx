@@ -1447,6 +1447,24 @@ export function DeliveryShell({
     }).catch(() => {});
   };
 
+  const handleApplyReceiptBatch = (payload: {
+    ingredients: StockIngredient[];
+    newMovements: StockMovement[];
+    financialEntry: FinancialEntry | null;
+  }) => {
+    persistState((prev) => ({
+      ...prev,
+      ingredients: payload.ingredients,
+      stockMovements: dedupeById([
+        ...payload.newMovements,
+        ...prev.stockMovements,
+      ]),
+      financialEntries: payload.financialEntry
+        ? dedupeById([payload.financialEntry, ...prev.financialEntries])
+        : prev.financialEntries,
+    }));
+  };
+
   const handleAddFinancialEntry = (entry: FinancialEntry) => {
     persistState((prev) => ({
       ...prev,
@@ -2743,6 +2761,7 @@ export function DeliveryShell({
               onUpdateTechnicalSheet={handleUpdateTechnicalSheet}
               onAddIngredient={handleAddIngredient}
               onAdjustStock={handleAdjustStock}
+              onApplyReceiptBatch={handleApplyReceiptBatch}
             />
           ) : effectiveModule === 'vitrine' ? (
             <div className="space-y-5">
