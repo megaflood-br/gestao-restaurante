@@ -38,7 +38,7 @@ import {
 import { upsertCustomerAndAwardOrderPoints } from '@/lib/crm-engine';
 import { getCurrentMonthKey } from '@/lib/finance-engine';
 import { getStoreAvailability } from '@/lib/store-hours';
-import { resolveClientCustomerMenuUrl } from '@/lib/domain-routing';
+import { resolveTenantPortalUrls } from '@/lib/domain-routing';
 import Link from 'next/link';
 import {
   authFetch,
@@ -2339,12 +2339,13 @@ export function DeliveryShell({
   );
   const activeNav = activeGroup?.items.find((i) => i.id === effectiveModule);
 
-  const customerMenuUrl =
-    sessionTenant?.customDomain
-      ? `https://${sessionTenant.customDomain}`
-      : tenantSlug !== 'default'
-        ? `${origin}/t/${tenantSlug}/cardapio`
-        : resolveClientCustomerMenuUrl(origin);
+  const { customerMenuUrl } = resolveTenantPortalUrls({
+    origin,
+    tenantSlug: sessionTenant?.slug ?? tenantSlug,
+    customDomain: sessionTenant?.customDomain,
+    panelDomain: sessionTenant?.panelDomain,
+    platformBaseDomain: branding.baseDomain,
+  });
 
   const handleCopyCustomerLink = async () => {
     try {
@@ -2877,6 +2878,12 @@ export function DeliveryShell({
             <SettingsSection
               state={state}
               initialTab={settingsTab}
+              tenantSlug={tenantSlug}
+              tenantContext={sessionTenant}
+              canManageCustomDomains={currentUser.role === 'admin'}
+              onTenantContextUpdated={(updatedTenant) =>
+                setSessionTenant(updatedTenant)
+              }
               onUpdateStore={handleUpdateStore}
               onToggleStoreOpen={handleToggleStoreOpen}
               onUpdateEvolution={handleUpdateEvolution}

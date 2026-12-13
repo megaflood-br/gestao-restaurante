@@ -12,6 +12,7 @@ import {
   Copy,
   DollarSign,
   ExternalLink,
+  Globe,
   Image as ImageIcon,
   KeyRound,
   Link2,
@@ -53,9 +54,11 @@ import {
   parseOpeningHoursString,
   WEEKDAY_OPTIONS,
 } from '@/lib/store-hours';
-import { resolveClientCustomerMenuUrl } from '@/lib/domain-routing';
+import { resolveTenantPortalUrls } from '@/lib/domain-routing';
+import { usePlatformBranding } from '@/components/PlatformBrandingProvider';
 import { StoreLocationPickerMap } from '@/components/StoreLocationPickerMap';
 import { AiSimulatorPanel } from '@/components/AiSimulatorPanel';
+import type { TenantRuntimeContextInfo } from '@/types/saas';
 import type {
   BotTone,
   CrmCustomer,
@@ -90,6 +93,10 @@ export type SettingsTabId =
 interface SettingsSectionProps {
   state: DeliveryStoreState;
   initialTab?: SettingsTabId;
+  tenantSlug?: string;
+  tenantContext?: TenantRuntimeContextInfo | null;
+  canManageCustomDomains?: boolean;
+  onTenantContextUpdated?: (tenant: TenantRuntimeContextInfo) => void;
   onUpdateStore: (updates: Partial<StoreSettings>) => Promise<void>;
   onToggleStoreOpen: () => Promise<void>;
   onUpdateEvolution: (evolution: EvolutionConfig) => void;
@@ -260,6 +267,10 @@ const TONE_OPTIONS: Array<{
 export function SettingsSection({
   state,
   initialTab = 'loja',
+  tenantSlug = 'default',
+  tenantContext = null,
+  canManageCustomDomains = false,
+  onTenantContextUpdated,
   onUpdateStore,
   onToggleStoreOpen,
   onUpdateEvolution,
@@ -271,6 +282,24 @@ export function SettingsSection({
 }: SettingsSectionProps) {
   const { store } = state;
   const { evolution } = store;
+  const { branding } = usePlatformBranding();
+
+  const [customDomainInput, setCustomDomainInput] = useState(
+    tenantContext?.customDomain ?? '',
+  );
+  const [panelDomainInput, setPanelDomainInput] = useState(
+    tenantContext?.panelDomain ?? '',
+  );
+  const [savingDomains, setSavingDomains] = useState(false);
+  const [domainFeedback, setDomainFeedback] = useState<{
+    type: 'ok' | 'error';
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setCustomDomainInput(tenantContext?.customDomain ?? '');
+    setPanelDomainInput(tenantContext?.panelDomain ?? '');
+  }, [tenantContext?.customDomain, tenantContext?.panelDomain]);
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [resetStoreName, setResetStoreName] = useState(store.name);
@@ -1139,10 +1168,70 @@ export function SettingsSection({
     });
   };
 
-  const customerMenuUrl = resolveClientCustomerMenuUrl(origin);
-  const courierPortalUrl = origin ? `${origin}/motoboy` : '/motoboy';
-  const kitchenPortalUrl = origin ? `${origin}/cozinha` : '/cozinha';
-  const staffPortalUrl = origin ? `${origin}/equipe` : '/equipe';
+  const portalUrls = resolveTenantPortalUrls({
+    origin,
+    tenantSlug: tenantContext?.slug ?? tenantSlug,
+    customDomain: tenantContext?.customDomain,
+    panelDomain: tenantContext?.panelDomain,
+    platformBaseDomain: branding.baseDomain,
+  });
+  const {
+    customerMenuUrl,
+    courierPortalUrl,
+    kitchenPortalUrl,
+    staffPortalUrl,
+  } = portalUrls;
+
+  const customDomainAllowedByPlan =
+    tenantContext === null ||
+    tenantContext.slug === 'default' ||
+    Boolean(tenantContext.limits?.customDomainEnabled);
+
+  const handleSaveTenantDomains = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingDomains(true);
+    setDomainFeedback(null);
+    try {
+      const res = await authFetch('/api/tenant/domain', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customDomain: customDomainInput.trim(),
+          panelDomain: panelDomainInput.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        tenant?: TenantRuntimeContextInfo;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.tenant) {
+        setDomainFeedback({
+          type: 'error',
+          message:
+            data.error || 'Não foi possível salvar os domínios do restaurante.',
+        });
+        return;
+      }
+      onTenantContextUpdated?.(data.tenant);
+      setCustomDomainInput(data.tenant.customDomain ?? '');
+      setPanelDomainInput(data.tenant.panelDomain ?? '');
+      setDomainFeedback({
+        type: 'ok',
+        message:
+          data.tenant.customDomain || data.tenant.panelDomain
+            ? 'Domínios próprios salvos! Os links abaixo já foram atualizados.'
+            : 'Domínios próprios removidos. Links voltaram ao endereço padrão da plataforma.',
+      });
+    } catch {
+      setDomainFeedback({
+        type: 'error',
+        message: 'Erro de conexão ao salvar os domínios.',
+      });
+    } finally {
+      setSavingDomains(false);
+    }
+  };
 
   const handleCopyPortalLink = async (key: string, url: string) => {
     try {
@@ -3219,7 +3308,126 @@ export function SettingsSection({
 
           {/* SECTOR 5: LINKS E PORTAIS */}
           {activeTab === 'links' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="space-y-6">
+              {/* Custom Domain Setup for this Restaurant */}
+              <form
+                onSubmit={handleSaveTenantDomains}
+                className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Globe
+                        className="w-4 h-4 text-brand-600 dark:text-brand-400"
+                        aria-hidden="true"
+                      />
+                      <span>Domínio Próprio do Restaurante</span>
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Configure o domínio próprio da sua loja para que o cardápio e os portais internos exibam o seu endereço (ex.:{' '}
+                      <code className="font-mono text-slate-700 dark:text-slate-300">
+                        meurestaurante.com.br
+                      </code>{' '}
+                      e{' '}
+                      <code className="font-mono text-slate-700 dark:text-slate-300">
+                        painel.meurestaurante.com.br
+                      </code>
+                      ) no lugar de{' '}
+                      <code className="font-mono text-slate-700 dark:text-slate-300">
+                        {branding.baseDomain || 'gastroo.com.br'}
+                      </code>
+                      .
+                    </p>
+                  </div>
+                  {tenantContext?.planName && (
+                    <span className="inline-flex items-center px-2.5 py-1 text-[11px] font-semibold rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0">
+                      Pacote {tenantContext.planName}
+                    </span>
+                  )}
+                </div>
+
+                {!customDomainAllowedByPlan && (
+                  <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300">
+                    Seu pacote atual usa o endereço padrão da plataforma. Para vincular um domínio próprio, ative a opção &ldquo;Domínio próprio&rdquo; no pacote ou faça upgrade.
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="tenant-custom-menu-domain"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      Domínio do Cardápio Público
+                    </label>
+                    <input
+                      id="tenant-custom-menu-domain"
+                      type="text"
+                      value={customDomainInput}
+                      onChange={(e) => setCustomDomainInput(e.target.value)}
+                      disabled={!canManageCustomDomains || !customDomainAllowedByPlan}
+                      placeholder="ex.: bellabistro.com.br"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Endereço onde seus clientes abrem o cardápio direto na raiz (<code>https://seudominio.com.br</code>).
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="tenant-custom-panel-domain"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      Domínio do Painel &amp; Portais Internos
+                    </label>
+                    <input
+                      id="tenant-custom-panel-domain"
+                      type="text"
+                      value={panelDomainInput}
+                      onChange={(e) => setPanelDomainInput(e.target.value)}
+                      disabled={!canManageCustomDomains || !customDomainAllowedByPlan}
+                      placeholder="ex.: painel.bellabistro.com.br"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Usado no painel administrativo e nos portais <code>/motoboy</code>, <code>/cozinha</code> e <code>/equipe</code>.
+                    </p>
+                  </div>
+                </div>
+
+                {domainFeedback && (
+                  <div
+                    className={`p-3 rounded-lg text-xs font-medium border ${
+                      domainFeedback.type === 'ok'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-300'
+                    }`}
+                  >
+                    {domainFeedback.message}
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Dica DNS: após salvar aqui, aponte o registro <strong>A</strong> ou <strong>CNAME</strong> do seu domínio para este servidor e adicione o domínio no proxy (TinyCP/Nginx/Apache).
+                  </p>
+                  {canManageCustomDomains && customDomainAllowedByPlan && (
+                    <button
+                      type="submit"
+                      disabled={savingDomains}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0"
+                    >
+                      <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {savingDomains ? 'Salvando...' : 'Salvar Domínios'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </form>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {/* Customer Menu Portal */}
               <section className="bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3.5">
                 <div>
@@ -3326,7 +3534,7 @@ export function SettingsSection({
 
                 <div className="pt-1">
                   <a
-                    href="/motoboy"
+                    href={courierPortalUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-950/50 border border-brand-200 dark:border-brand-800 hover:bg-brand-100 rounded-lg whitespace-nowrap"
@@ -3379,7 +3587,7 @@ export function SettingsSection({
 
                 <div className="pt-1">
                   <a
-                    href="/cozinha"
+                    href={kitchenPortalUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap"
@@ -3432,7 +3640,7 @@ export function SettingsSection({
 
                 <div className="pt-1">
                   <a
-                    href="/equipe"
+                    href={staffPortalUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap"
@@ -3442,6 +3650,7 @@ export function SettingsSection({
                   </a>
                 </div>
               </section>
+              </div>
             </div>
           )}
 

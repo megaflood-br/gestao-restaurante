@@ -13,6 +13,7 @@ import {
 import {
   authFetch,
   clearMemoryAuthToken,
+  setActiveTenantSlug,
   setMemoryAuthToken,
 } from '@/lib/auth-client';
 import {
@@ -102,8 +103,16 @@ function hydrateState(parsed: DeliveryStoreState): DeliveryStoreState {
   };
 }
 
-export function KitchenWastePortalPage() {
+export function KitchenWastePortalPage({
+  tenantSlug = 'default',
+}: {
+  tenantSlug?: string;
+} = {}) {
+  setActiveTenantSlug(tenantSlug);
   const router = useRouter();
+  useEffect(() => {
+    setActiveTenantSlug(tenantSlug);
+  }, [tenantSlug]);
   const [authLoading, setAuthLoading] = useState(true);
   const [currentUser, setCurrentUser] = useState<AuthUserPublic | null>(null);
   const [sessionAllowedModules, setSessionAllowedModules] = useState<
@@ -152,7 +161,7 @@ export function KitchenWastePortalPage() {
       }
     }
     try {
-      const res = await fetch('/api/delivery', { cache: 'no-store' });
+      const res = await authFetch('/api/delivery', { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json()) as DeliveryStoreState;
         const serverWasReset = Boolean(data.cleanResetAt);

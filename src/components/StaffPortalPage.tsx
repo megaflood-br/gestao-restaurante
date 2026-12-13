@@ -57,6 +57,7 @@ import { useKitchenRealtime } from '@/lib/use-kitchen-realtime';
 import {
   authFetch,
   clearMemoryAuthToken,
+  setActiveTenantSlug,
   setMemoryAuthToken,
 } from '@/lib/auth-client';
 import {
@@ -191,8 +192,16 @@ const WASTE_REASON_OPTIONS: WasteReason[] = [
 
 type PortalTab = 'checklists' | 'desperdicios' | 'financeiro';
 
-export function StaffPortalPage() {
+export function StaffPortalPage({
+  tenantSlug = 'default',
+}: {
+  tenantSlug?: string;
+} = {}) {
+  setActiveTenantSlug(tenantSlug);
   const router = useRouter();
+  useEffect(() => {
+    setActiveTenantSlug(tenantSlug);
+  }, [tenantSlug]);
   const [state, setState] = useState<DeliveryStoreState>(INITIAL_DELIVERY_STATE);
   const [authSessionUser, setAuthSessionUser] = useState<AuthUserPublic | null>(
     null,

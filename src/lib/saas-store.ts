@@ -13,7 +13,10 @@ import {
   isValidCustomTenantSlug,
   normalizeTenantSlug,
 } from '@/lib/tenant-context';
-import { normalizeHostname } from '@/lib/domain-routing';
+import {
+  normalizeHostname,
+  sanitizeCustomDomainInput,
+} from '@/lib/domain-routing';
 import type { DeliveryModuleId } from '@/types/delivery';
 import type {
   AsaasBillingSettings,
@@ -1319,6 +1322,143 @@ export function getTenantRuntimeContext(
   };
 }
 
+function validateTenantDomains(input: {
+  customDomain?: string;
+  panelDomain?: string;
+  excludeTenantId?: string;
+}):
+  | { ok: true; customDomain?: string; panelDomain?: string }
+  | { ok: false; error: string } {
+  const menuCheck = sanitizeCustomDomainInput(input.customDomain);
+  if (!menuCheck.ok) {
+    return { ok: false, error: `Domínio do cardápio: ${menuCheck.error}` };
+  }
+  const panelCheck = sanitizeCustomDomainInput(input.panelDomain);
+  if (!panelCheck.ok) {
+    return { ok: false, error: `Domínio do painel: ${panelCheck.error}` };
+  }
+
+  const customDomain = menuCheck.hostname;
+  const panelDomain = panelCheck.hostname;
+  const bareMenu = customDomain?.replace(/^www\./, '');
+  const barePanel = panelDomain?.replace(/^www\./, '');
+
+  if (bareMenu && barePanel && bareMenu === barePanel) {
+    return {
+      ok: false,
+      error:
+        'O domínio do cardápio e o domínio do painel não podem ser idênticos (use por exemplo meurestaurante.com.br para o cardápio e painel.meurestaurante.com.br para o painel).',
+    };
+  }
+
+  const store = getSaasStore();
+  const platformBase = normalizeHostname(
+    store.branding.baseDomain || 'gastroo.com.br',
+  ).replace(/^www\./, '');
+  const reservedPlatformHosts = new Set(
+    platformBase
+      ? [platformBase, `www.${platformBase}`, `painel.${platformBase}`]
+      : [],
+  );
+
+  if (
+    customDomain &&
+    (reservedPlatformHosts.has(customDomain) ||
+      (bareMenu && reservedPlatformHosts.has(bareMenu)))
+  ) {
+    return {
+      ok: false,
+      error: `O domínio "${customDomain}" é reservado para a plataforma ${store.branding.platformName}. Informe o domínio próprio do restaurante.`,
+    };
+  }
+  if (
+    panelDomain &&
+    (reservedPlatformHosts.has(panelDomain) ||
+      (barePanel && reservedPlatformHosts.has(barePanel)))
+  ) {
+    return {
+      ok: false,
+      error: `O domínio "${panelDomain}" é reservado para a plataforma ${store.branding.platformName}. Informe o subdomínio próprio do restaurante.`,
+    };
+  }
+
+  for (const existing of store.tenants) {
+    if (input.excludeTenantId && existing.id === input.excludeTenantId) {
+      continue;
+    }
+    const existingMenu = existing.customDomain
+      ? normalizeHostname(existing.customDomain).replace(/^www\./, '')
+      : '';
+    const existingPanel = existing.panelDomain
+      ? normalizeHostname(existing.panelDomain).replace(/^www\./, '')
+      : '';
+
+    if (bareMenu && (bareMenu === existingMenu || bareMenu === existingPanel)) {
+      return {
+        ok: false,
+        error: `O domínio "${customDomain}" já está em uso por outro restaurante.`,
+      };
+    }
+    if (
+      barePanel &&
+      (barePanel === existingMenu || barePanel === existingPanel)
+    ) {
+      return {
+        ok: false,
+        error: `O domínio "${panelDomain}" já está em uso por outro restaurante.`,
+      };
+    }
+  }
+
+  return { ok: true, customDomain, panelDomain };
+}
+
+export function updateTenantOwnDomains(
+  tenantSlug: string,
+  input: {
+    customDomain?: string;
+    panelDomain?: string;
+  },
+):
+  | { ok: true; tenant: SaasTenant; context: TenantRuntimeContextInfo }
+  | { ok: false; error: string; status?: number } {
+  const store = getSaasStore();
+  const normalized = normalizeTenantSlug(tenantSlug);
+  const target = store.tenants.find((t) => t.slug === normalized);
+  if (!target) {
+    return { ok: false, error: 'Restaurante não encontrado.', status: 404 };
+  }
+
+  const plan = store.plans.find((p) => p.id === target.planId);
+  const canUseCustomDomain =
+    Boolean(target.isPrimary) || Boolean(plan?.limits.customDomainEnabled);
+  const wantsAnyDomain = Boolean(
+    (input.customDomain ?? '').trim() || (input.panelDomain ?? '').trim(),
+  );
+
+  if (wantsAnyDomain && !canUseCustomDomain) {
+    return {
+      ok: false,
+      error: `O pacote atual (${plan?.name ?? 'básico'}) não inclui domínio próprio. Faça upgrade de pacote ou solicite ao administrador da plataforma.`,
+      status: 403,
+    };
+  }
+
+  const result = updateSaasTenant(target.id, {
+    customDomain: input.customDomain ?? '',
+    panelDomain: input.panelDomain ?? '',
+  });
+  if (!result.ok) {
+    return { ok: false, error: result.error, status: 400 };
+  }
+
+  return {
+    ok: true,
+    tenant: result.tenant,
+    context: getTenantRuntimeContext(result.tenant.slug),
+  };
+}
+
 export function createSaasTenant(input: {
   name: string;
   slug: string;
@@ -1379,10 +1519,13 @@ export function createSaasTenant(input: {
       ? new Date(now.getTime() + plan.trialDays * 86400000).toISOString()
       : undefined;
 
-  const cleanDomain = (raw?: string) => {
-    const h = normalizeHostname(raw);
-    return h && h.includes('.') ? h : undefined;
-  };
+  const validatedDomains = validateTenantDomains({
+    customDomain: input.customDomain,
+    panelDomain: input.panelDomain,
+  });
+  if (!validatedDomains.ok) {
+    return validatedDomains;
+  }
 
   const tenant: SaasTenant = {
     id: `tenant-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -1392,8 +1535,8 @@ export function createSaasTenant(input: {
     ownerEmail,
     ownerPhone: (input.ownerPhone ?? '').trim().slice(0, 32),
     cpfCnpj: (input.cpfCnpj ?? '').replace(/\D/g, '').slice(0, 18) || undefined,
-    customDomain: cleanDomain(input.customDomain),
-    panelDomain: cleanDomain(input.panelDomain),
+    customDomain: validatedDomains.customDomain,
+    panelDomain: validatedDomains.panelDomain,
     planId: plan.id,
     status,
     trialEndsAt,
@@ -1451,11 +1594,19 @@ export function updateSaasTenant(
     return { ok: false, error: 'Pacote informado não existe.' };
   }
 
-  const cleanDomain = (raw: string | undefined) => {
-    if (!raw || !raw.trim()) return undefined;
-    const h = normalizeHostname(raw);
-    return h && h.includes('.') ? h : undefined;
-  };
+  const nextCustomDomainRaw =
+    'customDomain' in updates ? updates.customDomain : target.customDomain;
+  const nextPanelDomainRaw =
+    'panelDomain' in updates ? updates.panelDomain : target.panelDomain;
+
+  const validatedDomains = validateTenantDomains({
+    customDomain: nextCustomDomainRaw,
+    panelDomain: nextPanelDomainRaw,
+    excludeTenantId: target.id,
+  });
+  if (!validatedDomains.ok) {
+    return validatedDomains;
+  }
 
   const updated: SaasTenant = {
     ...target,
@@ -1479,14 +1630,8 @@ export function updateSaasTenant(
       typeof updates.cpfCnpj === 'string'
         ? updates.cpfCnpj.replace(/\D/g, '').slice(0, 18) || undefined
         : target.cpfCnpj,
-    customDomain:
-      'customDomain' in updates
-        ? cleanDomain(updates.customDomain)
-        : target.customDomain,
-    panelDomain:
-      'panelDomain' in updates
-        ? cleanDomain(updates.panelDomain)
-        : target.panelDomain,
+    customDomain: validatedDomains.customDomain,
+    panelDomain: validatedDomains.panelDomain,
     planId: updates.planId ?? target.planId,
     status:
       updates.status && validStatuses.includes(updates.status)

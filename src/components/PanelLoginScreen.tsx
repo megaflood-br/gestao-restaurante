@@ -61,10 +61,14 @@ export function PanelLoginScreen({
       if (slug && slug !== 'default') {
         setMenuHref(`/t/${slug}/cardapio`);
       } else {
-        setMenuHref(resolveClientCustomerMenuUrl(window.location.origin));
+        setMenuHref(
+          resolveClientCustomerMenuUrl(window.location.origin, {
+            platformBaseDomain: branding.baseDomain,
+          }),
+        );
       }
     }
-  }, []);
+  }, [branding.baseDomain]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
