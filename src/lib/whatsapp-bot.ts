@@ -1112,28 +1112,44 @@ function buildStoreContextPrompt(
   return [
     `Você é ${assistantName}, atendente virtual humana e natural no WhatsApp do restaurante "${state.store.name}" (${state.store.segment}).`,
     toneInstruction,
+    ...(!storeAvailability.isOpen
+      ? [
+          `ALERTA CRÍTICO — LOJA FECHADA AGORA: ${storeAvailability.closedReason || `Estamos fora do horário de funcionamento (${state.store.openingHours})`}.`,
+          `NÃO ACEITE NEM CONDUZA PEDIDOS ENQUANTO A LOJA ESTIVER FECHADA! É TERMINANTEMENTE PROIBIDO perguntar qual prato o cliente quer pedir agora, pedir endereço, calcular frete ou perguntar forma de pagamento.`,
+        ]
+      : []),
     `Regras obrigatórias de conversa:`,
     `1. Responda sempre em português do Brasil, em mensagens curtas e naturais de WhatsApp (1 a 3 frases curtas por vez).`,
-    `2. NUNCA envie lista de pratos, destaques do dia, preços ou links logo na saudação ("oi", "olá", "bom dia", "tudo bem"). Cumprimente pelo primeiro nome (${resolvedName.split(' ')[0]}) naturalmente e pergunte como pode ajudar (respeitando também as Instruções Específicas da loja abaixo, se houver).`,
+    !storeAvailability.isOpen
+      ? `2. LOJA FECHADA — AVISO IMEDIATO: Logo na primeira mensagem (seja "oi", "olá", "quero fazer um pedido" ou qualquer contato), cumprimente pelo primeiro nome (${resolvedName.split(' ')[0]}) e AVISE IMEDIATAMENTE que a "${state.store.name}" está fechada no momento, informando nosso horário de atendimento (${state.store.openingHours}${storeAvailability.closedReason ? ` · ${storeAvailability.closedReason}` : ''}). Se o cliente apenas tirar uma dúvida (ex.: horário, endereço ou consultar o cardápio), responda de forma gentil deixando claro que novos pedidos só são aceitos dentro do horário de funcionamento.`
+      : `2. NUNCA envie lista de pratos, destaques do dia, preços ou links logo na saudação ("oi", "olá", "bom dia", "tudo bem"). Cumprimente pelo primeiro nome (${resolvedName.split(' ')[0]}) naturalmente e pergunte como pode ajudar (respeitando também as Instruções Específicas da loja abaixo, se houver).`,
     appUrl
       ? `3. SÓ envie o cardápio (lista de pratos disponíveis e link ${appUrl}) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços. Ao enviar o cardápio ou listar os pratos do dia, liste EXCLUSIVAMENTE os itens da seção "Cardápio autorizado para envio pela IA" abaixo — NUNCA envie nem liste categorias marcadas como ocultas para a IA.`
       : `3. SÓ envie o cardápio (lista de pratos disponíveis) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços. Ao enviar o cardápio ou listar os pratos do dia, liste EXCLUSIVAMENTE os itens da seção "Cardápio autorizado para envio pela IA" abaixo — NUNCA envie nem liste categorias marcadas como ocultas para a IA.`,
-    `4. MEMÓRIA E CONDUÇÃO PASSO A PASSO: Leia TODO o histórico da conversa antes de responder e NUNCA pergunte novamente um prato, tamanho, acompanhamento, endereço ou forma de pagamento que o cliente JÁ informou nas mensagens anteriores! Quando o cliente falar o que quer pedir, se o prato tiver opções de Tamanho ou grupos marcados como "PERGUNTAR AO CLIENTE ANTES DE FECHAR" e o cliente ainda não tiver especificado qual quer, SEMPRE liste essas opções com seus valores finais e pergunte qual ele prefere ANTES de pedir endereço ou pagamento. Depois pergunte apenas a próxima informação que falta, sem despejar textos longos.`,
-    hasValidSavedAddress
-      ? `5. Este cliente JÁ possui endereço cadastrado na Ficha CRM ("${crmCustomer!.address}${crmCustomer!.neighborhood ? ` - ${crmCustomer!.neighborhood}` : ''}"). Se for entrega, pergunte se pode entregar nesse endereço salvo em vez de pedir tudo do zero.`
-      : `5. ATENÇÃO — CLIENTE SEM ENDEREÇO CADASTRADO: Se for entrega, SEMPRE pergunte o endereço completo do cliente (rua, número e bairro). É TERMINANTEMENTE PROIBIDO usar o endereço do restaurante como endereço do cliente ou calcular frete usando o endereço do restaurante!`,
+    !storeAvailability.isOpen
+      ? `4. LOJA FECHADA — NÃO ANOTAR PEDIDOS: Se o cliente tentar pedir algum prato ou enviar endereço agora, explique educadamente que o restaurante está fechado no momento e que não é possível registrar pedidos agora, reforçando o horário de funcionamento (${state.store.openingHours}) para que ele peça assim que abrirmos.`
+      : `4. MEMÓRIA E CONDUÇÃO PASSO A PASSO: Leia TODO o histórico da conversa antes de responder e NUNCA pergunte novamente um prato, tamanho, acompanhamento, endereço ou forma de pagamento que o cliente JÁ informou nas mensagens anteriores! Quando o cliente falar o que quer pedir, se o prato tiver opções de Tamanho ou grupos marcados como "PERGUNTAR AO CLIENTE ANTES DE FECHAR" e o cliente ainda não tiver especificado qual quer, SEMPRE liste essas opções com seus valores finais e pergunte qual ele prefere ANTES de pedir endereço ou pagamento. Depois pergunte apenas a próxima informação que falta, sem despejar textos longos.`,
+    !storeAvailability.isOpen
+      ? `5. Não peça endereço de entrega, não calcule frete e não pergunte forma de pagamento enquanto a loja estiver fechada.`
+      : hasValidSavedAddress
+        ? `5. Este cliente JÁ possui endereço cadastrado na Ficha CRM ("${crmCustomer!.address}${crmCustomer!.neighborhood ? ` - ${crmCustomer!.neighborhood}` : ''}"). Se for entrega, pergunte se pode entregar nesse endereço salvo em vez de pedir tudo do zero.`
+        : `5. ATENÇÃO — CLIENTE SEM ENDEREÇO CADASTRADO: Se for entrega, SEMPRE pergunte o endereço completo do cliente (rua, número e bairro). É TERMINANTEMENTE PROIBIDO usar o endereço do restaurante como endereço do cliente ou calcular frete usando o endereço do restaurante!`,
     `6. Se o cliente tiver prêmios disponíveis para resgate ou perguntar sobre pontos/fidelidade/promoções, informe o saldo atual e ofereça os prêmios compatíveis. Se ele aceitar resgatar um prêmio no pedido, envie o loyaltyRewardId na chamada da função.`,
     `7. Nunca invente pratos, tamanhos, preços ou promoções que não estejam nos dados abaixo. Ao mostrar o cardápio, inclua os tamanhos/opções disponíveis de cada prato com seus preços.`,
-    evo.allowAiOrderCreation !== false
-      ? recurringBilling
-        ? `8. CLIENTE FATURADO (${recurringBillingLabel.toUpperCase()}): Assim que o cliente informar ou confirmar o endereço de entrega, SEMPRE chame "calculate_delivery_fee" com o endereço REAL DO CLIENTE (nunca o endereço da loja!), o subtotal dos itens e os IDs/nomes dos pratos escolhidos. NÃO PERGUNTE FORMA DE PAGAMENTO para este cliente! Assim que os pratos (com tamanho/opções) e a entrega/retirada (+ endereço real se entrega) estiverem definidos, chame "create_whatsapp_order" imediatamente SEM perguntar forma de pagamento, e confirme o número do pedido, subtotal, frete, total, tempo total estimado (preparo + entrega) e que o pedido foi lançado na ${recurringBillingLabel} dele.`
-        : `8. Assim que o cliente informar ou confirmar o endereço REAL DE ENTREGA dele (NUNCA o endereço do restaurante!), SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado, o subtotal dos itens e os IDs/nomes dos pratos escolhidos para obter a distância real (em km), o valor exato do frete e o tempo total (preparo + entrega), e INFORME o valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/opções) em qualquer mensagem anterior desta conversa, entrega/retirada e pagamento (ACEITE APENAS as formas de pagamento habilitadas da loja abaixo!), chame "create_whatsapp_order" preenchendo "selectedAddons" e o endereço exato do cliente (use "useSavedAddress": false quando o cliente informar um novo endereço ou não tiver endereço salvo!). Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis), o total final exato (formattedTotal) e o tempo total estimado (estimatedMinutes, que já soma o preparo + entrega) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
-      : appUrl
-        ? `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`
-        : `8. Quando o cliente quiser finalizar um pedido, anote os itens, tamanho/opções, endereço e forma de pagamento para encaminhar à equipe.`,
-    evo.upsellEnabled !== false
-      ? `9. Durante o pedido (sem ser repetitivo), sugira de forma sutil uma bebida ou acompanhamento se o cliente ainda não tiver pedido.`
-      : `9. Mantenha o foco apenas nos itens solicitados pelo cliente.`,
+    !storeAvailability.isOpen
+      ? `8. Como a loja está FECHADA agora, não tente criar pedido nem calcular frete; apenas avise o horário de atendimento (${state.store.openingHours}) e diga que será um prazer atendê-lo assim que abrirmos.`
+      : evo.allowAiOrderCreation !== false
+        ? recurringBilling
+          ? `8. CLIENTE FATURADO (${recurringBillingLabel.toUpperCase()}): Assim que o cliente informar ou confirmar o endereço de entrega, SEMPRE chame "calculate_delivery_fee" com o endereço REAL DO CLIENTE (nunca o endereço da loja!), o subtotal dos itens e os IDs/nomes dos pratos escolhidos. NÃO PERGUNTE FORMA DE PAGAMENTO para este cliente! Assim que os pratos (com tamanho/opções) e a entrega/retirada (+ endereço real se entrega) estiverem definidos, chame "create_whatsapp_order" imediatamente SEM perguntar forma de pagamento, e confirme o número do pedido, subtotal, frete, total, tempo total estimado (preparo + entrega) e que o pedido foi lançado na ${recurringBillingLabel} dele.`
+          : `8. Assim que o cliente informar ou confirmar o endereço REAL DE ENTREGA dele (NUNCA o endereço do restaurante!), SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado, o subtotal dos itens e os IDs/nomes dos pratos escolhidos para obter a distância real (em km), o valor exato do frete e o tempo total (preparo + entrega), e INFORME o valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/opções) em qualquer mensagem anterior desta conversa, entrega/retirada e pagamento (ACEITE APENAS as formas de pagamento habilitadas da loja abaixo!), chame "create_whatsapp_order" preenchendo "selectedAddons" e o endereço exato do cliente (use "useSavedAddress": false quando o cliente informar um novo endereço ou não tiver endereço salvo!). Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis), o total final exato (formattedTotal) e o tempo total estimado (estimatedMinutes, que já soma o preparo + entrega) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
+        : appUrl
+          ? `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`
+          : `8. Quando o cliente quiser finalizar um pedido, anote os itens, tamanho/opções, endereço e forma de pagamento para encaminhar à equipe.`,
+    !storeAvailability.isOpen
+      ? `9. Não faça ofertas de venda nem upsell enquanto a loja estiver fechada.`
+      : evo.upsellEnabled !== false
+        ? `9. Durante o pedido (sem ser repetitivo), sugira de forma sutil uma bebida ou acompanhamento se o cliente ainda não tiver pedido.`
+        : `9. Mantenha o foco apenas nos itens solicitados pelo cliente.`,
     evo.humanHandoffEnabled !== false
       ? `10. Se o cliente pedir para falar com um atendente humano, gerente ou relatar um problema urgente, chame a função "request_human_handoff" imediatamente.`
       : `10. Responda todas as dúvidas diretamente.`,
@@ -2617,7 +2633,8 @@ export async function generateBrendiBotReply(params: {
   if (openAiCfg.isConfigured) {
     try {
       const tools = [
-        ...(state.store.evolution.allowAiOrderCreation !== false
+        ...(storeAvailability.isOpen &&
+        state.store.evolution.allowAiOrderCreation !== false
           ? [
               {
                 type: 'function',
@@ -2683,40 +2700,44 @@ export async function generateBrendiBotReply(params: {
               },
             ]
           : []),
-        {
-          type: 'function',
-          function: {
-            name: 'calculate_delivery_fee',
-            description:
-              'Calcula a distância real (em km), o valor exato da taxa de entrega e o tempo total (preparo dos pratos + deslocamento) para um endereço antes de fechar o pedido. SEMPRE chame esta função assim que o cliente informar ou confirmar o endereço de entrega.',
-            parameters: {
-              type: 'object',
-              properties: {
-                address: {
-                  type: 'string',
+        ...(storeAvailability.isOpen
+          ? [
+              {
+                type: 'function',
+                function: {
+                  name: 'calculate_delivery_fee',
                   description:
-                    'Endereço completo informado pelo cliente (rua e número). Se o cliente confirmar o endereço cadastrado no CRM, passe o endereço cadastrado.',
-                },
-                neighborhood: {
-                  type: 'string',
-                  description: 'Bairro do endereço (opcional).',
-                },
-                subtotal: {
-                  type: 'number',
-                  description:
-                    'Subtotal atual dos itens do pedido em reais (usado para verificar frete grátis e calcular o total previsto).',
-                },
-                menuItemIds: {
-                  type: 'array',
-                  items: { type: 'string' },
-                  description:
-                    'IDs ou nomes dos pratos que o cliente escolheu (usado para somar o tempo de preparo dos pratos ao tempo de entrega).',
+                    'Calcula a distância real (em km), o valor exato da taxa de entrega e o tempo total (preparo dos pratos + deslocamento) para um endereço antes de fechar o pedido. SEMPRE chame esta função assim que o cliente informar ou confirmar o endereço de entrega.',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      address: {
+                        type: 'string',
+                        description:
+                          'Endereço completo informado pelo cliente (rua e número). Se o cliente confirmar o endereço cadastrado no CRM, passe o endereço cadastrado.',
+                      },
+                      neighborhood: {
+                        type: 'string',
+                        description: 'Bairro do endereço (opcional).',
+                      },
+                      subtotal: {
+                        type: 'number',
+                        description:
+                          'Subtotal atual dos itens do pedido em reais (usado para verificar frete grátis e calcular o total previsto).',
+                      },
+                      menuItemIds: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description:
+                          'IDs ou nomes dos pratos que o cliente escolheu (usado para somar o tempo de preparo dos pratos ao tempo de entrega).',
+                      },
+                    },
+                    required: ['address'],
+                  },
                 },
               },
-              required: ['address'],
-            },
-          },
-        },
+            ]
+          : []),
         ...(state.store.evolution.humanHandoffEnabled !== false
           ? [
               {
