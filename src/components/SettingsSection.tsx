@@ -690,6 +690,12 @@ export function SettingsSection({
   >(evolution.dailyMenuDispatch?.imagesByDay ?? {});
   const [uploadingMenuDay, setUploadingMenuDay] = useState<string | null>(null);
 
+  const activeSlug = tenantContext?.slug ?? tenantSlug;
+  const tenantWebhookSuffix =
+    activeSlug && activeSlug !== 'default'
+      ? `?tenant=${encodeURIComponent(activeSlug)}`
+      : '';
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const currentOrigin = window.location.origin;
@@ -698,10 +704,10 @@ export function SettingsSection({
         if (prev && /^https?:\/\//i.test(prev) && !/localhost|127\.0\.0\.1/i.test(prev)) {
           return prev;
         }
-        return `${currentOrigin}/api/evolution/webhook`;
+        return `${currentOrigin}/api/evolution/webhook${tenantWebhookSuffix}`;
       });
     }
-  }, []);
+  }, [tenantWebhookSuffix]);
 
   useEffect(() => {
     setInstanceName(evolution.instanceName);
@@ -1546,7 +1552,7 @@ export function SettingsSection({
     setFeedback(null);
     const resolvedWebhookUrl =
       webhookUrlInput.trim() ||
-      (origin ? `${origin}/api/evolution/webhook` : '');
+      (origin ? `${origin}/api/evolution/webhook${tenantWebhookSuffix}` : '');
     try {
       const res = await authFetch('/api/evolution/instance', {
         method: 'POST',
@@ -3962,7 +3968,9 @@ export function SettingsSection({
                       id="cfg-evo-webhook"
                       value={
                         webhookUrlInput ||
-                        (origin ? `${origin}/api/evolution/webhook` : evolution.webhookUrl)
+                        (origin
+                          ? `${origin}/api/evolution/webhook${tenantWebhookSuffix}`
+                          : evolution.webhookUrl)
                       }
                       onChange={(e) => setWebhookUrlInput(e.target.value)}
                       placeholder="https://seu-dominio.com.br/api/evolution/webhook"

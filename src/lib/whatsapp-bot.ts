@@ -16,11 +16,9 @@ import {
   getWeekdayLabel,
   isMenuItemAvailableOnDay,
 } from '@/lib/store-hours';
-import {
-  getConfiguredCustomerMenuUrl,
-  isCustomerMenuHost,
-  stripPanelSubdomainFromOrigin,
-} from '@/lib/domain-routing';
+import { resolveTenantPortalUrls } from '@/lib/domain-routing';
+import { getCurrentTenantSlug } from '@/lib/tenant-context';
+import { getPlatformBranding, getTenantBySlug } from '@/lib/saas-store';
 import type {
   AddonGroup,
   AddonOption,
@@ -146,34 +144,38 @@ export function resolvePublicMenuUrl(
   state: DeliveryStoreState,
   requestOrigin?: string,
 ): string {
-  const configuredMenuUrl = getConfiguredCustomerMenuUrl();
-  if (configuredMenuUrl) {
-    return configuredMenuUrl;
-  }
+  const tenantSlug = getCurrentTenantSlug();
+  const tenant = getTenantBySlug(tenantSlug);
+  const branding = getPlatformBranding();
 
   const candidates = [
+    requestOrigin,
     process.env.APP_URL,
     process.env.NEXT_PUBLIC_APP_URL,
-    requestOrigin,
     state.store.evolution.webhookUrl,
   ];
+  let fallbackOrigin = '';
   for (const candidate of candidates) {
     const origin = sanitizePublicOrigin(candidate);
     if (origin) {
-      const stripped = stripPanelSubdomainFromOrigin(origin);
-      if (stripped) return stripped;
-      try {
-        const parsed = new URL(origin);
-        if (isCustomerMenuHost(parsed.host)) {
-          return parsed.origin;
-        }
-      } catch {
-        // ignore invalid origin
-      }
-      return `${origin}/cardapio`;
+      fallbackOrigin = origin;
+      break;
     }
   }
-  return '';
+
+  const { customerMenuUrl } = resolveTenantPortalUrls({
+    origin: fallbackOrigin,
+    tenantSlug: tenant?.slug ?? tenantSlug,
+    customDomain: tenant?.customDomain,
+    panelDomain: tenant?.panelDomain,
+    platformBaseDomain: branding.baseDomain,
+  });
+
+  if (!customerMenuUrl || customerMenuUrl === '/cardapio') {
+    return fallbackOrigin ? `${fallbackOrigin}/cardapio` : '';
+  }
+
+  return customerMenuUrl;
 }
 
 function normalizeForMatch(text: string): string {

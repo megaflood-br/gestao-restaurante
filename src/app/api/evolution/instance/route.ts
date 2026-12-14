@@ -7,6 +7,7 @@ import {
   persistDeliveryStore,
   updateRuntimeApiCredentials,
 } from '@/lib/server-store';
+import { DEFAULT_TENANT_SLUG, getCurrentTenantSlug } from '@/lib/tenant-context';
 import { withTenantHandler } from '@/lib/tenant-request';
 import {
   connectEvolutionInstance,
@@ -80,7 +81,12 @@ function resolveFullWebhookUrl(
     return trimmed.replace(/\/+$/, '');
   }
   const origin = resolvePublicAppOrigin(request);
-  return `${origin}/api/evolution/webhook`;
+  const tenantSlug = getCurrentTenantSlug();
+  const tenantQuery =
+    tenantSlug && tenantSlug !== DEFAULT_TENANT_SLUG
+      ? `?tenant=${encodeURIComponent(tenantSlug)}`
+      : '';
+  return `${origin}/api/evolution/webhook${tenantQuery}`;
 }
 
 function buildEnvStatusPayload() {
@@ -117,7 +123,8 @@ function evaluateWebhookMatch(
   const urlPointsToEndpoint = Boolean(
     normalizedRemoteUrl &&
       (normalizedRemoteUrl === normalizedExpectedUrl ||
-        normalizedRemoteUrl.endsWith('/api/evolution/webhook')),
+        normalizedRemoteUrl.endsWith('/api/evolution/webhook') ||
+        normalizedRemoteUrl.includes('/api/evolution/webhook?tenant=')),
   );
   const webhookMatchesApp = Boolean(
     remoteWebhook?.enabled && urlPointsToEndpoint && hasMessagesUpsert,
