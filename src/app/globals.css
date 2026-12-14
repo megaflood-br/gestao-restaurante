@@ -64,6 +64,10 @@
 }
 
 @media print {
+  @page {
+    size: 80mm auto;
+    margin: 0;
+  }
   body * {
     visibility: hidden;
   }
@@ -111,4 +115,140 @@
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  /* Dedicated 80mm auto/test print mode — prevents collisions with open modals and works reliably in Edge & Chrome */
+  body.gastroo-direct-printing > *:not(#gastroo-direct-print-root) {
+    display: none !important;
+    visibility: hidden !important;
+  }
+  body.gastroo-direct-printing {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    width: 80mm !important;
+  }
+  body.gastroo-direct-printing #gastroo-direct-print-root,
+  body.gastroo-direct-printing #gastroo-direct-print-root * {
+    visibility: visible !important;
+  }
+  body.gastroo-direct-printing #gastroo-direct-print-root {
+    display: block !important;
+    position: static !important;
+    width: 80mm !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: "Courier New", Courier, ui-monospace, SFMono-Regular, Menlo, monospace !important;
+    font-size: 12px !important;
+    line-height: 1.35 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  #gastroo-direct-print-root .g80-ticket {
+    width: 72mm;
+    margin: 0 auto;
+    padding: 3mm 0 6mm;
+    page-break-after: always;
+    break-after: page;
+  }
+  #gastroo-direct-print-root .g80-ticket:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  #gastroo-direct-print-root .g80-section {
+    border-bottom: 1px dashed #000000;
+    padding: 6px 0;
+  }
+  #gastroo-direct-print-root .g80-section:last-child {
+    border-bottom: none;
+  }
+  #gastroo-direct-print-root .g80-center {
+    text-align: center;
+  }
+  #gastroo-direct-print-root .g80-bold {
+    font-weight: 700;
+  }
+  #gastroo-direct-print-root .g80-upper {
+    text-transform: uppercase;
+  }
+  #gastroo-direct-print-root .g80-small {
+    font-size: 11px;
+  }
+  #gastroo-direct-print-root .g80-tiny {
+    font-size: 9px;
+    word-break: break-all;
+  }
+  #gastroo-direct-print-root .g80-mt4 {
+    margin-top: 4px;
+  }
+  #gastroo-direct-print-root .g80-store-name {
+    font-size: 14px;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+  #gastroo-direct-print-root .g80-order-num {
+    font-size: 15px;
+    font-weight: 700;
+    margin: 4px 0 2px;
+  }
+  #gastroo-direct-print-root .g80-copy-banner {
+    text-align: center;
+    font-weight: 700;
+    font-size: 11px;
+    border: 1px solid #000000;
+    padding: 2px 4px;
+    margin-bottom: 4px;
+  }
+  #gastroo-direct-print-root .g80-priority-banner {
+    text-align: center;
+    font-weight: 700;
+    font-size: 12px;
+    background: #000000 !important;
+    color: #ffffff !important;
+    padding: 4px;
+    margin-bottom: 4px;
+  }
+  #gastroo-direct-print-root .g80-item {
+    margin-bottom: 5px;
+  }
+  #gastroo-direct-print-root .g80-item:last-child {
+    margin-bottom: 0;
+  }
+  #gastroo-direct-print-root .g80-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  #gastroo-direct-print-root .g80-nowrap {
+    white-space: nowrap;
+  }
+  #gastroo-direct-print-root .g80-sub {
+    padding-left: 10px;
+    font-size: 11px;
+  }
+  #gastroo-direct-print-root .g80-total-row {
+    font-size: 14px;
+    font-weight: 700;
+    border-top: 1px dashed #000000;
+    margin-top: 4px;
+    padding-top: 4px;
+  }
+  #gastroo-direct-print-root .g80-pay-badge {
+    text-align: center;
+    font-weight: 700;
+    border: 1px dashed #000000;
+    padding: 3px 4px;
+    margin-top: 6px;
+    font-size: 11px;
+  }
+  #gastroo-direct-print-root .g80-qr-block img {
+    display: block;
+    margin: 5px auto;
+    image-rendering: pixelated;
+  }
+}
+
+#gastroo-direct-print-root {
+  display: none;
 }

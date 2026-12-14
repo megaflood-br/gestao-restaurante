@@ -3,6 +3,9 @@
 import { useMemo, useState } from 'react';
 import {
   Award,
+  Bot,
+  BotOff,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Edit3,
@@ -35,15 +38,19 @@ import {
   resolveOrderPaymentStatus,
 } from '@/lib/formatters';
 import {
+  CUSTOMER_BILLING_CYCLES,
   formatPhoneBR,
   getAvailableRewardsForCustomer,
+  getBillingCycleLabel,
   getCustomerOrders,
+  isRecurringBillingCustomer,
   normalizePhoneDigits,
 } from '@/lib/crm-engine';
 import { OrderDetailDrawer } from '@/components/OrderDetailDrawer';
 import { ThermalBatchPrintSheet } from '@/components/ThermalBatchPrintSheet';
 import type {
   CrmCustomer,
+  CustomerBillingCycle,
   DeliveryStoreState,
   LoyaltyEarnMode,
   LoyaltyProgramConfig,
@@ -151,6 +158,10 @@ export function CrmLoyaltySection({
   const [custNotes, setCustNotes] = useState('');
   const [custTagsText, setCustTagsText] = useState('');
   const [custInitialPoints, setCustInitialPoints] = useState('0');
+  const [custAiDisabled, setCustAiDisabled] = useState(false);
+  const [custBillingCycle, setCustBillingCycle] =
+    useState<CustomerBillingCycle>('avulso');
+  const [custBillingNotes, setCustBillingNotes] = useState('');
 
   // Adjust points inline
   const [adjustDelta, setAdjustDelta] = useState('10');
@@ -391,6 +402,9 @@ export function CrmLoyaltySection({
     setCustNotes('');
     setCustTagsText('');
     setCustInitialPoints('0');
+    setCustAiDisabled(false);
+    setCustBillingCycle('avulso');
+    setCustBillingNotes('');
     setCustomerModalOpen(true);
   };
 
@@ -404,6 +418,9 @@ export function CrmLoyaltySection({
     setCustNotes(customer.notes ?? '');
     setCustTagsText((customer.tags ?? []).join(', '));
     setCustInitialPoints(String(customer.pointsBalance));
+    setCustAiDisabled(Boolean(customer.aiDisabled));
+    setCustBillingCycle(customer.billingCycle ?? 'avulso');
+    setCustBillingNotes(customer.billingNotes ?? '');
     setCustomerModalOpen(true);
   };
 
@@ -431,6 +448,14 @@ export function CrmLoyaltySection({
       complement: custComplement.trim() || undefined,
       notes: custNotes.trim() || undefined,
       tags: parsedTags,
+      googleReviewed: existing?.googleReviewed,
+      googleReviewedAt: existing?.googleReviewedAt,
+      aiDisabled: custAiDisabled,
+      billingCycle: custBillingCycle,
+      billingNotes:
+        custBillingCycle !== 'avulso'
+          ? custBillingNotes.trim() || undefined
+          : undefined,
       pointsBalance: existing ? existing.pointsBalance : parsedPoints,
       totalPointsEarned: existing ? existing.totalPointsEarned : parsedPoints,
       totalRedeemed: existing?.totalRedeemed ?? 0,
@@ -803,6 +828,12 @@ export function CrmLoyaltySection({
                               aria-label="Avaliou no Google"
                             />
                           )}
+                          {cust.aiDisabled && (
+                            <BotOff
+                              className="w-3.5 h-3.5 text-red-500 shrink-0"
+                              aria-label="IA desativada para este cliente"
+                            />
+                          )}
                         </p>
                         <span className="text-xs font-mono-tabular font-bold text-brand-600 dark:text-brand-400 shrink-0">
                           {cust.pointsBalance} pts
@@ -813,9 +844,25 @@ export function CrmLoyaltySection({
                       </p>
                       <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 truncate">
                         {cust.address
-                          ? `${cust.address} · ${cust.neighborhood}`
+                          ? `${cust.address}${cust.neighborhood ? ` · ${cust.neighborhood}` : ''}`
                           : 'Endereço não cadastrado'}
                       </p>
+                      {(cust.aiDisabled || isRecurringBillingCustomer(cust)) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+                          {cust.aiDisabled && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                              <BotOff className="w-3 h-3" aria-hidden="true" />
+                              IA Desativada
+                            </span>
+                          )}
+                          {isRecurringBillingCustomer(cust) && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                              <CalendarClock className="w-3 h-3" aria-hidden="true" />
+                              {getBillingCycleLabel(cust.billingCycle)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
                         <span>
                           {cust.ordersCount}{' '}
@@ -878,6 +925,33 @@ export function CrmLoyaltySection({
                           {activeCustomer.notes}
                         </p>
                       )}
+                      {(activeCustomer.aiDisabled ||
+                        isRecurringBillingCustomer(activeCustomer)) && (
+                        <div className="mt-2.5 flex flex-col gap-1.5">
+                          {activeCustomer.aiDisabled && (
+                            <p className="text-xs text-red-800 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 rounded-lg px-3 py-2 flex items-center gap-2">
+                              <BotOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              <span>
+                                <strong>IA desativada neste número:</strong> o robô do WhatsApp não responderá automaticamente a este cliente.
+                              </span>
+                            </p>
+                          )}
+                          {isRecurringBillingCustomer(activeCustomer) && (
+                            <p className="text-xs text-indigo-900 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 rounded-lg px-3 py-2 flex items-center gap-2">
+                              <CalendarClock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              <span>
+                                <strong>
+                                  {getBillingCycleLabel(activeCustomer.billingCycle)}:
+                                </strong>{' '}
+                                a IA não pergunta forma de pagamento e lança os pedidos como Pendentes de Pagamento para fechamento.
+                                {activeCustomer.billingNotes
+                                  ? ` (${activeCustomer.billingNotes})`
+                                  : ''}
+                              </span>
+                            </p>
+                          )}
+                        </div>
+                      )}
                       {activeCustomer.tags && activeCustomer.tags.length > 0 && (
                         <p className="mt-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                           Perfil: {activeCustomer.tags.join(' · ')}
@@ -893,6 +967,41 @@ export function CrmLoyaltySection({
                       >
                         <ShoppingBag className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Lançar Pedido</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const nextDisabled = !activeCustomer.aiDisabled;
+                          await onUpsertCustomer({
+                            ...activeCustomer,
+                            aiDisabled: nextDisabled,
+                            updatedAt: new Date().toISOString(),
+                          });
+                          setFeedback(
+                            nextDisabled
+                              ? `IA do WhatsApp desativada para ${activeCustomer.name}. O robô não responderá este número.`
+                              : `IA do WhatsApp reativada para ${activeCustomer.name}.`,
+                          );
+                        }}
+                        title={
+                          activeCustomer.aiDisabled
+                            ? 'Clique para reativar a IA do WhatsApp para este cliente'
+                            : 'Clique para desativar a IA do WhatsApp para este cliente'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                          activeCustomer.aiDisabled
+                            ? 'bg-red-100 text-red-800 hover:bg-red-200 dark:bg-red-950/60 dark:text-red-300 dark:hover:bg-red-950/80 border border-red-200 dark:border-red-800/70'
+                            : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {activeCustomer.aiDisabled ? (
+                          <BotOff className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <Bot className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {activeCustomer.aiDisabled ? 'IA Desativada' : 'IA Ativa'}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -2090,6 +2199,73 @@ export function CrmLoyaltySection({
                   placeholder="Ex.: Gosta de suco sem gelo, pede sempre para entregar na portaria..."
                   className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 />
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  Atendimento IA & Tipo de Cobrança
+                </p>
+
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={custAiDisabled}
+                    onChange={(e) => setCustAiDisabled(e.target.checked)}
+                    className="mt-0.5 accent-red-600 w-4 h-4 shrink-0"
+                  />
+                  <span>
+                    <strong className="text-slate-900 dark:text-white">
+                      Não acionar IA do WhatsApp para este cliente
+                    </strong>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Quando marcado, o robô ignora mensagens deste número para que você atenda manualmente.
+                    </span>
+                  </span>
+                </label>
+
+                <div>
+                  <label
+                    htmlFor="crm-billing-cycle"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Fechamento / Cobrança
+                  </label>
+                  <select
+                    id="crm-billing-cycle"
+                    value={custBillingCycle}
+                    onChange={(e) =>
+                      setCustBillingCycle(e.target.value as CustomerBillingCycle)
+                    }
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                  >
+                    {CUSTOMER_BILLING_CYCLES.map((cycle) => (
+                      <option key={cycle} value={cycle}>
+                        {getBillingCycleLabel(cycle)}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Para clientes Semanal, Quinzenal ou Mensal, a IA não pergunta forma de pagamento e lança o pedido direto como Pendente de Pagamento para fechamento da conta.
+                  </p>
+                </div>
+
+                {custBillingCycle !== 'avulso' && (
+                  <div>
+                    <label
+                      htmlFor="crm-billing-notes"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Dia / Regra do Acerto (opcional)
+                    </label>
+                    <input
+                      id="crm-billing-notes"
+                      value={custBillingNotes}
+                      onChange={(e) => setCustBillingNotes(e.target.value)}
+                      placeholder="Ex.: Acerto toda sexta-feira via Pix"
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                  </div>
+                )}
               </div>
 
               {!editingCustomerId && (

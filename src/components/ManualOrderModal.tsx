@@ -12,6 +12,8 @@ import {
   Navigation,
   Plus,
   Search,
+  SlidersHorizontal,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -35,14 +37,18 @@ import {
   findCustomerByPhone,
   formatPhoneBR,
   getAvailableRewardsForCustomer,
+  getBillingCycleLabel,
+  isRecurringBillingCustomer,
   normalizePhoneDigits,
 } from '@/lib/crm-engine';
+import { ProductCustomizeModal } from '@/components/ProductCustomizeModal';
 import type {
   CrmCustomer,
   DeliveryMode,
   DeliveryStoreState,
   LoyaltyReward,
   LoyaltyTransaction,
+  MenuItem,
   Order,
   OrderItem,
   OrderPaymentStatus,
@@ -92,6 +98,58 @@ function normalizeSearchText(value: string): string {
     .trim();
 }
 
+function getCartItemSignature(item: OrderItem): string {
+  const addonsKey = [...(item.selectedAddons ?? [])]
+    .map((a) => `${a.groupId}:${a.optionId}`)
+    .sort()
+    .join('|');
+  const noteKey = (item.notes ?? '').trim().toLowerCase();
+  return `${item.menuItemId}::${addonsKey}::${noteKey}`;
+}
+
+function formatMenuItemVariantPreview(item: MenuItem): {
+  priceSummary: string;
+  extraGroupsCount: number;
+} {
+  const basePrice = item.promoPrice ?? item.price;
+  const groups = item.addonGroups ?? [];
+  if (groups.length === 0) {
+    return {
+      priceSummary: formatCurrencyBRL(basePrice),
+      extraGroupsCount: 0,
+    };
+  }
+
+  const sizeGroup =
+    groups.find((g) =>
+      /tamanho|por[cç][aã]o|marmita|peso|medida/i.test(g.title),
+    ) ??
+    groups.find(
+      (g) =>
+        g.required &&
+        Math.max(1, g.maxSelect || 1) === 1 &&
+        g.options.some((o) => o.available && o.price > 0),
+    );
+
+  if (sizeGroup) {
+    const availOpts = sizeGroup.options.filter((o) => o.available);
+    if (availOpts.length > 0) {
+      const summary = availOpts
+        .map((opt) => `${opt.name}: ${formatCurrencyBRL(basePrice + opt.price)}`)
+        .join(' · ');
+      return {
+        priceSummary: summary,
+        extraGroupsCount: Math.max(0, groups.length - 1),
+      };
+    }
+  }
+
+  return {
+    priceSummary: formatCurrencyBRL(basePrice),
+    extraGroupsCount: groups.length,
+  };
+}
+
 export function ManualOrderModal({
   open,
   onClose,
@@ -129,7 +187,9 @@ export function ManualOrderModal({
   const [notes, setNotes] = useState('');
   const [selectedRewardId, setSelectedRewardId] = useState<string>('');
   const [saveToCrm, setSaveToCrm] = useState(true);
-  const [quantities, setQuantities] = useState<Record<string, number>>({});
+  const [cartItems, setCartItems] = useState<OrderItem[]>([]);
+  const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
+  const [menuSearch, setMenuSearch] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [distanceKm, setDistanceKm] = useState<number | null>(null);
@@ -154,6 +214,9 @@ export function ManualOrderModal({
     setSelectedRewardId('');
     setDistanceKm(null);
     setDistanceHint(null);
+    if (isRecurringBillingCustomer(customer)) {
+      setPaymentStatus('pendente');
+    }
   };
 
   useEffect(() => {
@@ -276,23 +339,17 @@ export function ManualOrderModal({
     return eligibleRewards.find((r) => r.id === selectedRewardId);
   }, [eligibleRewards, selectedRewardId]);
 
-  const selectedItems: OrderItem[] = useMemo(() => {
-    return state.menuItems
-      .filter((item) => (quantities[item.id] ?? 0) > 0)
-      .map((item) => {
-        const qty = quantities[item.id] ?? 0;
-        const unit = item.promoPrice ?? item.price;
-        return {
-          id: `manual-${item.id}-${Date.now()}`,
-          menuItemId: item.id,
-          name: item.name,
-          quantity: qty,
-          unitPrice: unit,
-          totalPrice: Number((unit * qty).toFixed(2)),
-          selectedAddons: [],
-        };
-      });
-  }, [state.menuItems, quantities]);
+  const filteredMenuItems = useMemo(() => {
+    const q = normalizeSearchText(menuSearch);
+    if (!q) return state.menuItems;
+    return state.menuItems.filter(
+      (item) =>
+        normalizeSearchText(item.name).includes(q) ||
+        normalizeSearchText(item.description ?? '').includes(q),
+    );
+  }, [state.menuItems, menuSearch]);
+
+  const selectedItems: OrderItem[] = cartItems;
 
   if (!open) return null;
 
@@ -319,11 +376,81 @@ export function ManualOrderModal({
     Number((subtotal + deliveryFee - rewardDiscount).toFixed(2)),
   );
 
-  const updateQty = (itemId: string, delta: number) => {
-    setQuantities((prev) => {
-      const next = Math.max(0, (prev[itemId] ?? 0) + delta);
-      return { ...prev, [itemId]: next };
+  const handleAddOrderItem = (newItem: OrderItem) => {
+    const newSig = getCartItemSignature(newItem);
+    setCartItems((prev) => {
+      const idx = prev.findIndex((i) => getCartItemSignature(i) === newSig);
+      if (idx === -1) {
+        return [...prev, newItem];
+      }
+      const existing = prev[idx];
+      const nextQty = existing.quantity + newItem.quantity;
+      const updated: OrderItem = {
+        ...existing,
+        quantity: nextQty,
+        totalPrice: Number((existing.unitPrice * nextQty).toFixed(2)),
+      };
+      return prev.map((entry, i) => (i === idx ? updated : entry));
     });
+  };
+
+  const updateSimpleItemQty = (item: MenuItem, delta: number) => {
+    const unit = item.promoPrice ?? item.price;
+    setCartItems((prev) => {
+      const idx = prev.findIndex(
+        (entry) =>
+          entry.menuItemId === item.id &&
+          (entry.selectedAddons?.length ?? 0) === 0 &&
+          !entry.notes,
+      );
+      if (idx === -1) {
+        if (delta <= 0) return prev;
+        return [
+          ...prev,
+          {
+            id: `manual-${item.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            menuItemId: item.id,
+            name: item.name,
+            quantity: delta,
+            unitPrice: unit,
+            totalPrice: Number((unit * delta).toFixed(2)),
+            selectedAddons: [],
+          },
+        ];
+      }
+      const existing = prev[idx];
+      const nextQty = existing.quantity + delta;
+      if (nextQty <= 0) {
+        return prev.filter((_, i) => i !== idx);
+      }
+      const updated: OrderItem = {
+        ...existing,
+        quantity: nextQty,
+        totalPrice: Number((existing.unitPrice * nextQty).toFixed(2)),
+      };
+      return prev.map((entry, i) => (i === idx ? updated : entry));
+    });
+  };
+
+  const updateCartItemQty = (cartItemId: string, delta: number) => {
+    setCartItems((prev) =>
+      prev
+        .map((entry) => {
+          if (entry.id !== cartItemId) return entry;
+          const nextQty = entry.quantity + delta;
+          if (nextQty <= 0) return null;
+          return {
+            ...entry,
+            quantity: nextQty,
+            totalPrice: Number((entry.unitPrice * nextQty).toFixed(2)),
+          };
+        })
+        .filter((entry): entry is OrderItem => entry !== null),
+    );
+  };
+
+  const removeCartItem = (cartItemId: string) => {
+    setCartItems((prev) => prev.filter((entry) => entry.id !== cartItemId));
   };
 
   const handleCalculateDistance = async () => {
@@ -505,7 +632,9 @@ export function ManualOrderModal({
         loyaltyTransactions: payload.loyaltyTransactions,
         customerPointsEarned: payload.customerPointsEarned,
       });
-      setQuantities({});
+      setCartItems([]);
+      setCustomizingItem(null);
+      setMenuSearch('');
       setSelectedCustomerId('');
       setSelectedRewardId('');
       setCrmSearch('');
@@ -529,6 +658,7 @@ export function ManualOrderModal({
   };
 
   return (
+    <>
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
@@ -1238,73 +1368,232 @@ export function ManualOrderModal({
               </div>
             )}
 
-            <div>
-              <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
-                Itens do Cardápio
-              </p>
-              <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800 max-h-52 overflow-y-auto">
-                {state.menuItems.map((item) => {
-                  const qty = quantities[item.id] ?? 0;
-                  const price = item.promoPrice ?? item.price;
-                  const availableToday = isMenuItemAvailableOnDay(
-                    item,
-                    currentDayIndex,
-                  );
-                  const restrictedDays = normalizeMenuItemDays(item.availableDays);
-                  return (
-                    <div
-                      key={item.id}
-                      className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                          {item.name}
-                        </p>
-                        <p className="text-xs font-mono-tabular text-slate-500">
-                          {formatCurrencyBRL(price)}
-                          {restrictedDays && (
-                            <span
-                              className={
-                                availableToday
-                                  ? ' text-emerald-700 dark:text-emerald-400 font-sans'
-                                  : ' text-amber-700 dark:text-amber-400 font-sans'
-                              }
-                            >
-                              {' '}
-                              ·{' '}
-                              {availableToday
-                                ? `Cardápio de hoje (${formatMenuItemDaysLabel(restrictedDays)})`
-                                : `Fora de hoje (${formatMenuItemDaysLabel(restrictedDays)})`}
-                            </span>
-                          )}
-                        </p>
-                      </div>
-                      <div className="inline-flex items-center border border-slate-200 dark:border-slate-700 rounded-lg shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => updateQty(item.id, -1)}
-                          aria-label={`Remover ${item.name}`}
-                          className="p-1.5 text-slate-600 dark:text-slate-300"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="px-2.5 text-xs font-mono-tabular font-semibold">
-                          {qty}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => updateQty(item.id, 1)}
-                          aria-label={`Adicionar ${item.name}`}
-                          className="p-1.5 text-slate-600 dark:text-slate-300"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Itens do Cardápio (tamanhos e acompanhamentos)
+                </p>
+                {state.menuItems.length > 5 && (
+                  <div className="relative w-full sm:w-56">
+                    <Search
+                      className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={menuSearch}
+                      onChange={(e) => setMenuSearch(e.target.value)}
+                      placeholder="Buscar prato..."
+                      className="w-full pl-8 pr-2.5 py-1 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                  </div>
+                )}
               </div>
+
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800 max-h-60 overflow-y-auto">
+                {filteredMenuItems.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-xs text-slate-500">
+                    Nenhum prato encontrado.
+                  </div>
+                ) : (
+                  filteredMenuItems.map((item) => {
+                    const hasAddons = (item.addonGroups?.length ?? 0) > 0;
+                    const totalQtyForDish = cartItems
+                      .filter((ci) => ci.menuItemId === item.id)
+                      .reduce((sum, ci) => sum + ci.quantity, 0);
+                    const simpleQty = cartItems
+                      .filter(
+                        (ci) =>
+                          ci.menuItemId === item.id &&
+                          (ci.selectedAddons?.length ?? 0) === 0 &&
+                          !ci.notes,
+                      )
+                      .reduce((sum, ci) => sum + ci.quantity, 0);
+                    const variantPreview = formatMenuItemVariantPreview(item);
+                    const availableToday = isMenuItemAvailableOnDay(
+                      item,
+                      currentDayIndex,
+                    );
+                    const restrictedDays = normalizeMenuItemDays(item.availableDays);
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {item.name}
+                            </p>
+                            {hasAddons && totalQtyForDish > 0 && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold rounded bg-brand-100 text-brand-700 dark:bg-brand-950/60 dark:text-brand-300 shrink-0">
+                                {totalQtyForDish}x na comanda
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-mono-tabular text-slate-600 dark:text-slate-400 break-words">
+                            {variantPreview.priceSummary}
+                            {variantPreview.extraGroupsCount > 0 && (
+                              <span className="font-sans text-slate-500">
+                                {' '}
+                                · +{variantPreview.extraGroupsCount}{' '}
+                                {variantPreview.extraGroupsCount === 1
+                                  ? 'grupo de opções'
+                                  : 'grupos de opções'}
+                              </span>
+                            )}
+                            {restrictedDays && (
+                              <span
+                                className={
+                                  availableToday
+                                    ? ' text-emerald-700 dark:text-emerald-400 font-sans'
+                                    : ' text-amber-700 dark:text-amber-400 font-sans'
+                                }
+                              >
+                                {' '}
+                                ·{' '}
+                                {availableToday
+                                  ? `Cardápio de hoje (${formatMenuItemDaysLabel(restrictedDays)})`
+                                  : `Fora de hoje (${formatMenuItemDaysLabel(restrictedDays)})`}
+                              </span>
+                            )}
+                          </p>
+                        </div>
+
+                        {hasAddons ? (
+                          <button
+                            type="button"
+                            onClick={() => setCustomizingItem(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-950/40 hover:bg-brand-100 dark:hover:bg-brand-950/70 border border-brand-200 dark:border-brand-800/70 rounded-lg shrink-0 whitespace-nowrap transition-colors"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>
+                              {totalQtyForDish > 0 ? 'Adicionar outro' : 'Escolher opções'}
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="inline-flex items-center border border-slate-200 dark:border-slate-700 rounded-lg shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => updateSimpleItemQty(item, -1)}
+                              aria-label={`Remover ${item.name}`}
+                              className="p-1.5 text-slate-600 dark:text-slate-300"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="px-2.5 text-xs font-mono-tabular font-semibold">
+                              {simpleQty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateSimpleItemQty(item, 1)}
+                              aria-label={`Adicionar ${item.name}`}
+                              className="p-1.5 text-slate-600 dark:text-slate-300"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {cartItems.length > 0 && (
+                <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                      Itens na Comanda (
+                      {cartItems.reduce((sum, ci) => sum + ci.quantity, 0)})
+                    </p>
+                    <span className="text-xs font-mono-tabular font-semibold text-slate-700 dark:text-slate-300">
+                      Subtotal: {formatCurrencyBRL(subtotal)}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {cartItems.map((ci) => (
+                      <div
+                        key={ci.id}
+                        className="py-2 first:pt-0.5 last:pb-0 flex items-start justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-slate-900 dark:text-white">
+                            {ci.quantity}x {ci.name}
+                          </p>
+                          {ci.selectedAddons && ci.selectedAddons.length > 0 && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                              {ci.selectedAddons
+                                .map((a) =>
+                                  a.price > 0
+                                    ? `${a.optionName} (+${formatCurrencyBRL(a.price)})`
+                                    : a.optionName,
+                                )
+                                .join(' · ')}
+                            </p>
+                          )}
+                          {ci.notes && (
+                            <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                              Obs.: {ci.notes}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                            {formatCurrencyBRL(ci.totalPrice)}
+                          </span>
+                          <div className="inline-flex items-center border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 rounded-md">
+                            <button
+                              type="button"
+                              onClick={() => updateCartItemQty(ci.id, -1)}
+                              aria-label={`Diminuir quantidade de ${ci.name}`}
+                              className="p-1 text-slate-600 dark:text-slate-300"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="px-1.5 text-[11px] font-mono-tabular font-semibold">
+                              {ci.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateCartItemQty(ci.id, 1)}
+                              aria-label={`Aumentar quantidade de ${ci.name}`}
+                              className="p-1 text-slate-600 dark:text-slate-300"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeCartItem(ci.id)}
+                            aria-label={`Remover ${ci.name} da comanda`}
+                            className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
+
+            {matchedCustomer && isRecurringBillingCustomer(matchedCustomer) && (
+              <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 space-y-0.5">
+                <p className="font-bold">
+                  Cliente de {getBillingCycleLabel(matchedCustomer.billingCycle)}
+                </p>
+                <p className="text-[11px] text-amber-900/90 dark:text-amber-300/90">
+                  Pedido configurado automaticamente como{' '}
+                  <strong>Pendente de Pagamento</strong> para acumular no fechamento da conta no CRM.
+                  {matchedCustomer.billingNotes
+                    ? ` Regra: ${matchedCustomer.billingNotes}`
+                    : ''}
+                </p>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
@@ -1522,6 +1811,13 @@ export function ManualOrderModal({
         </form>
       </div>
     </div>
+
+    <ProductCustomizeModal
+      item={customizingItem}
+      onClose={() => setCustomizingItem(null)}
+      onAddToCart={handleAddOrderItem}
+    />
+    </>
   );
 }
 

@@ -11,7 +11,11 @@ import {
   computeRewardDiscountOnOrder,
   findCustomerByPhone,
   getAvailableRewardsForCustomer,
+  getBillingCycleLabel,
   getCustomerOrders,
+  isRecurringBillingCustomer,
+  isValidCustomerDeliveryAddress,
+  phonesMatch,
   upsertCustomerAndAwardOrderPoints,
 } from '@/lib/crm-engine';
 import { getRuntimeApiCredentials } from '@/lib/server-store';
@@ -80,6 +84,64 @@ function getOrderDrafts(): Record<string, OrderDraftState> {
     globalThis.__whatsappOrderDrafts = {};
   }
   return globalThis.__whatsappOrderDrafts;
+}
+
+function getCanonicalPhoneMemoryKey(phone: string): string {
+  const digits = phone.replace(/\D/g, '') || 'anonimo';
+  const tail = digits.length >= 8 ? digits.slice(-8) : digits;
+  return `${getCurrentTenantSlug()}:${tail}`;
+}
+
+const CONVERSATION_HYDRATION_WINDOW_MS = 8 * 60 * 60 * 1000; // 8 hours
+const SYSTEM_STATUS_LOG_EVENTS = new Set([
+  'ORDER_CREATED',
+  'ORDER_AUTO_ACCEPTED',
+  'ORDER_STATUS_PENDENTE',
+  'ORDER_STATUS_PREPARO',
+  'ORDER_STATUS_PRONTO',
+  'ORDER_STATUS_ENTREGA',
+  'ORDER_STATUS_FINALIZADO',
+  'POST_CLOSING_REVIEW',
+  'LOYALTY_REWARD_OFFER',
+]);
+
+function hydrateConversationHistoryFromLogs(
+  state: DeliveryStoreState,
+  phone: string,
+  currentUserMessage: string,
+): WhatsappSessionMessage[] {
+  const cutoff = Date.now() - CONVERSATION_HYDRATION_WINDOW_MS;
+  const matching = (state.whatsappLogs ?? [])
+    .filter((log) => {
+      if (!phonesMatch(log.phone, phone)) return false;
+      if (SYSTEM_STATUS_LOG_EVENTS.has(log.event)) return false;
+      const ts = new Date(log.timestamp).getTime();
+      return Number.isFinite(ts) && ts >= cutoff;
+    })
+    .sort(
+      (a, b) =>
+        new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
+    );
+
+  // Drop the very latest inbound log if it is the exact message currently being processed
+  if (matching.length > 0) {
+    const last = matching[matching.length - 1];
+    const ageMs = Date.now() - new Date(last.timestamp).getTime();
+    if (
+      last.direction === 'inbound' &&
+      last.message.trim() === currentUserMessage.trim() &&
+      ageMs >= 0 &&
+      ageMs < 30_000
+    ) {
+      matching.pop();
+    }
+  }
+
+  return matching.slice(-20).map((log) => ({
+    role: log.direction === 'inbound' ? 'user' : 'assistant',
+    content: log.message,
+    at: log.timestamp,
+  }));
 }
 
 export function getOpenAiRuntimeConfig(): {
@@ -617,16 +679,35 @@ function createOrderFromBot(params: {
       : args.deliveryMode === 'salao'
         ? 'salao'
         : 'entrega';
+  const savedValidAddress =
+    crmCustomer?.address &&
+    isValidCustomerDeliveryAddress(crmCustomer.address, state.store.address)
+      ? crmCustomer.address.trim()
+      : undefined;
+  const argValidAddress =
+    args.address?.trim() &&
+    isValidCustomerDeliveryAddress(args.address, state.store.address)
+      ? args.address.trim()
+      : undefined;
   const targetAddressForQuote =
     deliveryMode === 'entrega'
-      ? args.useSavedAddress && crmCustomer?.address
-        ? crmCustomer.address
-        : args.address?.trim() || crmCustomer?.address
+      ? args.useSavedAddress && savedValidAddress
+        ? savedValidAddress
+        : argValidAddress || savedValidAddress
       : undefined;
   const targetNeighborhoodForQuote =
     deliveryMode === 'entrega'
-      ? args.neighborhood?.trim() || crmCustomer?.neighborhood
+      ? args.neighborhood?.trim() || crmCustomer?.neighborhood || undefined
       : undefined;
+
+  if (deliveryMode === 'entrega' && !targetAddressForQuote) {
+    return {
+      ok: false,
+      stockMovements: [],
+      error:
+        'Para entrega, informe o endereço real do cliente (rua, número e bairro). Não use o endereço do restaurante como endereço de entrega.',
+    };
+  }
 
   const botDeliveryQuote = calculateDeliveryQuote({
     store: state.store,
@@ -653,11 +734,16 @@ function createOrderFromBot(params: {
     };
   }
   const acceptedPayments = getAcceptedPaymentMethods(state.store);
+  const recurringBilling = isRecurringBillingCustomer(crmCustomer);
   const chosenPayment: PaymentMethod =
     args.paymentMethod && acceptedPayments.includes(args.paymentMethod)
       ? args.paymentMethod
       : acceptedPayments[0];
-  if (args.paymentMethod && !acceptedPayments.includes(args.paymentMethod)) {
+  if (
+    !recurringBilling &&
+    args.paymentMethod &&
+    !acceptedPayments.includes(args.paymentMethod)
+  ) {
     const acceptedLabels = acceptedPayments
       .map((m) => PAYMENT_METHOD_LABEL[m] ?? m)
       .join(', ');
@@ -721,19 +807,27 @@ function createOrderFromBot(params: {
         ? cleanTableNumber
           ? `Salão · ${cleanTableNumber}`
           : 'Almoço no Salão'
-        : args.useSavedAddress && crmCustomer?.address
-          ? crmCustomer.address
-          : args.address?.trim() || crmCustomer?.address || 'Endereço informado via WhatsApp';
+        : targetAddressForQuote || 'Não informado';
 
   const resolvedNeighborhood =
     deliveryMode === 'retirada' || deliveryMode === 'salao'
       ? state.store.neighborhood
-      : args.neighborhood?.trim() || crmCustomer?.neighborhood || state.store.neighborhood;
+      : args.neighborhood?.trim() ||
+        (args.useSavedAddress ? crmCustomer?.neighborhood : undefined) ||
+        crmCustomer?.neighborhood ||
+        '';
 
   const rewardNote = appliedRewardTitle
     ? `Prêmio fidelidade resgatado: ${appliedRewardTitle}`
     : '';
+  const billingLabel = recurringBilling
+    ? getBillingCycleLabel(crmCustomer?.billingCycle)
+    : '';
+  const billingNote = recurringBilling
+    ? `${billingLabel}${crmCustomer?.billingNotes ? ` (${crmCustomer.billingNotes})` : ''}`
+    : '';
   const mergedNotes = [
+    billingNote,
     args.notes?.trim() || 'Pedido fechado pelo Atendimento Virtual IA',
     rewardNote,
   ]
@@ -762,7 +856,8 @@ function createOrderFromBot(params: {
     deliveryMode,
     tableNumber: cleanTableNumber,
     paymentMethod: chosenPayment,
-    changeFor: args.changeFor,
+    paymentStatus: recurringBilling ? 'pendente' : undefined,
+    changeFor: recurringBilling ? undefined : args.changeFor,
     couponCode: appliedCoupon,
     loyaltyRewardId: appliedRewardId,
     loyaltyRewardTitle: appliedRewardTitle,
@@ -809,6 +904,7 @@ function createOrderFromBot(params: {
     order: newOrder,
     autoCreate: true,
     redeemedRewardId: appliedRewardId,
+    storeAddress: state.store.address,
   });
 
   state.customers = crmResult.customers;
@@ -963,16 +1059,28 @@ function buildStoreContextPrompt(
     : [];
   const allActiveRewards = (state.loyaltyRewards ?? []).filter((r) => r.active);
 
+  const hasValidSavedAddress = Boolean(
+    crmCustomer?.address &&
+      isValidCustomerDeliveryAddress(crmCustomer.address, state.store.address),
+  );
+  const recurringBilling = isRecurringBillingCustomer(crmCustomer);
+  const recurringBillingLabel = recurringBilling
+    ? getBillingCycleLabel(crmCustomer?.billingCycle)
+    : '';
+
   const crmBlock = crmCustomer
     ? [
         `=== FICHA CRM DO CLIENTE IDENTIFICADO ===`,
         `- Nome completo: ${crmCustomer.name}`,
         `- WhatsApp: ${crmCustomer.phone}`,
         `- Endereço cadastrado: ${
-          crmCustomer.address
-            ? `${crmCustomer.address}${crmCustomer.complement ? ` (${crmCustomer.complement})` : ''} - ${crmCustomer.neighborhood}`
-            : 'Não cadastrado ainda'
+          hasValidSavedAddress
+            ? `${crmCustomer.address}${crmCustomer.complement ? ` (${crmCustomer.complement})` : ''}${crmCustomer.neighborhood ? ` - ${crmCustomer.neighborhood}` : ''}`
+            : 'NÃO CADASTRADO AINDA (PERGUNTE o endereço completo do cliente se for entrega; NUNCA use o endereço do restaurante!)'
         }`,
+        recurringBilling
+          ? `- COBRANÇA FATURADA (${recurringBillingLabel.toUpperCase()}): ESTE CLIENTE PAGA POR PERÍODO (${recurringBillingLabel}${crmCustomer.billingNotes ? ` · ${crmCustomer.billingNotes}` : ''}). É PROIBIDO PERGUNTAR FORMA DE PAGAMENTO! Feche o pedido direto na conta dele sem cobrar nem perguntar como vai pagar.`
+          : `- Tipo de cobrança: Padrão (perguntar forma de pagamento aceita).`,
         `- Total de pedidos: ${crmCustomer.ordersCount} | Total gasto: ${formatCurrencyBRL(crmCustomer.totalSpent)}`,
         `- Avaliação no Google: ${
           crmCustomer.googleReviewed
@@ -997,7 +1105,7 @@ function buildStoreContextPrompt(
       ]
         .filter(Boolean)
         .join('\n')
-    : `Cliente ainda não cadastrado no CRM: ${resolvedName} (${customerPhone}).`;
+    : `Cliente ainda NÃO cadastrado no CRM: ${resolvedName} (${customerPhone}). NÃO possui endereço cadastrado (se for entrega, pergunte rua, número e bairro — NUNCA use o endereço da loja!).`;
 
   const appUrl = resolvePublicMenuUrl(state, requestOrigin);
 
@@ -1010,12 +1118,16 @@ function buildStoreContextPrompt(
     appUrl
       ? `3. SÓ envie o cardápio (lista de pratos disponíveis e link ${appUrl}) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços. Ao enviar o cardápio ou listar os pratos do dia, liste EXCLUSIVAMENTE os itens da seção "Cardápio autorizado para envio pela IA" abaixo — NUNCA envie nem liste categorias marcadas como ocultas para a IA.`
       : `3. SÓ envie o cardápio (lista de pratos disponíveis) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços. Ao enviar o cardápio ou listar os pratos do dia, liste EXCLUSIVAMENTE os itens da seção "Cardápio autorizado para envio pela IA" abaixo — NUNCA envie nem liste categorias marcadas como ocultas para a IA.`,
-    `4. Conduza a conversa passo a passo: quando o cliente falar o que quer pedir, se o prato tiver opções de Tamanho ou grupos marcados como "PERGUNTAR AO CLIENTE ANTES DE FECHAR" e o cliente ainda não tiver especificado qual quer, SEMPRE liste essas opções com seus valores finais e pergunte qual ele prefere ANTES de pedir endereço ou pagamento. Depois pergunte apenas a próxima informação que falta (entrega/retirada, endereço ou pagamento), sem despejar textos longos.`,
-    `5. Você JÁ CONHECE o histórico, endereço salvo e saldo de fidelidade deste cliente na Ficha CRM abaixo. Se for entrega e o cliente já tiver endereço cadastrado, pergunte se pode entregar no endereço salvo ("${crmCustomer?.address || 'cadastrado'}") em vez de pedir tudo do zero.`,
+    `4. MEMÓRIA E CONDUÇÃO PASSO A PASSO: Leia TODO o histórico da conversa antes de responder e NUNCA pergunte novamente um prato, tamanho, acompanhamento, endereço ou forma de pagamento que o cliente JÁ informou nas mensagens anteriores! Quando o cliente falar o que quer pedir, se o prato tiver opções de Tamanho ou grupos marcados como "PERGUNTAR AO CLIENTE ANTES DE FECHAR" e o cliente ainda não tiver especificado qual quer, SEMPRE liste essas opções com seus valores finais e pergunte qual ele prefere ANTES de pedir endereço ou pagamento. Depois pergunte apenas a próxima informação que falta, sem despejar textos longos.`,
+    hasValidSavedAddress
+      ? `5. Este cliente JÁ possui endereço cadastrado na Ficha CRM ("${crmCustomer!.address}${crmCustomer!.neighborhood ? ` - ${crmCustomer!.neighborhood}` : ''}"). Se for entrega, pergunte se pode entregar nesse endereço salvo em vez de pedir tudo do zero.`
+      : `5. ATENÇÃO — CLIENTE SEM ENDEREÇO CADASTRADO: Se for entrega, SEMPRE pergunte o endereço completo do cliente (rua, número e bairro). É TERMINANTEMENTE PROIBIDO usar o endereço do restaurante como endereço do cliente ou calcular frete usando o endereço do restaurante!`,
     `6. Se o cliente tiver prêmios disponíveis para resgate ou perguntar sobre pontos/fidelidade/promoções, informe o saldo atual e ofereça os prêmios compatíveis. Se ele aceitar resgatar um prêmio no pedido, envie o loyaltyRewardId na chamada da função.`,
     `7. Nunca invente pratos, tamanhos, preços ou promoções que não estejam nos dados abaixo. Ao mostrar o cardápio, inclua os tamanhos/opções disponíveis de cada prato com seus preços.`,
     evo.allowAiOrderCreation !== false
-      ? `8. Assim que o cliente informar ou confirmar o endereço de entrega, SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado, o subtotal dos itens e os IDs/nomes dos pratos escolhidos para obter a distância real (em km), o valor exato do frete e o tempo total (preparo + entrega), e INFORME o valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/opções), entrega/retirada e pagamento (ACEITE APENAS as formas de pagamento habilitadas da loja abaixo!), chame "create_whatsapp_order" preenchendo "selectedAddons" e o endereço exato escolhido (use "useSavedAddress": false quando o cliente informar um novo endereço!). Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis), o total final exato (formattedTotal) e o tempo total estimado (estimatedMinutes, que já soma o preparo + entrega) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
+      ? recurringBilling
+        ? `8. CLIENTE FATURADO (${recurringBillingLabel.toUpperCase()}): Assim que o cliente informar ou confirmar o endereço de entrega, SEMPRE chame "calculate_delivery_fee" com o endereço REAL DO CLIENTE (nunca o endereço da loja!), o subtotal dos itens e os IDs/nomes dos pratos escolhidos. NÃO PERGUNTE FORMA DE PAGAMENTO para este cliente! Assim que os pratos (com tamanho/opções) e a entrega/retirada (+ endereço real se entrega) estiverem definidos, chame "create_whatsapp_order" imediatamente SEM perguntar forma de pagamento, e confirme o número do pedido, subtotal, frete, total, tempo total estimado (preparo + entrega) e que o pedido foi lançado na ${recurringBillingLabel} dele.`
+        : `8. Assim que o cliente informar ou confirmar o endereço REAL DE ENTREGA dele (NUNCA o endereço do restaurante!), SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado, o subtotal dos itens e os IDs/nomes dos pratos escolhidos para obter a distância real (em km), o valor exato do frete e o tempo total (preparo + entrega), e INFORME o valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/opções) em qualquer mensagem anterior desta conversa, entrega/retirada e pagamento (ACEITE APENAS as formas de pagamento habilitadas da loja abaixo!), chame "create_whatsapp_order" preenchendo "selectedAddons" e o endereço exato do cliente (use "useSavedAddress": false quando o cliente informar um novo endereço ou não tiver endereço salvo!). Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis), o total final exato (formattedTotal) e o tempo total estimado (estimatedMinutes, que já soma o preparo + entrega) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
       : appUrl
         ? `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`
         : `8. Quando o cliente quiser finalizar um pedido, anote os itens, tamanho/opções, endereço e forma de pagamento para encaminhar à equipe.`,
@@ -1940,19 +2052,31 @@ function generateLocalBrendiFallback(params: {
         };
       }
 
+      const isValidSavedAddr = Boolean(
+        crmCustomer?.address &&
+          isValidCustomerDeliveryAddress(
+            crmCustomer.address,
+            state.store.address,
+          ),
+      );
       if (draft.deliveryMode === 'entrega' && !draft.address) {
-        if (crmCustomer?.address && !draft.offeredSavedAddress) {
+        if (isValidSavedAddr && !draft.offeredSavedAddress) {
           draft.offeredSavedAddress = true;
           drafts[cleanPhone] = draft;
           return {
-            reply: `Perfeito, ${firstName}! Mando no seu endereço cadastrado (*${crmCustomer.address}${
-              crmCustomer.complement ? `, ${crmCustomer.complement}` : ''
-            } - ${crmCustomer.neighborhood}*) ou prefere outro endereço?`,
+            reply: `Perfeito, ${firstName}! Mando no seu endereço cadastrado (*${crmCustomer!.address}${
+              crmCustomer!.complement ? `, ${crmCustomer!.complement}` : ''
+            }${crmCustomer!.neighborhood ? ` - ${crmCustomer!.neighborhood}` : ''}*) ou prefere outro endereço?`,
           };
         }
         return {
-          reply: `Perfeito, vamos entregar! Qual é o *endereço completo* (rua e número) para a entrega?`,
+          reply: `Perfeito, vamos entregar! Qual é o *endereço completo* (rua, número e bairro) para a entrega?`,
         };
+      }
+
+      const fallbackRecurringBilling = isRecurringBillingCustomer(crmCustomer);
+      if (fallbackRecurringBilling && !draft.paymentMethod) {
+        draft.paymentMethod = getAcceptedPaymentMethods(state.store)[0] ?? 'pix';
       }
 
       if (!draft.paymentMethod) {
@@ -1962,6 +2086,9 @@ function generateLocalBrendiFallback(params: {
               'prêmio fidelidade'
             }*)`
           : '';
+        const acceptedLabels = getAcceptedPaymentMethods(state.store)
+          .map((m) => `*${PAYMENT_METHOD_LABEL[m] ?? m}*`)
+          .join(', ');
         return {
           reply: `Combinado (${
             draft.deliveryMode === 'retirada'
@@ -1969,7 +2096,7 @@ function generateLocalBrendiFallback(params: {
               : draft.deliveryMode === 'salao'
                 ? 'almoço no salão'
                 : `entrega em ${draft.address}`
-          })${appliedRewardNotice}! E como você prefere pagar: *Pix*, *cartão* ou *dinheiro*?`,
+          })${appliedRewardNotice}! E como você prefere pagar: ${acceptedLabels}?`,
         };
       }
 
@@ -1986,10 +2113,7 @@ function generateLocalBrendiFallback(params: {
           })),
           deliveryMode: draft.deliveryMode,
           address: draft.address,
-          neighborhood:
-            draft.neighborhood ||
-            crmCustomer?.neighborhood ||
-            state.store.neighborhood,
+          neighborhood: draft.neighborhood || crmCustomer?.neighborhood || '',
           paymentMethod: draft.paymentMethod,
           couponCode: draft.couponCode,
           loyaltyRewardId: draft.loyaltyRewardId,
@@ -1999,12 +2123,13 @@ function generateLocalBrendiFallback(params: {
       if (created.ok && created.order) {
         delete drafts[cleanPhone];
         const pixBlock = formatStorePixBlock(state.store);
-        const paymentLine =
-          created.order.paymentMethod === 'pix'
+        const paymentLine = fallbackRecurringBilling
+          ? `Cobrança: *${getBillingCycleLabel(crmCustomer?.billingCycle)}* (lançado na sua conta).`
+          : created.order.paymentMethod === 'pix'
             ? pixBlock
               ? `Pagamento via *Pix*:\n${pixBlock}`
               : 'Pagamento via *Pix* (nossa equipe enviará a chave Pix em instantes).'
-            : `Pagamento: *${created.order.paymentMethod.replace('_', ' ')}*.`;
+            : `Pagamento: *${PAYMENT_METHOD_LABEL[created.order.paymentMethod] ?? created.order.paymentMethod}*.`;
 
         const rewardLine = created.order.loyaltyRewardTitle
           ? `\n• Prêmio aplicado: *${created.order.loyaltyRewardTitle}*`
@@ -2368,6 +2493,15 @@ export async function generateBrendiBotReply(params: {
     crmCustomer.updatedAt = nowIso;
   }
 
+  // Permanent per-customer AI disable flag from CRM
+  if (crmCustomer?.aiDisabled) {
+    return {
+      reply: '',
+      engine: 'assistente_local',
+      pausedForHuman: true,
+    };
+  }
+
   const handoffList = evo.humanHandoffPhones ?? [];
 
   if (
@@ -2382,7 +2516,14 @@ export async function generateBrendiBotReply(params: {
   }
 
   const memory = getSessionMemory();
-  const history = memory[cleanPhone] ?? [];
+  const memKey = getCanonicalPhoneMemoryKey(phone);
+  let history = memory[memKey] ?? [];
+  if (history.length === 0) {
+    history = hydrateConversationHistoryFromLogs(state, phone, userMessage);
+    if (history.length > 0) {
+      memory[memKey] = history;
+    }
+  }
 
   const FIRST_CONTACT_WINDOW_MS = 12 * 60 * 60 * 1000; // 12h
   const lastAssistantTurn = [...history]
@@ -2434,8 +2575,8 @@ export async function generateBrendiBotReply(params: {
     if (mediaPayload) {
       const captionWithNotice = applyFirstContactNotice(mediaPayload.caption);
       const now = new Date().toISOString();
-      memory[cleanPhone] = [
-        ...history.slice(-10),
+      memory[memKey] = [
+        ...history.slice(-22),
         { role: 'user', content: userMessage, at: now },
         {
           role: 'assistant',
@@ -2460,7 +2601,7 @@ export async function generateBrendiBotReply(params: {
   );
   const recentTurns = isFirstContact
     ? []
-    : history.slice(-8).map((m) => ({
+    : history.slice(-18).map((m) => ({
         role: m.role,
         content: m.content,
       }));
@@ -2534,7 +2675,9 @@ export async function generateBrendiBotReply(params: {
                       },
                       notes: { type: 'string' },
                     },
-                    required: ['items', 'deliveryMode', 'paymentMethod'],
+                    required: isRecurringBillingCustomer(crmCustomer)
+                      ? ['items', 'deliveryMode']
+                      : ['items', 'deliveryMode', 'paymentMethod'],
                   },
                 },
               },
@@ -2609,8 +2752,8 @@ export async function generateBrendiBotReply(params: {
         },
         body: JSON.stringify({
           model: openAiCfg.model,
-          temperature: 0.45,
-          max_tokens: 340,
+          temperature: 0.35,
+          max_tokens: 480,
           messages: messagesPayload,
           tools: tools.length > 0 ? tools : undefined,
         }),
@@ -2648,8 +2791,31 @@ export async function generateBrendiBotReply(params: {
                 menuItemIds?: string[];
               };
               const crmForFee = findCustomerByPhone(state.customers, phone);
-              const targetAddr =
-                feeArgs.address?.trim() || crmForFee?.address || '';
+              const savedFeeAddr =
+                crmForFee?.address &&
+                isValidCustomerDeliveryAddress(
+                  crmForFee.address,
+                  state.store.address,
+                )
+                  ? crmForFee.address.trim()
+                  : '';
+              const rawFeeAddr = feeArgs.address?.trim() || savedFeeAddr;
+              if (
+                !isValidCustomerDeliveryAddress(rawFeeAddr, state.store.address)
+              ) {
+                toolResults.push({
+                  role: 'tool',
+                  tool_call_id: tc.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    needsCustomerAddress: true,
+                    error:
+                      'O endereço informado está vazio ou é o endereço do próprio restaurante! Peça ao cliente o endereço DELE (rua, número e bairro) antes de calcular o frete.',
+                  }),
+                });
+                continue;
+              }
+              const targetAddr = rawFeeAddr;
               const targetNeighborhood =
                 feeArgs.neighborhood?.trim() || crmForFee?.neighborhood;
               const estSubtotal = Math.max(0, Number(feeArgs.subtotal) || 0);
@@ -2718,11 +2884,24 @@ export async function generateBrendiBotReply(params: {
                   : args.deliveryMode === 'salao'
                     ? 'salao'
                     : 'entrega';
+              const savedOrderAddr =
+                crmForOrder?.address &&
+                isValidCustomerDeliveryAddress(
+                  crmForOrder.address,
+                  state.store.address,
+                )
+                  ? crmForOrder.address.trim()
+                  : undefined;
+              const argOrderAddr =
+                args.address?.trim() &&
+                isValidCustomerDeliveryAddress(args.address, state.store.address)
+                  ? args.address.trim()
+                  : undefined;
               const targetAddr =
                 effectiveMode === 'entrega'
-                  ? args.useSavedAddress && crmForOrder?.address
-                    ? crmForOrder.address
-                    : args.address?.trim() || crmForOrder?.address
+                  ? args.useSavedAddress && savedOrderAddr
+                    ? savedOrderAddr
+                    : argOrderAddr || savedOrderAddr
                   : undefined;
               const targetNeighborhood =
                 effectiveMode === 'entrega'
@@ -2755,6 +2934,7 @@ export async function generateBrendiBotReply(params: {
               if (result.ok && result.order) {
                 createdOrder = result.order;
                 stockMovements = result.stockMovements;
+                const isRecurring = isRecurringBillingCustomer(crmForOrder);
                 toolResults.push({
                   role: 'tool',
                   tool_call_id: tc.id,
@@ -2763,6 +2943,10 @@ export async function generateBrendiBotReply(params: {
                     orderNumber: result.order.orderNumber,
                     status: result.order.status,
                     autoAccepted: result.order.status === 'preparo',
+                    recurringBilling: isRecurring,
+                    billingCycleLabel: isRecurring
+                      ? getBillingCycleLabel(crmForOrder?.billingCycle)
+                      : null,
                     subtotal: result.order.subtotal,
                     formattedSubtotal: formatCurrencyBRL(result.order.subtotal),
                     deliveryFee: result.order.deliveryFee,
@@ -2783,7 +2967,9 @@ export async function generateBrendiBotReply(params: {
                     formattedTotal: formatCurrencyBRL(result.order.total),
                     address: result.order.address,
                     deliveryMode: result.order.deliveryMode,
-                    paymentMethod: result.order.paymentMethod,
+                    paymentMethod: isRecurring
+                      ? getBillingCycleLabel(crmForOrder?.billingCycle)
+                      : result.order.paymentMethod,
                     prepMinutes: result.prepMinutes ?? null,
                     deliveryMinutes: result.deliveryMinutes ?? null,
                     estimatedMinutes:
@@ -2791,7 +2977,8 @@ export async function generateBrendiBotReply(params: {
                     pointsEarned: result.pointsEarned ?? 0,
                     newPointsBalance: result.newPointsBalance ?? null,
                     appliedRewardTitle: result.order.loyaltyRewardTitle ?? null,
-                    ...(result.order.paymentMethod === 'pix' &&
+                    ...(!isRecurring &&
+                    result.order.paymentMethod === 'pix' &&
                     state.store.pixKey?.trim()
                       ? {
                           pixKey: state.store.pixKey.trim(),
@@ -2904,8 +3091,8 @@ export async function generateBrendiBotReply(params: {
   reply = applyFirstContactNotice(reply);
 
   const now = new Date().toISOString();
-  memory[cleanPhone] = [
-    ...history.slice(-10),
+  memory[memKey] = [
+    ...history.slice(-22),
     { role: 'user', content: userMessage, at: now },
     { role: 'assistant', content: reply, at: now },
   ];

@@ -955,6 +955,7 @@ export function DeliveryShell({
           order: orderToStore,
           autoCreate: true,
           redeemedRewardId: orderToStore.loyaltyRewardId,
+          storeAddress: prev.store.address,
         });
         nextCustomers = crmSync.customers;
         nextRewards = crmSync.loyaltyRewards;

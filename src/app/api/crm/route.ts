@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
-import { normalizePhoneDigits } from '@/lib/crm-engine';
+import {
+  CUSTOMER_BILLING_CYCLES,
+  normalizePhoneDigits,
+} from '@/lib/crm-engine';
 import {
   getEvolutionEnvConfig,
   isPhoneOptedOut,
@@ -80,9 +83,20 @@ async function handlePOST(request: NextRequest) {
 
     if (body.action === 'upsert_customer' && body.customer) {
       const cleanPhone = normalizePhoneDigits(body.customer.phone);
+      const rawCycle = body.customer.billingCycle;
+      const sanitizedCycle =
+        rawCycle && CUSTOMER_BILLING_CYCLES.includes(rawCycle)
+          ? rawCycle
+          : 'avulso';
       const nextCustomer: CrmCustomer = {
         ...body.customer,
         phone: cleanPhone,
+        aiDisabled: Boolean(body.customer.aiDisabled),
+        billingCycle: sanitizedCycle,
+        billingNotes:
+          typeof body.customer.billingNotes === 'string'
+            ? body.customer.billingNotes.trim().slice(0, 140) || undefined
+            : undefined,
         updatedAt: now,
       };
       const exists = db.customers.some((c) => c.id === nextCustomer.id);

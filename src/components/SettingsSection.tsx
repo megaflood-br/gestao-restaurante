@@ -2205,7 +2205,7 @@ export function SettingsSection({
                       <code className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 font-mono-tabular text-[10px]">
                         --kiosk-printing
                       </code>{' '}
-                      no atalho do Google Chrome usado no caixa ou cozinha.
+                      no atalho do Microsoft Edge ou Google Chrome usado no caixa/cozinha (e feche todas as janelas antes de reabrir pelo atalho).
                     </p>
                   )}
                 </div>

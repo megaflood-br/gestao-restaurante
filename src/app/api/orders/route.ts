@@ -13,6 +13,7 @@ import {
 import {
   computeRewardDiscountOnOrder,
   findCustomerByPhone,
+  isRecurringBillingCustomer,
   upsertCustomerAndAwardOrderPoints,
 } from '@/lib/crm-engine';
 import {
@@ -417,7 +418,7 @@ async function handlePOST(request: NextRequest) {
       neighborhood:
         body.deliveryMode === 'retirada' || body.deliveryMode === 'salao'
           ? db.store.neighborhood
-          : (body.neighborhood || '').trim() || db.store.neighborhood,
+          : (body.neighborhood || '').trim(),
       complement: body.complement?.trim() || undefined,
       deliveryMode: body.deliveryMode,
       tableNumber: cleanTableNumber,
@@ -425,11 +426,16 @@ async function handlePOST(request: NextRequest) {
       paymentStatus:
         body.paymentStatus === 'pago' || body.paymentStatus === 'pendente'
           ? body.paymentStatus
-          : body.paymentMethod === 'pagamento_online'
-            ? 'pago'
-            : undefined,
+          : matchedCustomer && isRecurringBillingCustomer(matchedCustomer)
+            ? 'pendente'
+            : body.paymentMethod === 'pagamento_online'
+              ? 'pago'
+              : undefined,
       paidAt:
-        body.paymentStatus === 'pago' || body.paymentMethod === 'pagamento_online'
+        body.paymentStatus === 'pago' ||
+        (body.paymentStatus !== 'pendente' &&
+          !(matchedCustomer && isRecurringBillingCustomer(matchedCustomer)) &&
+          body.paymentMethod === 'pagamento_online')
           ? orderTimestamp
           : undefined,
       changeFor: body.changeFor,
@@ -497,6 +503,7 @@ async function handlePOST(request: NextRequest) {
         order: newOrder,
         autoCreate: body.saveToCrm !== false,
         redeemedRewardId: appliedRewardId,
+        storeAddress: db.store.address,
       });
 
       db.customers = crmResult.customers;

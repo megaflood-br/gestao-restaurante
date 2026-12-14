@@ -13,6 +13,8 @@ import type { Order, StoreSettings } from '@/types/delivery';
 
 const AUTO_PRINT_LOCK_PREFIX = 'gastroo:autoprinted:';
 const AUTO_PRINT_LOCK_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+const DIRECT_PRINT_ROOT_ID = 'gastroo-direct-print-root';
+const DIRECT_PRINT_BODY_CLASS = 'gastroo-direct-printing';
 
 interface PrintQueueItem {
   order: Order;
@@ -107,9 +109,9 @@ function buildTicketBodyHtml(
 
   const destinationHtml =
     order.deliveryMode === 'retirada'
-      ? '<p class="bold">RETIRADA NO BALCÃO</p>'
+      ? '<p class="g80-bold">RETIRADA NO BALCÃO</p>'
       : order.deliveryMode === 'salao'
-        ? `<p class="bold">${
+        ? `<p class="g80-bold">${
             order.tableNumber
               ? `ALMOÇO NO SALÃO · ${escapeHtml(order.tableNumber.toUpperCase())}`
               : 'ALMOÇO NO SALÃO'
@@ -127,17 +129,17 @@ function buildTicketBodyHtml(
       const addons = (item.selectedAddons ?? [])
         .map(
           (addon) =>
-            `<div class="sub">+ ${escapeHtml(addon.optionName)}</div>`,
+            `<div class="g80-sub">+ ${escapeHtml(addon.optionName)}</div>`,
         )
         .join('');
       const itemNotes = item.notes
-        ? `<div class="sub bold">Obs: ${escapeHtml(item.notes)}</div>`
+        ? `<div class="g80-sub g80-bold">Obs: ${escapeHtml(item.notes)}</div>`
         : '';
       return `
-        <div class="item">
-          <div class="row bold">
+        <div class="g80-item">
+          <div class="g80-row g80-bold">
             <span>${item.quantity}x ${escapeHtml(item.name)}</span>
-            <span class="nowrap">${escapeHtml(formatCurrencyBRL(item.totalPrice))}</span>
+            <span class="g80-nowrap">${escapeHtml(formatCurrencyBRL(item.totalPrice))}</span>
           </div>
           ${addons}
           ${itemNotes}
@@ -149,10 +151,10 @@ function buildTicketBodyHtml(
   const qrSectionHtml =
     !isTest && qrDataUrl
       ? `
-        <div class="section center qr-block">
-          <p class="small bold upper">Escaneie ao Finalizar na Cozinha</p>
+        <div class="g80-section g80-center g80-qr-block">
+          <p class="g80-small g80-bold g80-upper">Escaneie ao Finalizar na Cozinha</p>
           <img src="${qrDataUrl}" alt="QR #${order.orderNumber}" width="132" height="132" />
-          <p class="small bold">
+          <p class="g80-small g80-bold">
             PEDIDO #${order.orderNumber} · ${
               order.deliveryMode === 'entrega'
                 ? 'CHAMAR MOTOBOY'
@@ -161,63 +163,63 @@ function buildTicketBodyHtml(
                   : 'BALCÃO'
             }
           </p>
-          <p class="tiny">${escapeHtml(qrPayload)}</p>
+          <p class="g80-tiny">${escapeHtml(qrPayload)}</p>
         </div>
       `
       : '';
 
   return `
-    <div class="ticket">
-      ${copyLabel ? `<div class="copy-banner">${escapeHtml(copyLabel)}</div>` : ''}
+    <div class="g80-ticket">
+      ${copyLabel ? `<div class="g80-copy-banner">${escapeHtml(copyLabel)}</div>` : ''}
       ${
         order.priority === 'prioritario'
-          ? `<div class="priority-banner">*** PEDIDO PRIORITÁRIO ***${
+          ? `<div class="g80-priority-banner">*** PEDIDO PRIORITÁRIO ***${
               order.priorityReason
-                ? `<div class="tiny">${escapeHtml(order.priorityReason)}</div>`
+                ? `<div class="g80-tiny">${escapeHtml(order.priorityReason)}</div>`
                 : ''
             }</div>`
           : ''
       }
-      <div class="section center">
-        <p class="store-name">${escapeHtml(store.name)}</p>
-        ${store.phone ? `<p class="small">${escapeHtml(store.phone)}</p>` : ''}
-        <p class="order-num">COMANDA #${order.orderNumber}</p>
-        <p class="small">${escapeHtml(formatDateTimeBR(order.createdAt))}</p>
-        <p class="small upper">ORIGEM: ${escapeHtml(sourceLabel)}${
+      <div class="g80-section g80-center">
+        <p class="g80-store-name">${escapeHtml(store.name)}</p>
+        ${store.phone ? `<p class="g80-small">${escapeHtml(store.phone)}</p>` : ''}
+        <p class="g80-order-num">COMANDA #${order.orderNumber}</p>
+        <p class="g80-small">${escapeHtml(formatDateTimeBR(order.createdAt))}</p>
+        <p class="g80-small g80-upper">ORIGEM: ${escapeHtml(sourceLabel)}${
           order.status === 'preparo' ? ' · ACEITO AUTO' : ''
         }</p>
       </div>
 
-      <div class="section">
-        <p class="bold">CLIENTE: ${escapeHtml(order.customerName)}</p>
+      <div class="g80-section">
+        <p class="g80-bold">CLIENTE: ${escapeHtml(order.customerName)}</p>
         ${order.customerPhone ? `<p>FONE: ${escapeHtml(order.customerPhone)}</p>` : ''}
         ${destinationHtml}
       </div>
 
-      <div class="section">
+      <div class="g80-section">
         ${itemsHtml}
       </div>
 
       ${
         order.notes
-          ? `<div class="section"><p class="bold">OBS. PEDIDO:</p><p>${escapeHtml(order.notes)}</p></div>`
+          ? `<div class="g80-section"><p class="g80-bold">OBS. PEDIDO:</p><p>${escapeHtml(order.notes)}</p></div>`
           : ''
       }
 
-      <div class="section">
-        <div class="row">
+      <div class="g80-section">
+        <div class="g80-row">
           <span>SUBTOTAL</span>
-          <span class="nowrap">${escapeHtml(formatCurrencyBRL(order.subtotal))}</span>
+          <span class="g80-nowrap">${escapeHtml(formatCurrencyBRL(order.subtotal))}</span>
         </div>
         ${
           order.deliveryMode === 'entrega'
-            ? `<div class="row">
+            ? `<div class="g80-row">
                 <span>TAXA ENTREGA${
                   typeof order.distanceKm === 'number'
                     ? ` (${order.distanceKm.toFixed(1)} km)`
                     : ''
                 }</span>
-                <span class="nowrap">${
+                <span class="g80-nowrap">${
                   order.deliveryFee > 0
                     ? escapeHtml(formatCurrencyBRL(order.deliveryFee))
                     : 'GRÁTIS'
@@ -227,17 +229,17 @@ function buildTicketBodyHtml(
         }
         ${
           order.discount > 0
-            ? `<div class="row">
+            ? `<div class="g80-row">
                 <span>DESCONTO${order.couponCode ? ` (${escapeHtml(order.couponCode)})` : ''}</span>
-                <span class="nowrap">-${escapeHtml(formatCurrencyBRL(order.discount))}</span>
+                <span class="g80-nowrap">-${escapeHtml(formatCurrencyBRL(order.discount))}</span>
               </div>`
             : ''
         }
-        <div class="row total-row">
+        <div class="g80-row g80-total-row">
           <span>TOTAL</span>
-          <span class="nowrap">${escapeHtml(formatCurrencyBRL(order.total))}</span>
+          <span class="g80-nowrap">${escapeHtml(formatCurrencyBRL(order.total))}</span>
         </div>
-        <p class="mt4"><strong>PGTO:</strong> ${escapeHtml(paymentLabel)}</p>
+        <p class="g80-mt4"><strong>PGTO:</strong> ${escapeHtml(paymentLabel)}</p>
         ${
           order.paymentMethod === 'dinheiro' &&
           typeof order.changeFor === 'number' &&
@@ -249,7 +251,7 @@ function buildTicketBodyHtml(
               }</p>`
             : ''
         }
-        <p class="pay-badge">
+        <p class="g80-pay-badge">
           ${
             payStatus === 'pendente'
               ? '*** PENDENTE DE PAGAMENTO ***'
@@ -263,128 +265,12 @@ function buildTicketBodyHtml(
   `;
 }
 
-function buildPrintDocumentHtml(ticketsHtml: string, orderNumber: number): string {
-  return `<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="utf-8" />
-  <title>Comanda #${orderNumber}</title>
-  <style>
-    @page {
-      size: 80mm auto;
-      margin: 0;
-    }
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-    html, body {
-      width: 80mm;
-      background: #ffffff;
-      color: #000000;
-      font-family: "Courier New", Courier, ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12px;
-      line-height: 1.35;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
-    .ticket {
-      width: 72mm;
-      margin: 0 auto;
-      padding: 3mm 0 6mm;
-      page-break-after: always;
-      break-after: page;
-    }
-    .ticket:last-child {
-      page-break-after: auto;
-      break-after: auto;
-    }
-    .section {
-      border-bottom: 1px dashed #000000;
-      padding: 6px 0;
-    }
-    .section:last-child {
-      border-bottom: none;
-    }
-    .center { text-align: center; }
-    .bold { font-weight: 700; }
-    .upper { text-transform: uppercase; }
-    .small { font-size: 11px; }
-    .tiny { font-size: 9px; word-break: break-all; }
-    .mt4 { margin-top: 4px; }
-    .store-name {
-      font-size: 14px;
-      font-weight: 700;
-      text-transform: uppercase;
-    }
-    .order-num {
-      font-size: 15px;
-      font-weight: 700;
-      margin: 4px 0 2px;
-    }
-    .copy-banner {
-      text-align: center;
-      font-weight: 700;
-      font-size: 11px;
-      border: 1px solid #000000;
-      padding: 2px 4px;
-      margin-bottom: 4px;
-    }
-    .priority-banner {
-      text-align: center;
-      font-weight: 700;
-      font-size: 12px;
-      background: #000000;
-      color: #ffffff;
-      padding: 4px;
-      margin-bottom: 4px;
-    }
-    .item {
-      margin-bottom: 5px;
-    }
-    .item:last-child {
-      margin-bottom: 0;
-    }
-    .row {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 6px;
-    }
-    .nowrap { white-space: nowrap; }
-    .sub {
-      padding-left: 10px;
-      font-size: 11px;
-    }
-    .total-row {
-      font-size: 14px;
-      font-weight: 700;
-      border-top: 1px dashed #000000;
-      margin-top: 4px;
-      padding-top: 4px;
-    }
-    .pay-badge {
-      text-align: center;
-      font-weight: 700;
-      border: 1px dashed #000000;
-      padding: 3px 4px;
-      margin-top: 6px;
-      font-size: 11px;
-    }
-    .qr-block img {
-      display: block;
-      margin: 5px auto;
-      image-rendering: pixelated;
-    }
-  </style>
-</head>
-<body>
-  ${ticketsHtml}
-</body>
-</html>`;
-}
-
+/**
+ * Prints an 80mm thermal ticket using the main document's native `window.print()`
+ * and a dedicated `#gastroo-direct-print-root` container. This works reliably across
+ * Microsoft Edge, Google Chrome, Firefox, and `--kiosk-printing` silent mode (unlike
+ * hidden 0x0 iframes, which Edge frequently ignores or renders blank).
+ */
 export async function printThermal80mmOrder(
   order: Order,
   store: StoreSettings,
@@ -425,90 +311,61 @@ export async function printThermal80mmOrder(
     )
     .join('\n');
 
-  const html = buildPrintDocumentHtml(ticketsHtml, order.orderNumber);
+  let root = document.getElementById(DIRECT_PRINT_ROOT_ID);
+  if (!root) {
+    root = document.createElement('div');
+    root.id = DIRECT_PRINT_ROOT_ID;
+    root.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(root);
+  }
+  root.innerHTML = ticketsHtml;
+
+  // Wait for any QR code images to decode so Edge/Chrome never prints an empty box
+  const imgs = Array.from(root.querySelectorAll('img'));
+  if (imgs.length > 0) {
+    await Promise.all(
+      imgs.map(
+        (img) =>
+          new Promise<void>((res) => {
+            if (img.complete) {
+              res();
+              return;
+            }
+            const done = () => res();
+            img.addEventListener('load', done, { once: true });
+            img.addEventListener('error', done, { once: true });
+            setTimeout(done, 800);
+          }),
+      ),
+    );
+  }
 
   return new Promise<boolean>((resolve) => {
-    const iframe = document.createElement('iframe');
-    iframe.setAttribute('aria-hidden', 'true');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    iframe.style.opacity = '0';
-    iframe.style.pointerEvents = 'none';
-
-    let finished = false;
+    let cleaned = false;
     const cleanup = () => {
-      if (finished) return;
-      finished = true;
-      setTimeout(() => {
-        try {
-          if (iframe.parentNode) {
-            iframe.parentNode.removeChild(iframe);
-          }
-        } catch {
-          // ignore
-        }
-        resolve(true);
-      }, 300);
+      if (cleaned) return;
+      cleaned = true;
+      document.body.classList.remove(DIRECT_PRINT_BODY_CLASS);
+      window.removeEventListener('afterprint', cleanup);
+      const existing = document.getElementById(DIRECT_PRINT_ROOT_ID);
+      if (existing) {
+        existing.innerHTML = '';
+      }
+      resolve(true);
     };
 
-    document.body.appendChild(iframe);
+    document.body.classList.add(DIRECT_PRINT_BODY_CLASS);
+    window.addEventListener('afterprint', cleanup, { once: true });
 
-    const frameDoc = iframe.contentWindow?.document;
-    const frameWin = iframe.contentWindow;
-    if (!frameDoc || !frameWin) {
+    try {
+      window.print();
+    } catch {
       cleanup();
       return;
     }
 
-    frameDoc.open();
-    frameDoc.write(html);
-    frameDoc.close();
-
-    const triggerPrint = () => {
-      try {
-        frameWin.addEventListener('afterprint', cleanup, { once: true });
-        frameWin.focus();
-        frameWin.print();
-      } catch {
-        cleanup();
-      }
-      // Fallback cleanup in case afterprint does not fire on some browsers
-      setTimeout(cleanup, 4000);
-    };
-
-    // Wait for QR image (if present) to decode before printing
-    const imgs = Array.from(frameDoc.querySelectorAll('img'));
-    if (imgs.length === 0) {
-      setTimeout(triggerPrint, 120);
-    } else {
-      let remaining = imgs.length;
-      let triggered = false;
-      const doneImg = () => {
-        remaining -= 1;
-        if (remaining <= 0 && !triggered) {
-          triggered = true;
-          setTimeout(triggerPrint, 80);
-        }
-      };
-      for (const img of imgs) {
-        if (img.complete) {
-          doneImg();
-        } else {
-          img.onload = doneImg;
-          img.onerror = doneImg;
-        }
-      }
-      setTimeout(() => {
-        if (!triggered) {
-          triggered = true;
-          triggerPrint();
-        }
-      }, 1000);
-    }
+    // Fallback cleanup in case afterprint does not fire on a browser
+    setTimeout(cleanup, 3000);
   });
 }
 

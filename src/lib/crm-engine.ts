@@ -1,11 +1,95 @@
 import type {
   CrmCustomer,
+  CustomerBillingCycle,
   LoyaltyProgramConfig,
   LoyaltyPromotion,
   LoyaltyReward,
   LoyaltyTransaction,
   Order,
 } from '@/types/delivery';
+
+export const CUSTOMER_BILLING_CYCLES: readonly CustomerBillingCycle[] = [
+  'avulso',
+  'semanal',
+  'quinzenal',
+  'mensal',
+];
+
+export function isRecurringBillingCustomer(
+  customer?: Pick<CrmCustomer, 'billingCycle'> | null,
+): boolean {
+  return (
+    customer?.billingCycle === 'semanal' ||
+    customer?.billingCycle === 'quinzenal' ||
+    customer?.billingCycle === 'mensal'
+  );
+}
+
+export function getBillingCycleLabel(cycle?: CustomerBillingCycle): string {
+  switch (cycle) {
+    case 'semanal':
+      return 'Conta Semanal';
+    case 'quinzenal':
+      return 'Conta Quinzenal';
+    case 'mensal':
+      return 'Conta Mensal';
+    default:
+      return 'Padrão (por pedido)';
+  }
+}
+
+function normalizeAddressForCompare(value?: string): string {
+  return (value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\b(rua|r|avenida|av|alameda|al|travessa|tv|praca|pca|estrada|est|rodovia|rod|numero|num|n)\b\.?/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isStoreAddressMatch(
+  candidateAddress?: string,
+  storeAddress?: string,
+): boolean {
+  const cand = normalizeAddressForCompare(candidateAddress);
+  const store = normalizeAddressForCompare(storeAddress);
+  if (!cand || !store || store.length < 5) return false;
+  if (cand === store) return true;
+  // Catch when candidate contains the exact normalized store street+number or vice versa
+  if (cand.length >= 8 && store.length >= 8) {
+    if (cand.includes(store) || store.includes(cand)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const PLACEHOLDER_ADDRESS_PATTERNS = [
+  /^retirada\b/i,
+  /^almoco no salao/i,
+  /^almoço no salão/i,
+  /^salao\b/i,
+  /^salão\b/i,
+  /^nao informado/i,
+  /^não informado/i,
+  /^endereco informado via whatsapp/i,
+  /^endereço informado via whatsapp/i,
+  /^balcao$/i,
+  /^balcão$/i,
+];
+
+export function isValidCustomerDeliveryAddress(
+  address?: string,
+  storeAddress?: string,
+): boolean {
+  const trimmed = (address ?? '').trim();
+  if (trimmed.length < 4) return false;
+  if (PLACEHOLDER_ADDRESS_PATTERNS.some((re) => re.test(trimmed))) return false;
+  if (storeAddress && isStoreAddressMatch(trimmed, storeAddress)) return false;
+  return true;
+}
 
 export function normalizePhoneDigits(phone?: string): string {
   return (phone ?? '').replace(/\D/g, '');
@@ -167,6 +251,7 @@ export function upsertCustomerAndAwardOrderPoints(params: {
   order: Order;
   autoCreate?: boolean;
   redeemedRewardId?: string;
+  storeAddress?: string;
 }): {
   customers: CrmCustomer[];
   loyaltyRewards: LoyaltyReward[];
@@ -184,6 +269,7 @@ export function upsertCustomerAndAwardOrderPoints(params: {
     order,
     autoCreate = true,
     redeemedRewardId,
+    storeAddress,
   } = params;
 
   const nowIso = order.createdAt || new Date().toISOString();
@@ -281,9 +367,7 @@ export function upsertCustomerAndAwardOrderPoints(params: {
 
   const shouldUpdateAddress =
     order.deliveryMode === 'entrega' &&
-    order.address &&
-    order.address !== 'Retirada no Balcão' &&
-    order.address !== 'Endereço informado via WhatsApp';
+    isValidCustomerDeliveryAddress(order.address, storeAddress);
 
   const resolvedLastOrderAt =
     target?.lastOrderAt && target.lastOrderAt > nowIso
@@ -294,13 +378,18 @@ export function upsertCustomerAndAwardOrderPoints(params: {
     id: resolvedId,
     name: target?.name || resolvedName,
     phone: cleanPhone || target?.phone || '',
-    address: shouldUpdateAddress ? order.address : target?.address ?? '',
+    address: shouldUpdateAddress ? order.address.trim() : target?.address ?? '',
     neighborhood: shouldUpdateAddress
-      ? order.neighborhood
+      ? order.neighborhood?.trim() || target?.neighborhood || ''
       : target?.neighborhood ?? '',
-    complement: order.complement ?? target?.complement,
+    complement: shouldUpdateAddress
+      ? order.complement ?? target?.complement
+      : target?.complement,
     notes: target?.notes,
     tags: target?.tags ?? [],
+    aiDisabled: target?.aiDisabled,
+    billingCycle: target?.billingCycle,
+    billingNotes: target?.billingNotes,
     pointsBalance: Math.max(0, currentPoints),
     totalPointsEarned,
     totalRedeemed,

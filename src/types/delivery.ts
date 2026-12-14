@@ -541,6 +541,8 @@ export interface WasteLog {
   createdAt: string;
 }
 
+export type CustomerBillingCycle = 'avulso' | 'semanal' | 'quinzenal' | 'mensal';
+
 export interface CrmCustomer {
   id: string;
   name: string;
@@ -550,6 +552,9 @@ export interface CrmCustomer {
   complement?: string;
   notes?: string;
   tags?: string[];
+  aiDisabled?: boolean;
+  billingCycle?: CustomerBillingCycle;
+  billingNotes?: string;
   pointsBalance: number;
   totalPointsEarned: number;
   totalRedeemed: number;
