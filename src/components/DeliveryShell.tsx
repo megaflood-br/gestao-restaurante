@@ -57,6 +57,7 @@ import dynamic from 'next/dynamic';
 import { KitchenPriorityAlertBar } from '@/components/KitchenPriorityAlertBar';
 import { usePlatformBranding } from '@/components/PlatformBrandingProvider';
 import { useKitchenRealtime } from '@/lib/use-kitchen-realtime';
+import { enqueueAutoPrintOrder } from '@/lib/thermal-printer';
 import { PanelLoginScreen } from '@/components/PanelLoginScreen';
 import type { RegisterWastePayload } from '@/components/WasteControlSection';
 import type { AddEmployeeLedgerPayload } from '@/components/FuncionariosSection';
@@ -1195,6 +1196,9 @@ export function DeliveryShell({
           ),
         };
       });
+      if (event.type === 'order:created' && !incoming.retroactive) {
+        enqueueAutoPrintOrder(incoming, latestStoreRef.current);
+      }
     },
   });
 

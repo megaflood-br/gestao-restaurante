@@ -21,6 +21,7 @@ import {
   Navigation,
   Plus,
   Power,
+  Printer,
   QrCode,
   RotateCcw,
   Save,
@@ -56,6 +57,7 @@ import {
 } from '@/lib/store-hours';
 import { resolveTenantPortalUrls } from '@/lib/domain-routing';
 import { getAcceptedPaymentMethods } from '@/lib/delivery-pricing';
+import { printTestThermal80mm } from '@/lib/thermal-printer';
 import { usePlatformBranding } from '@/components/PlatformBrandingProvider';
 import { StoreLocationPickerMap } from '@/components/StoreLocationPickerMap';
 import { AiSimulatorPanel } from '@/components/AiSimulatorPanel';
@@ -386,6 +388,16 @@ export function SettingsSection({
   const [acceptedPaymentMethods, setAcceptedPaymentMethods] = useState<
     PaymentMethod[]
   >(() => getAcceptedPaymentMethods(store));
+  const [autoAcceptOrders, setAutoAcceptOrders] = useState(
+    Boolean(store.autoAcceptOrders),
+  );
+  const [autoPrint80mm, setAutoPrint80mm] = useState(
+    Boolean(store.autoPrint80mm),
+  );
+  const [autoPrintCopies, setAutoPrintCopies] = useState<number>(
+    Math.min(3, Math.max(1, Math.round(store.autoPrintCopies ?? 1))),
+  );
+  const [testingPrint, setTestingPrint] = useState(false);
   const [pixKeyType, setPixKeyType] = useState<
     'cnpj' | 'cpf' | 'telefone' | 'email' | 'aleatoria'
   >(store.pixKeyType ?? 'cnpj');
@@ -532,6 +544,11 @@ export function SettingsSection({
     setFreeDeliveryMin(String(store.freeDeliveryMin));
     setEstimatedMinutes(String(store.estimatedMinutes));
     setAcceptedPaymentMethods(getAcceptedPaymentMethods(store));
+    setAutoAcceptOrders(Boolean(store.autoAcceptOrders));
+    setAutoPrint80mm(Boolean(store.autoPrint80mm));
+    setAutoPrintCopies(
+      Math.min(3, Math.max(1, Math.round(store.autoPrintCopies ?? 1))),
+    );
     setPixKeyType(store.pixKeyType ?? 'cnpj');
     setPixKey(store.pixKey ?? '');
     setPixRecipientName(store.pixRecipientName ?? '');
@@ -932,6 +949,9 @@ export function SettingsSection({
         freeDeliveryMin: Math.max(0, Number(freeDeliveryMin) || 0),
         estimatedMinutes: Math.max(5, Number(estimatedMinutes) || 30),
         acceptedPaymentMethods,
+        autoAcceptOrders,
+        autoPrint80mm,
+        autoPrintCopies,
         pixKeyType: pixKey.trim() ? pixKeyType : undefined,
         pixKey: pixKey.trim() || undefined,
         pixRecipientName: pixRecipientName.trim() || undefined,
@@ -2062,6 +2082,132 @@ export function SettingsSection({
                       setStoreLng(nextLng);
                     }}
                   />
+                </div>
+
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Printer className="w-4 h-4 text-brand-600 dark:text-brand-400" aria-hidden="true" />
+                      <span>Aceite Automático e Impressora Térmica 80mm</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Automatize o recebimento de pedidos do Cardápio Online e do WhatsApp e imprima a comanda direto na impressora térmica 80mm.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label
+                      className={`flex items-start justify-between gap-3 p-3.5 rounded-lg border transition-colors cursor-pointer ${
+                        autoAcceptOrders
+                          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-700'
+                          : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                          Aceitar pedidos automaticamente
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Novos pedidos entram direto em <strong>Em Preparo</strong> na cozinha e enviam aviso de preparo ao cliente sem aprovação manual.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={autoAcceptOrders}
+                        onChange={(e) => setAutoAcceptOrders(e.target.checked)}
+                        className="accent-emerald-600 w-4 h-4 shrink-0 mt-0.5"
+                      />
+                    </label>
+
+                    <label
+                      className={`flex items-start justify-between gap-3 p-3.5 rounded-lg border transition-colors cursor-pointer ${
+                        autoPrint80mm
+                          ? 'bg-brand-50/70 dark:bg-brand-950/30 border-brand-300 dark:border-brand-700'
+                          : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                          Imprimir automaticamente em 80mm
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Dispara a impressão da comanda térmica 80mm (com QR Code da cozinha) assim que cada novo pedido chegar com o painel ou tela da cozinha aberto.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={autoPrint80mm}
+                        onChange={(e) => setAutoPrint80mm(e.target.checked)}
+                        className="accent-brand-600 w-4 h-4 shrink-0 mt-0.5"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label
+                        htmlFor="cfg-print-copies"
+                        className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                      >
+                        Vias por pedido (80mm):
+                      </label>
+                      <select
+                        id="cfg-print-copies"
+                        value={autoPrintCopies}
+                        onChange={(e) =>
+                          setAutoPrintCopies(
+                            Math.min(3, Math.max(1, Number(e.target.value) || 1)),
+                          )
+                        }
+                        className="px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      >
+                        <option value={1}>1 via (Cozinha / Balcão)</option>
+                        <option value={2}>2 vias (Cozinha + Entrega/Balcão)</option>
+                        <option value={3}>3 vias</option>
+                      </select>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={testingPrint}
+                      onClick={async () => {
+                        setTestingPrint(true);
+                        try {
+                          await printTestThermal80mm(
+                            {
+                              ...store,
+                              name: name.trim() || store.name,
+                              phone: phone.trim() || store.phone,
+                              address: address.trim() || store.address,
+                              neighborhood: neighborhood.trim() || store.neighborhood,
+                              autoAcceptOrders,
+                              autoPrint80mm,
+                              autoPrintCopies,
+                            },
+                            autoPrintCopies,
+                          );
+                        } finally {
+                          setTestingPrint(false);
+                        }
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {testingPrint ? 'Preparando...' : 'Testar Impressora 80mm'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {autoPrint80mm && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Dica para impressão 100% silenciosa (sem abrir a janela de confirmação): defina sua impressora térmica 80mm como padrão no Windows/Mac e adicione{' '}
+                      <code className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 font-mono-tabular text-[10px]">
+                        --kiosk-printing
+                      </code>{' '}
+                      no atalho do Google Chrome usado no caixa ou cozinha.
+                    </p>
+                  )}
                 </div>
 
                 <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">

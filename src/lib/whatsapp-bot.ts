@@ -740,6 +740,15 @@ function createOrderFromBot(params: {
     .filter(Boolean)
     .join(' · ');
 
+  const autoAccept = Boolean(state.store.autoAcceptOrders);
+  const initialStatus: Order['status'] = autoAccept ? 'preparo' : 'pendente';
+  const initialHistory: Order['history'] = autoAccept
+    ? [
+        { status: 'pendente', at: now },
+        { status: 'preparo', at: now },
+      ]
+    : [{ status: 'pendente', at: now }];
+
   const newOrder: Order = {
     id: `ord-${nextNumber}-${Date.now()}`,
     orderNumber: nextNumber,
@@ -767,12 +776,12 @@ function createOrderFromBot(params: {
         : undefined,
     discount,
     total,
-    status: 'pendente',
+    status: initialStatus,
     notes: mergedNotes,
     items: orderItems,
     createdAt: now,
     updatedAt: now,
-    history: [{ status: 'pendente', at: now }],
+    history: initialHistory,
   };
 
   const stockResult = applyOrderStockDeduction({
@@ -2752,6 +2761,8 @@ export async function generateBrendiBotReply(params: {
                   content: JSON.stringify({
                     ok: true,
                     orderNumber: result.order.orderNumber,
+                    status: result.order.status,
+                    autoAccepted: result.order.status === 'preparo',
                     subtotal: result.order.subtotal,
                     formattedSubtotal: formatCurrencyBRL(result.order.subtotal),
                     deliveryFee: result.order.deliveryFee,

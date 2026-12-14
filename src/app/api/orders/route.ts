@@ -115,7 +115,8 @@ async function handlePOST(request: NextRequest) {
     const isRetroactive = body.retroactive === true;
 
     let orderTimestamp = new Date().toISOString();
-    let resolvedStatus: OrderStatus = 'pendente';
+    let resolvedStatus: OrderStatus =
+      !isRetroactive && db.store.autoAcceptOrders ? 'preparo' : 'pendente';
     let resolvedCourierId: string | undefined;
 
     if (isRetroactive) {
@@ -386,7 +387,7 @@ async function handlePOST(request: NextRequest) {
     const isPriority = !isRetroactive && body.priority === 'prioritario';
     const cleanPhoneDigits = phoneText.replace(/\D/g, '');
     const initialHistory =
-      isRetroactive && resolvedStatus !== 'pendente'
+      resolvedStatus !== 'pendente'
         ? [
             { status: 'pendente' as OrderStatus, at: orderTimestamp },
             { status: resolvedStatus, at: orderTimestamp },
@@ -527,7 +528,12 @@ async function handlePOST(request: NextRequest) {
       !isPhoneOptedOut(db.store.evolution, newOrder.customerPhone)
     ) {
       const storeName = db.store.name?.trim() || 'nossa loja';
-      const msg = db.store.evolution.templates.pendente
+      const autoAccepted = resolvedStatus === 'preparo';
+      const rawTemplate =
+        autoAccepted && db.store.evolution.templates.preparo
+          ? db.store.evolution.templates.preparo
+          : db.store.evolution.templates.pendente;
+      const msg = rawTemplate
         .replace(/Casa do Tempero(?:\s*[—-]\s*Cozinha Executiva)?/gi, storeName)
         .replace(/\{loja\}/g, storeName)
         .replace(/\{cliente\}/g, newOrder.customerName)
@@ -551,7 +557,7 @@ async function handlePOST(request: NextRequest) {
         phone: newOrder.customerPhone,
         customerName: newOrder.customerName,
         message: msg,
-        event: 'ORDER_CREATED',
+        event: autoAccepted ? 'ORDER_AUTO_ACCEPTED' : 'ORDER_CREATED',
         status: dispatchStatus,
         engine: 'template' as const,
         timestamp: now,

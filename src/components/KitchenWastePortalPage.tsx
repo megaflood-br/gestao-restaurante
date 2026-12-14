@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { LogOut } from 'lucide-react';
@@ -25,6 +25,7 @@ import { KitchenWorkspaceShell } from '@/components/KitchenWorkspaceShell';
 import { PanelLoginScreen } from '@/components/PanelLoginScreen';
 import type { RegisterWastePayload } from '@/components/WasteControlSection';
 import { useKitchenRealtime } from '@/lib/use-kitchen-realtime';
+import { enqueueAutoPrintOrder } from '@/lib/thermal-printer';
 import type { AuthSessionResponse, AuthUserPublic } from '@/types/auth';
 import type {
   ChecklistRun,
@@ -260,6 +261,11 @@ export function KitchenWastePortalPage({
     router.replace('/');
   };
 
+  const latestStoreRef = useRef(state.store);
+  useEffect(() => {
+    latestStoreRef.current = state.store;
+  }, [state.store]);
+
   const realtime = useKitchenRealtime({
     enabled: Boolean(currentUser && sessionCanAccessKitchen),
     ordersSnapshot: state.orders,
@@ -274,6 +280,9 @@ export function KitchenWastePortalPage({
           : [incoming, ...prev.orders];
         return { ...prev, orders: nextOrders };
       });
+      if (event.type === 'order:created' && !incoming.retroactive) {
+        enqueueAutoPrintOrder(incoming, latestStoreRef.current);
+      }
     },
   });
 

@@ -162,6 +162,9 @@ export interface StoreSettings {
   freeDeliveryMin: number;
   estimatedMinutes: number;
   acceptedPaymentMethods?: PaymentMethod[];
+  autoAcceptOrders?: boolean;
+  autoPrint80mm?: boolean;
+  autoPrintCopies?: number;
   pixKeyType?: StorePixKeyType;
   pixKey?: string;
   pixRecipientName?: string;

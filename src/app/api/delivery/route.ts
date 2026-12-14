@@ -148,6 +148,22 @@ async function handlePATCH(request: NextRequest) {
         sanitizedPixUpdates.acceptedPaymentMethods = cleanedMethods;
       }
 
+      if ('autoAcceptOrders' in body.updates) {
+        sanitizedPixUpdates.autoAcceptOrders = Boolean(
+          body.updates.autoAcceptOrders,
+        );
+      }
+      if ('autoPrint80mm' in body.updates) {
+        sanitizedPixUpdates.autoPrint80mm = Boolean(body.updates.autoPrint80mm);
+      }
+      if ('autoPrintCopies' in body.updates) {
+        const rawCopies = Number(body.updates.autoPrintCopies);
+        sanitizedPixUpdates.autoPrintCopies =
+          Number.isFinite(rawCopies) && rawCopies >= 1 && rawCopies <= 3
+            ? Math.round(rawCopies)
+            : 1;
+      }
+
       db.store = {
         ...db.store,
         ...body.updates,
