@@ -1,6 +1,10 @@
 import { formatCurrencyBRL, ORDER_STATUS_META } from '@/lib/formatters';
 import { parseStoreLocation } from '@/lib/brazil-cities';
-import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
+import {
+  calculateDeliveryQuote,
+  sortDistanceTiers,
+} from '@/lib/delivery-pricing';
+import { resolveServerDeliveryQuote } from '@/lib/delivery-distance-server';
 import {
   computeRewardDiscountOnOrder,
   findCustomerByPhone,
@@ -468,15 +472,18 @@ function createOrderFromBot(params: {
   customerPhone: string;
   customerName: string;
   args: CreateWhatsappOrderArgs;
+  distanceKm?: number | null;
 }): {
   ok: boolean;
   order?: Order;
   stockMovements: StockMovement[];
   pointsEarned?: number;
   newPointsBalance?: number;
+  deliveryRuleLabel?: string;
+  estimatedMinutes?: number;
   error?: string;
 } {
-  const { state, customerPhone, customerName, args } = params;
+  const { state, customerPhone, customerName, args, distanceKm } = params;
 
   const availability = getStoreAvailability(state.store);
   if (!availability.isOpen) {
@@ -602,12 +609,24 @@ function createOrderFromBot(params: {
       : args.deliveryMode === 'salao'
         ? 'salao'
         : 'entrega';
+  const targetAddressForQuote =
+    deliveryMode === 'entrega'
+      ? args.useSavedAddress && crmCustomer?.address
+        ? crmCustomer.address
+        : args.address?.trim() || crmCustomer?.address
+      : undefined;
+  const targetNeighborhoodForQuote =
+    deliveryMode === 'entrega'
+      ? args.neighborhood?.trim() || crmCustomer?.neighborhood
+      : undefined;
+
   const botDeliveryQuote = calculateDeliveryQuote({
     store: state.store,
     subtotal,
     deliveryMode,
-    neighborhood: args.neighborhood?.trim() || crmCustomer?.neighborhood,
-    destinationAddress: args.address?.trim() || crmCustomer?.address,
+    neighborhood: targetNeighborhoodForQuote,
+    distanceKm,
+    destinationAddress: targetAddressForQuote,
   });
   if (deliveryMode === 'entrega' && botDeliveryQuote.cityBlocked) {
     return {
@@ -616,6 +635,13 @@ function createOrderFromBot(params: {
       error:
         botDeliveryQuote.cityBlockedReason ||
         'Infelizmente não realizamos entregas fora da cidade atendida.',
+    };
+  }
+  if (deliveryMode === 'entrega' && botDeliveryQuote.outOfRange) {
+    return {
+      ok: false,
+      stockMovements: [],
+      error: `Este endereço ficou fora da nossa área máxima de entrega (${botDeliveryQuote.matchedRuleLabel}). Podemos fazer para retirada no balcão ou almoço no salão.`,
     };
   }
   let deliveryFee = botDeliveryQuote.deliveryFee;
@@ -703,6 +729,12 @@ function createOrderFromBot(params: {
     loyaltyRewardTitle: appliedRewardTitle,
     subtotal,
     deliveryFee,
+    distanceKm:
+      deliveryMode === 'entrega' &&
+      typeof distanceKm === 'number' &&
+      Number.isFinite(distanceKm)
+        ? Number(distanceKm.toFixed(2))
+        : undefined,
     discount,
     total,
     status: 'pendente',
@@ -755,6 +787,8 @@ function createOrderFromBot(params: {
     stockMovements: stockResult.newMovements,
     pointsEarned: crmResult.pointsEarned,
     newPointsBalance: crmResult.customer?.pointsBalance,
+    deliveryRuleLabel: botDeliveryQuote.matchedRuleLabel,
+    estimatedMinutes: botDeliveryQuote.estimatedMinutes,
   };
 }
 
@@ -940,7 +974,7 @@ function buildStoreContextPrompt(
     `6. Se o cliente tiver prêmios disponíveis para resgate ou perguntar sobre pontos/fidelidade/promoções, informe o saldo atual e ofereça os prêmios compatíveis. Se ele aceitar resgatar um prêmio no pedido, envie o loyaltyRewardId na chamada da função.`,
     `7. Nunca invente pratos, tamanhos, preços ou promoções que não estejam nos dados abaixo. Ao mostrar o cardápio, inclua os tamanhos/opções disponíveis de cada prato com seus preços.`,
     evo.allowAiOrderCreation !== false
-      ? `8. Assim que o cliente informar os pratos desejados (incluindo o tamanho/opção escolhida quando o prato tiver), modalidade (entrega com endereço ou retirada) e forma de pagamento (pix, cartao_entrega, dinheiro ou pagamento_online), chame a função "create_whatsapp_order" preenchendo "selectedAddons" com os nomes exatos das opções escolhidas e informe o número do pedido.`
+      ? `8. Assim que o cliente informar ou confirmar o endereço de entrega, SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado e o subtotal dos itens para obter a distância real (em km) e o valor exato do frete, e INFORME esse valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/opções), entrega/retirada e pagamento (pix, cartao_entrega, dinheiro ou pagamento_online), chame "create_whatsapp_order" preenchendo "selectedAddons" e o endereço exato escolhido (use "useSavedAddress": false quando o cliente informar um novo endereço!). Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis) e o total final exato (formattedTotal) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
       : appUrl
         ? `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`
         : `8. Quando o cliente quiser finalizar um pedido, anote os itens, tamanho/opções, endereço e forma de pagamento para encaminhar à equipe.`,
@@ -980,7 +1014,41 @@ function buildStoreContextPrompt(
           : `Cidade base: ${cityLabel}.`;
       return `- Endereço da loja (salão para almoço no local e retirada): ${addrLabel}\n- Modalidades de atendimento: Delivery (entrega), Retirada no Balcão e Almoço no Salão (servimos almoço no local!).\n- Telefone/WhatsApp da loja: ${state.store.phone}\n- Área de entrega: ${restrictionNote}`;
     })(),
-    `- Taxa de entrega: ${formatCurrencyBRL(state.store.deliveryFee)} (grátis acima de ${formatCurrencyBRL(state.store.freeDeliveryMin)})`,
+    (() => {
+      const mode = state.store.deliveryFeeMode ?? 'fixa';
+      const freeNote =
+        state.store.freeDeliveryMin > 0
+          ? ` (frete grátis para pedidos acima de ${formatCurrencyBRL(state.store.freeDeliveryMin)})`
+          : '';
+      if (mode === 'distancia') {
+        const tiers = sortDistanceTiers(state.store.distanceFeeTiers);
+        const tiersText =
+          tiers.length > 0
+            ? tiers
+                .map(
+                  (t) =>
+                    `até ${t.maxKm} km: ${formatCurrencyBRL(t.fee)}${
+                      t.estimatedMinutes ? ` (~${t.estimatedMinutes} min)` : ''
+                    }`,
+                )
+                .join(' | ')
+            : `padrão ${formatCurrencyBRL(state.store.deliveryFee)}`;
+        const maxKm =
+          typeof state.store.maxDeliveryKm === 'number' &&
+          state.store.maxDeliveryKm > 0
+            ? ` | Raio máximo: ${state.store.maxDeliveryKm} km`
+            : '';
+        return `- Taxa de entrega: POR DISTÂNCIA (KM) — ${tiersText}${maxKm}${freeNote}. SEMPRE use a função "calculate_delivery_fee" quando o cliente informar o endereço para obter o valor exato.`;
+      }
+      if (mode === 'bairro') {
+        const rules = (state.store.neighborhoodFees ?? [])
+          .slice(0, 20)
+          .map((r) => `${r.neighborhood}: ${formatCurrencyBRL(r.fee)}`)
+          .join(' | ');
+        return `- Taxa de entrega: POR BAIRRO — ${rules || formatCurrencyBRL(state.store.deliveryFee)} (padrão outros bairros: ${formatCurrencyBRL(state.store.deliveryFee)})${freeNote}. Use "calculate_delivery_fee" para confirmar o frete.`;
+      }
+      return `- Taxa de entrega: Taxa fixa de ${formatCurrencyBRL(state.store.deliveryFee)}${freeNote}.`;
+    })(),
     `- Previsão média: ${state.store.estimatedMinutes} minutos`,
     `- Pagamentos: Pix, Cartão na entrega, Dinheiro e Pagamento Online.`,
     state.store.pixKey?.trim()
@@ -2432,6 +2500,34 @@ export async function generateBrendiBotReply(params: {
               },
             ]
           : []),
+        {
+          type: 'function',
+          function: {
+            name: 'calculate_delivery_fee',
+            description:
+              'Calcula a distância real (em km) e o valor exato da taxa de entrega para um endereço antes de fechar o pedido. SEMPRE chame esta função assim que o cliente informar ou confirmar o endereço de entrega.',
+            parameters: {
+              type: 'object',
+              properties: {
+                address: {
+                  type: 'string',
+                  description:
+                    'Endereço completo informado pelo cliente (rua e número). Se o cliente confirmar o endereço cadastrado no CRM, passe o endereço cadastrado.',
+                },
+                neighborhood: {
+                  type: 'string',
+                  description: 'Bairro do endereço (opcional).',
+                },
+                subtotal: {
+                  type: 'number',
+                  description:
+                    'Subtotal atual dos itens do pedido em reais (usado para verificar frete grátis e calcular o total previsto).',
+                },
+              },
+              required: ['address'],
+            },
+          },
+        },
         ...(state.store.evolution.humanHandoffEnabled !== false
           ? [
               {
@@ -2498,15 +2594,96 @@ export async function generateBrendiBotReply(params: {
           }> = [];
 
           for (const tc of toolCalls) {
-            if (tc.function.name === 'create_whatsapp_order') {
+            if (tc.function.name === 'calculate_delivery_fee') {
+              const feeArgs = JSON.parse(tc.function.arguments || '{}') as {
+                address?: string;
+                neighborhood?: string;
+                subtotal?: number;
+              };
+              const crmForFee = findCustomerByPhone(state.customers, phone);
+              const targetAddr =
+                feeArgs.address?.trim() || crmForFee?.address || '';
+              const targetNeighborhood =
+                feeArgs.neighborhood?.trim() || crmForFee?.neighborhood;
+              const estSubtotal = Math.max(0, Number(feeArgs.subtotal) || 0);
+              const calc = await resolveServerDeliveryQuote({
+                store: state.store,
+                subtotal: estSubtotal,
+                deliveryMode: 'entrega',
+                destinationAddress: targetAddr,
+                neighborhood: targetNeighborhood,
+              });
+              const estimatedTotal = Number(
+                (estSubtotal + calc.quote.deliveryFee).toFixed(2),
+              );
+              toolResults.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: JSON.stringify({
+                  ok: !calc.quote.cityBlocked && !calc.quote.outOfRange,
+                  address: targetAddr,
+                  distanceKm: calc.distanceKm,
+                  deliveryFee: calc.quote.deliveryFee,
+                  formattedDeliveryFee: calc.quote.freeDeliveryApplied
+                    ? 'Frete grátis'
+                    : formatCurrencyBRL(calc.quote.deliveryFee),
+                  freeDeliveryApplied: calc.quote.freeDeliveryApplied,
+                  matchedRuleLabel: calc.quote.matchedRuleLabel,
+                  estimatedMinutes: calc.quote.estimatedMinutes,
+                  outOfRange: calc.quote.outOfRange,
+                  cityBlocked: Boolean(calc.quote.cityBlocked),
+                  cityBlockedReason: calc.quote.cityBlockedReason ?? null,
+                  subtotal: estSubtotal,
+                  formattedSubtotal: formatCurrencyBRL(estSubtotal),
+                  estimatedTotal,
+                  formattedEstimatedTotal: formatCurrencyBRL(estimatedTotal),
+                  warning: calc.apiError ?? null,
+                }),
+              });
+            } else if (tc.function.name === 'create_whatsapp_order') {
               const args = JSON.parse(
                 tc.function.arguments || '{}',
               ) as CreateWhatsappOrderArgs;
+              const crmForOrder = findCustomerByPhone(state.customers, phone);
+              const effectiveMode: DeliveryMode =
+                args.deliveryMode === 'retirada'
+                  ? 'retirada'
+                  : args.deliveryMode === 'salao'
+                    ? 'salao'
+                    : 'entrega';
+              const targetAddr =
+                effectiveMode === 'entrega'
+                  ? args.useSavedAddress && crmForOrder?.address
+                    ? crmForOrder.address
+                    : args.address?.trim() || crmForOrder?.address
+                  : undefined;
+              const targetNeighborhood =
+                effectiveMode === 'entrega'
+                  ? args.neighborhood?.trim() || crmForOrder?.neighborhood
+                  : undefined;
+
+              let resolvedDistanceKm: number | null = null;
+              if (
+                effectiveMode === 'entrega' &&
+                (state.store.deliveryFeeMode ?? 'fixa') === 'distancia' &&
+                targetAddr
+              ) {
+                const distanceRes = await resolveServerDeliveryQuote({
+                  store: state.store,
+                  subtotal: 0,
+                  deliveryMode: 'entrega',
+                  destinationAddress: targetAddr,
+                  neighborhood: targetNeighborhood,
+                });
+                resolvedDistanceKm = distanceRes.distanceKm;
+              }
+
               const result = createOrderFromBot({
                 state,
                 customerPhone: phone,
                 customerName: resolvedCustomerName,
                 args,
+                distanceKm: resolvedDistanceKm,
               });
               if (result.ok && result.order) {
                 createdOrder = result.order;
@@ -2517,10 +2694,29 @@ export async function generateBrendiBotReply(params: {
                   content: JSON.stringify({
                     ok: true,
                     orderNumber: result.order.orderNumber,
+                    subtotal: result.order.subtotal,
+                    formattedSubtotal: formatCurrencyBRL(result.order.subtotal),
+                    deliveryFee: result.order.deliveryFee,
+                    formattedDeliveryFee:
+                      result.order.deliveryMode === 'entrega'
+                        ? result.order.deliveryFee > 0
+                          ? formatCurrencyBRL(result.order.deliveryFee)
+                          : 'Frete grátis'
+                        : 'Sem taxa',
+                    distanceKm: result.order.distanceKm ?? null,
+                    deliveryRuleLabel: result.deliveryRuleLabel ?? null,
+                    discount: result.order.discount,
+                    formattedDiscount:
+                      result.order.discount > 0
+                        ? formatCurrencyBRL(result.order.discount)
+                        : null,
                     total: result.order.total,
+                    formattedTotal: formatCurrencyBRL(result.order.total),
+                    address: result.order.address,
                     deliveryMode: result.order.deliveryMode,
                     paymentMethod: result.order.paymentMethod,
-                    estimatedMinutes: state.store.estimatedMinutes,
+                    estimatedMinutes:
+                      result.estimatedMinutes ?? state.store.estimatedMinutes,
                     pointsEarned: result.pointsEarned ?? 0,
                     newPointsBalance: result.newPointsBalance ?? null,
                     appliedRewardTitle: result.order.loyaltyRewardTitle ?? null,

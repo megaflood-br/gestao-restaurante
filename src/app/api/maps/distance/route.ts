@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore } from '@/lib/server-store';
+import { withTenantHandler } from '@/lib/tenant-request';
 import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
 import {
   detectForeignCityInText,
@@ -56,7 +57,7 @@ async function resolveCityFromCep(
   }
 }
 
-export async function POST(request: NextRequest) {
+export const POST = withTenantHandler(async (request: NextRequest) => {
   try {
     const body = (await request.json()) as DistanceRequestBody;
     const db = getDeliveryStore();
@@ -275,4 +276,4 @@ export async function POST(request: NextRequest) {
       { status: 400 },
     );
   }
-}
+});
