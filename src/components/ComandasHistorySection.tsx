@@ -10,6 +10,7 @@ import {
   Printer,
   Receipt,
   Search,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -49,6 +50,8 @@ interface ComandasHistorySectionProps {
     orderId: string,
     paymentStatus: OrderPaymentStatus,
   ) => Promise<void>;
+  onDeleteOrder?: (orderId: string) => Promise<void>;
+  onDeleteOrders?: (orderIds: string[]) => Promise<void>;
 }
 
 type ComandaTab = 'fechadas' | 'pendentes_pagamento' | 'canceladas' | 'todas';
@@ -83,6 +86,8 @@ export function ComandasHistorySection({
   onUpdateOrderStatus,
   onUpdateOrderPriority,
   onUpdateOrderPaymentStatus,
+  onDeleteOrder,
+  onDeleteOrders,
 }: ComandasHistorySectionProps) {
   const [activeTab, setActiveTab] = useState<ComandaTab>('fechadas');
   const [period, setPeriod] = useState<PeriodPreset>('todos');
@@ -98,6 +103,11 @@ export function ComandasHistorySection({
     'COMANDAS PENDENTES DE PAGAMENTO',
   );
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(
+    null,
+  );
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
 
   const todayKey = useMemo(() => getTodayDateKey(), []);
   const yesterdayKey = useMemo(() => getYesterdayDateKey(), []);
@@ -266,6 +276,40 @@ export function ComandasHistorySection({
     }
   };
 
+  const handleDeleteSingleOrder = async (orderId: string) => {
+    if (!onDeleteOrder) return;
+    setBusyOrderId(orderId);
+    try {
+      await onDeleteOrder(orderId);
+      setSelectedIds((prev) => prev.filter((id) => id !== orderId));
+      if (selectedOrder?.id === orderId) {
+        setSelectedOrder(null);
+      }
+      setConfirmDeleteOrderId(null);
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  const handleDeleteSelectedBatch = async () => {
+    const ids = selectedVisibleOrders.map((o) => o.id);
+    if (ids.length === 0) return;
+    setBatchDeleting(true);
+    try {
+      if (onDeleteOrders) {
+        await onDeleteOrders(ids);
+      } else if (onDeleteOrder) {
+        for (const id of ids) {
+          await onDeleteOrder(id);
+        }
+      }
+      setSelectedIds([]);
+      setConfirmBatchDelete(false);
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
   const handleExportCsv = () => {
     const headers = [
       'Comanda',
@@ -337,19 +381,58 @@ export function ComandasHistorySection({
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {selectedVisibleOrders.length > 0 && (
-            <button
-              type="button"
-              onClick={() =>
-                triggerBatchPrint(
-                  selectedVisibleOrders,
-                  `COMANDAS SELECIONADAS (${selectedVisibleOrders.length})`,
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  triggerBatchPrint(
+                    selectedVisibleOrders,
+                    `COMANDAS SELECIONADAS (${selectedVisibleOrders.length})`,
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Imprimir Selecionadas ({selectedVisibleOrders.length})</span>
+              </button>
+
+              {(onDeleteOrders || onDeleteOrder) && (
+                confirmBatchDelete ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={batchDeleting}
+                      onClick={handleDeleteSelectedBatch}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {batchDeleting
+                          ? 'Excluindo...'
+                          : `Confirmar (${selectedVisibleOrders.length})`}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={batchDeleting}
+                      onClick={() => setConfirmBatchDelete(false)}
+                      className="px-2.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBatchDelete(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 hover:bg-red-100 dark:hover:bg-red-950/70 rounded-lg whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Excluir ({selectedVisibleOrders.length})</span>
+                  </button>
                 )
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Imprimir Selecionadas ({selectedVisibleOrders.length})</span>
-            </button>
+              )}
+            </>
           )}
 
           <button
@@ -744,6 +827,38 @@ export function ComandasHistorySection({
                           >
                             <Printer className="w-4 h-4" />
                           </button>
+
+                          {onDeleteOrder && (
+                            confirmDeleteOrderId === order.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={busyOrderId === order.id}
+                                  onClick={() => handleDeleteSingleOrder(order.id)}
+                                  className="px-2 py-1 text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-md"
+                                >
+                                  Excluir
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteOrderId(null)}
+                                  className="px-1.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-md"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteOrderId(order.id)}
+                                title="Excluir comanda"
+                                aria-label={`Excluir comanda #${order.orderNumber}`}
+                                className="p-1.5 text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -773,6 +888,7 @@ export function ComandasHistorySection({
         onUpdateStatus={onUpdateOrderStatus}
         onUpdatePriority={onUpdateOrderPriority}
         onUpdatePaymentStatus={onUpdateOrderPaymentStatus}
+        onDeleteOrder={onDeleteOrder}
       />
     </div>
   );

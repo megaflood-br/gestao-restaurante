@@ -1166,6 +1166,49 @@ export function DeliveryShell({
     }
   };
 
+  const handleDeleteOrders = async (orderIds: string[]) => {
+    const cleanIds = Array.from(
+      new Set(orderIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    if (cleanIds.length === 0) return;
+
+    try {
+      const res = await authFetch('/api/orders', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: cleanIds }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        deletedIds?: string[];
+        ingredients?: DeliveryStoreState['ingredients'];
+        stockMovements?: DeliveryStoreState['stockMovements'];
+        customers?: DeliveryStoreState['customers'];
+        loyaltyTransactions?: DeliveryStoreState['loyaltyTransactions'];
+        couriers?: DeliveryStoreState['couriers'];
+      };
+      if (!res.ok || !payload.ok) return;
+
+      const confirmedSet = new Set(payload.deletedIds ?? cleanIds);
+      persistState((prev) => ({
+        ...prev,
+        orders: prev.orders.filter((o) => !confirmedSet.has(o.id)),
+        ingredients: payload.ingredients ?? prev.ingredients,
+        stockMovements: payload.stockMovements ?? prev.stockMovements,
+        customers: payload.customers ?? prev.customers,
+        loyaltyTransactions:
+          payload.loyaltyTransactions ?? prev.loyaltyTransactions,
+        couriers: payload.couriers ?? prev.couriers,
+      }));
+    } catch {
+      // Keep server-authoritative state on network error
+    }
+  };
+
+  const handleDeleteOrder = async (orderId: string) => {
+    await handleDeleteOrders([orderId]);
+  };
+
   const realtime = useKitchenRealtime({
     enabled: Boolean(currentUser),
     ordersSnapshot: state.orders,
@@ -1181,6 +1224,14 @@ export function DeliveryShell({
           store: event.evolution
             ? { ...prev.store, evolution: event.evolution }
             : prev.store,
+        }));
+        return;
+      }
+      if (event.type === 'order:deleted' && Array.isArray(event.deletedOrderIds)) {
+        const deletedSet = new Set(event.deletedOrderIds);
+        persistState((prev) => ({
+          ...prev,
+          orders: prev.orders.filter((o) => !deletedSet.has(o.id)),
         }));
         return;
       }
@@ -2651,6 +2702,7 @@ export function DeliveryShell({
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onUpdateOrderPriority={handleUpdateOrderPriority}
               onUpdateOrderPaymentStatus={handleUpdateOrderPaymentStatus}
+              onDeleteOrder={handleDeleteOrder}
             />
           ) : effectiveModule === 'comandas' ? (
             <ComandasHistorySection
@@ -2658,6 +2710,8 @@ export function DeliveryShell({
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onUpdateOrderPriority={handleUpdateOrderPriority}
               onUpdateOrderPaymentStatus={handleUpdateOrderPaymentStatus}
+              onDeleteOrder={handleDeleteOrder}
+              onDeleteOrders={handleDeleteOrders}
             />
           ) : effectiveModule === 'atendimento' ? (
             <WhatsappEvolutionSection
@@ -2687,6 +2741,7 @@ export function DeliveryShell({
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onUpdateOrderPriority={handleUpdateOrderPriority}
               onUpdateOrderPaymentStatus={handleUpdateOrderPaymentStatus}
+              onDeleteOrder={handleDeleteOrder}
             />
           ) : effectiveModule === 'entregadores' ? (
             <CouriersReportsSection
@@ -2922,6 +2977,7 @@ export function DeliveryShell({
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onUpdateOrderPriority={handleUpdateOrderPriority}
               onUpdateOrderPaymentStatus={handleUpdateOrderPaymentStatus}
+              onDeleteOrder={handleDeleteOrder}
             />
           )}
         </main>

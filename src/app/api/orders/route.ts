@@ -13,6 +13,7 @@ import {
 import {
   computeRewardDiscountOnOrder,
   findCustomerByPhone,
+  getCustomerOrders,
   isRecurringBillingCustomer,
   upsertCustomerAndAwardOrderPoints,
 } from '@/lib/crm-engine';
@@ -874,7 +875,205 @@ async function handlePATCH(request: NextRequest) {
   }
 }
 
+async function handleDELETE(request: NextRequest) {
+  try {
+    const { user } = authenticateRequest(request);
+    if (!user) {
+      return NextResponse.json(
+        { ok: false, error: 'Sessão expirada. Faça login para excluir comandas.' },
+        { status: 401 },
+      );
+    }
+
+    const allowedModules = getRolePolicy(user.role).allowedModules;
+    if (
+      !allowedModules.includes('pedidos') &&
+      !allowedModules.includes('comandas')
+    ) {
+      return NextResponse.json(
+        { ok: false, error: 'Sem permissão para excluir comandas.' },
+        { status: 403 },
+      );
+    }
+
+    const { searchParams } = new URL(request.url);
+    const queryId = searchParams.get('id')?.trim();
+    let rawIds: string[] = [];
+
+    if (queryId) {
+      rawIds = [queryId];
+    } else {
+      const body = (await request.json().catch(() => ({}))) as {
+        id?: unknown;
+        ids?: unknown;
+      };
+      if (Array.isArray(body.ids)) {
+        rawIds = body.ids.filter(
+          (item): item is string =>
+            typeof item === 'string' && item.trim().length > 0 && item.length <= 120,
+        );
+      } else if (
+        typeof body.id === 'string' &&
+        body.id.trim().length > 0 &&
+        body.id.length <= 120
+      ) {
+        rawIds = [body.id.trim()];
+      }
+    }
+
+    const targetIds = Array.from(new Set(rawIds.map((id) => id.trim()))).slice(0, 200);
+    if (targetIds.length === 0) {
+      return NextResponse.json(
+        { ok: false, error: 'Informe ao menos uma comanda válida para excluir.' },
+        { status: 400 },
+      );
+    }
+
+    const db = getDeliveryStore();
+    const targetSet = new Set(targetIds);
+    const ordersToDelete = db.orders.filter((o) => targetSet.has(o.id));
+    if (ordersToDelete.length === 0) {
+      return NextResponse.json(
+        { ok: false, error: 'Comanda não encontrada.' },
+        { status: 404 },
+      );
+    }
+
+    const now = new Date().toISOString();
+    const deletedIds = ordersToDelete.map((o) => o.id);
+    const deletedSet = new Set(deletedIds);
+    const affectedCourierIds = new Set<string>();
+    const affectedCustomerIds = new Set<string>();
+    const reversedPointsByCustomer = new Map<string, number>();
+
+    for (const order of ordersToDelete) {
+      if (order.stockDeducted && order.status !== 'cancelado') {
+        const reversal = reverseOrderStockDeduction({
+          order,
+          ingredients: db.ingredients,
+          stockMovements: db.stockMovements,
+          nowIso: now,
+        });
+        if (reversal.reversed) {
+          db.ingredients = reversal.ingredients;
+          db.stockMovements = [...reversal.newMovements, ...db.stockMovements];
+        }
+      }
+
+      if (order.courierId) {
+        affectedCourierIds.add(order.courierId);
+      }
+
+      const matchedCust =
+        (order.customerId
+          ? db.customers.find((c) => c.id === order.customerId)
+          : undefined) ||
+        (order.customerPhone
+          ? findCustomerByPhone(db.customers, order.customerPhone)
+          : undefined);
+      if (matchedCust) {
+        affectedCustomerIds.add(matchedCust.id);
+        if (order.loyaltyPointsEarned && order.loyaltyPointsEarned > 0) {
+          reversedPointsByCustomer.set(
+            matchedCust.id,
+            (reversedPointsByCustomer.get(matchedCust.id) ?? 0) +
+              order.loyaltyPointsEarned,
+          );
+        }
+      }
+    }
+
+    const deletedOrderNumbersSet = new Set(
+      ordersToDelete.map((o) => o.orderNumber),
+    );
+
+    // Remove the deleted orders from store
+    db.orders = db.orders.filter((o) => !deletedSet.has(o.id));
+
+    // Remove linked loyalty transactions for deleted orders
+    db.loyaltyTransactions = db.loyaltyTransactions.filter(
+      (tx) =>
+        tx.orderNumber === undefined ||
+        !deletedOrderNumbersSet.has(tx.orderNumber),
+    );
+
+    // Recompute affected CRM customer stats from remaining orders
+    if (affectedCustomerIds.size > 0) {
+      db.customers = db.customers.map((customer) => {
+        if (!affectedCustomerIds.has(customer.id)) return customer;
+        const remainingOrders = getCustomerOrders(
+          db.orders,
+          customer,
+          customer.phone,
+        ).filter((o) => o.status !== 'cancelado');
+
+        const recomputedCount = remainingOrders.length;
+        const recomputedSpent = Number(
+          remainingOrders.reduce((sum, o) => sum + o.total, 0).toFixed(2),
+        );
+        const latestOrder = remainingOrders[0];
+        const pointsToDeduct = reversedPointsByCustomer.get(customer.id) ?? 0;
+
+        return {
+          ...customer,
+          ordersCount: recomputedCount,
+          totalSpent: recomputedSpent,
+          lastOrderAt: latestOrder?.createdAt,
+          pointsBalance: Math.max(0, customer.pointsBalance - pointsToDeduct),
+          totalPointsEarned: Math.max(
+            0,
+            customer.totalPointsEarned - pointsToDeduct,
+          ),
+          updatedAt: now,
+        };
+      });
+    }
+
+    // Free couriers that no longer have active 'entrega' orders
+    if (affectedCourierIds.size > 0) {
+      for (const courier of db.couriers) {
+        if (!affectedCourierIds.has(courier.id) || courier.status !== 'em_rota') {
+          continue;
+        }
+        const stillHasRoute = db.orders.some(
+          (o) => o.courierId === courier.id && o.status === 'entrega',
+        );
+        if (!stillHasRoute) {
+          courier.status = 'disponivel';
+        }
+      }
+    }
+
+    persistDeliveryStore();
+
+    const activePriorityOrders = getActivePriorityOrders(db.orders);
+    broadcastOrderEvent({
+      id: `evt-del-${deletedIds[0]}-${Date.now()}`,
+      type: 'order:deleted',
+      timestamp: now,
+      deletedOrderIds: deletedIds,
+      activePriorityOrders,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      deletedIds,
+      ingredients: db.ingredients,
+      stockMovements: db.stockMovements,
+      customers: db.customers,
+      loyaltyTransactions: db.loyaltyTransactions,
+      couriers: db.couriers,
+    });
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: 'Erro ao excluir comanda.' },
+      { status: 400 },
+    );
+  }
+}
+
 export const GET = withTenantHandler(handleGET);
 export const POST = withTenantHandler(handlePOST);
 export const PATCH = withTenantHandler(handlePATCH);
+export const DELETE = withTenantHandler(handleDELETE);
 

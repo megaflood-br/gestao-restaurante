@@ -11,6 +11,7 @@ export type OrderRealtimeEventType =
   | 'order:created'
   | 'order:priority_alert'
   | 'order:updated'
+  | 'order:deleted'
   | 'courier:location'
   | 'whatsapp:message';
 
@@ -19,6 +20,7 @@ export interface OrderRealtimeEvent {
   type: OrderRealtimeEventType;
   timestamp: string;
   order?: Order;
+  deletedOrderIds?: string[];
   activePriorityOrders?: Order[];
   courierLocation?: CourierLiveLocation;
   activeCourierLocations?: CourierLiveLocation[];

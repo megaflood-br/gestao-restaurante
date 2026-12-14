@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Printer, X, Bike, Flame, CheckCircle2, Clock } from 'lucide-react';
+import { Printer, X, Bike, Flame, CheckCircle2, Clock, Trash2 } from 'lucide-react';
 import {
   formatCurrencyBRL,
   formatDateTimeBR,
@@ -41,6 +41,7 @@ interface OrderDetailDrawerProps {
     orderId: string,
     paymentStatus: OrderPaymentStatus,
   ) => Promise<void> | void;
+  onDeleteOrder?: (orderId: string) => Promise<void> | void;
 }
 
 export function OrderDetailDrawer({
@@ -51,9 +52,12 @@ export function OrderDetailDrawer({
   onUpdateStatus,
   onUpdatePriority,
   onUpdatePaymentStatus,
+  onDeleteOrder,
 }: OrderDetailDrawerProps) {
   const [selectedCourierId, setSelectedCourierId] = useState('');
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [confirmFinalize, setConfirmFinalize] = useState(false);
   const [updatingPriority, setUpdatingPriority] = useState(false);
   const [updatingPayment, setUpdatingPayment] = useState(false);
@@ -67,6 +71,8 @@ export function OrderDetailDrawer({
           '',
       );
       setConfirmCancel(false);
+      setConfirmDelete(false);
+      setDeleting(false);
       setConfirmFinalize(false);
     }
   }, [order, couriers]);
@@ -446,53 +452,27 @@ export function OrderDetailDrawer({
         </div>
 
         {/* Footer Actions */}
-        {order.status !== 'finalizado' && order.status !== 'cancelado' && (
-          <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between gap-3">
-            {confirmCancel ? (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onUpdateStatus(order.id, 'cancelado');
-                    onClose();
-                  }}
-                  className="px-3 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
-                >
-                  Confirmar Cancelamento
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmCancel(false)}
-                  className="px-2 py-2 text-xs text-slate-500 hover:underline"
-                >
-                  Voltar
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmCancel(true)}
-                className="px-3 py-2 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg"
-              >
-                Cancelar Pedido
-              </button>
-            )}
-
-            {effectiveNextStatus && (
-              effectiveNextStatus === 'finalizado' && order.status === 'entrega' ? (
-                confirmFinalize ? (
+        {(order.status !== 'finalizado' && order.status !== 'cancelado') ||
+        onDeleteOrder ? (
+          <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {order.status !== 'finalizado' && order.status !== 'cancelado' && (
+                confirmCancel ? (
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={handleAdvance}
-                      className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap"
+                      onClick={async () => {
+                        await onUpdateStatus(order.id, 'cancelado');
+                        onClose();
+                      }}
+                      className="px-3 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
                     >
-                      Confirmar Entregue?
+                      Confirmar Cancelamento
                     </button>
                     <button
                       type="button"
-                      onClick={() => setConfirmFinalize(false)}
-                      className="px-2.5 py-2 text-xs text-slate-600 dark:text-slate-300 hover:underline"
+                      onClick={() => setConfirmCancel(false)}
+                      className="px-2 py-2 text-xs text-slate-500 hover:underline"
                     >
                       Voltar
                     </button>
@@ -500,24 +480,103 @@ export function OrderDetailDrawer({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setConfirmFinalize(true)}
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      setConfirmCancel(true);
+                    }}
+                    className="px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-lg"
+                  >
+                    Cancelar Pedido
+                  </button>
+                )
+              )}
+
+              {onDeleteOrder && (
+                confirmDelete ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={async () => {
+                        setDeleting(true);
+                        await onDeleteOrder(order.id);
+                        setDeleting(false);
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {deleting ? 'Excluindo...' : 'Confirmar Exclusão'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-2 py-2 text-xs text-slate-500 hover:underline"
+                    >
+                      Voltar
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmCancel(false);
+                      setConfirmDelete(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Excluir Comanda</span>
+                  </button>
+                )
+              )}
+            </div>
+
+            {order.status !== 'finalizado' &&
+              order.status !== 'cancelado' &&
+              effectiveNextStatus && (
+                effectiveNextStatus === 'finalizado' && order.status === 'entrega' ? (
+                  confirmFinalize ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleAdvance}
+                        className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap"
+                      >
+                        Confirmar Entregue?
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmFinalize(false)}
+                        className="px-2.5 py-2 text-xs text-slate-600 dark:text-slate-300 hover:underline"
+                      >
+                        Voltar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmFinalize(true)}
+                      className="px-4 py-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg whitespace-nowrap"
+                    >
+                      {effectiveNextLabel}
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleAdvance}
                     className="px-4 py-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg whitespace-nowrap"
                   >
                     {effectiveNextLabel}
                   </button>
                 )
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleAdvance}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg whitespace-nowrap"
-                >
-                  {effectiveNextLabel}
-                </button>
-              )
-            )}
+              )}
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

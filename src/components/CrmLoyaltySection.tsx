@@ -101,6 +101,7 @@ interface CrmLoyaltySectionProps {
     orderId: string,
     paymentStatus: OrderPaymentStatus,
   ) => Promise<void>;
+  onDeleteOrder?: (orderId: string) => Promise<void>;
 }
 
 type CrmTab = 'clientes' | 'promocoes' | 'premios';
@@ -127,6 +128,7 @@ export function CrmLoyaltySection({
   onUpdateOrderStatus,
   onUpdateOrderPriority,
   onUpdateOrderPaymentStatus,
+  onDeleteOrder,
 }: CrmLoyaltySectionProps) {
   const customers = state.customers ?? [];
   const loyaltyConfig = state.loyaltyConfig;
@@ -146,6 +148,9 @@ export function CrmLoyaltySection({
   const [printTitle, setPrintTitle] = useState('COMANDAS PENDENTES DE PAGAMENTO');
   const [feedback, setFeedback] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(
+    null,
+  );
 
   // Customer modal/form state
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
@@ -1485,6 +1490,52 @@ export function CrmLoyaltySection({
                                 >
                                   <Printer className="w-3.5 h-3.5" />
                                 </button>
+                                {onDeleteOrder && (
+                                  confirmDeleteOrderId === order.id ? (
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={busyId !== null}
+                                        onClick={async () => {
+                                          setBusyId(`del-${order.id}`);
+                                          try {
+                                            await onDeleteOrder(order.id);
+                                            setConfirmDeleteOrderId(null);
+                                            setFeedback(
+                                              `Comanda #${order.orderNumber} excluída.`,
+                                            );
+                                          } finally {
+                                            setBusyId(null);
+                                          }
+                                        }}
+                                        className="px-2 py-1 text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-md"
+                                      >
+                                        Excluir
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmDeleteOrderId(null)
+                                        }
+                                        className="px-1.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-md"
+                                      >
+                                        Não
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setConfirmDeleteOrderId(order.id)
+                                      }
+                                      aria-label={`Excluir comanda #${order.orderNumber}`}
+                                      title="Excluir comanda"
+                                      className="p-1.5 text-slate-500 hover:text-red-600 dark:hover:text-red-400 bg-slate-100 dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )
+                                )}
                               </div>
                             </div>
                           </div>
@@ -2321,6 +2372,7 @@ export function CrmLoyaltySection({
         }
         onUpdatePriority={onUpdateOrderPriority}
         onUpdatePaymentStatus={onUpdateOrderPaymentStatus}
+        onDeleteOrder={onDeleteOrder}
       />
     </div>
   );

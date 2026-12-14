@@ -212,6 +212,10 @@ export function useKitchenRealtime(options: UseKitchenRealtimeOptions = {}) {
             prev.filter((id) => id !== parsed.order!.id),
           );
         }
+        if (Array.isArray(parsed.deletedOrderIds) && parsed.deletedOrderIds.length > 0) {
+          const removed = new Set(parsed.deletedOrderIds);
+          setFreshAlertIds((prev) => prev.filter((id) => !removed.has(id)));
+        }
 
         onOrderEventRef.current?.(parsed);
       } catch {
@@ -242,6 +246,7 @@ export function useKitchenRealtime(options: UseKitchenRealtimeOptions = {}) {
     es.addEventListener('order:priority_alert', handlePriorityAlert as EventListener);
     es.addEventListener('order:created', handleOrderLifecycle as EventListener);
     es.addEventListener('order:updated', handleOrderLifecycle as EventListener);
+    es.addEventListener('order:deleted', handleOrderLifecycle as EventListener);
     es.addEventListener('whatsapp:message', handleWhatsappMessage as EventListener);
 
     return () => {
@@ -252,6 +257,7 @@ export function useKitchenRealtime(options: UseKitchenRealtimeOptions = {}) {
       );
       es.removeEventListener('order:created', handleOrderLifecycle as EventListener);
       es.removeEventListener('order:updated', handleOrderLifecycle as EventListener);
+      es.removeEventListener('order:deleted', handleOrderLifecycle as EventListener);
       es.removeEventListener(
         'whatsapp:message',
         handleWhatsappMessage as EventListener,

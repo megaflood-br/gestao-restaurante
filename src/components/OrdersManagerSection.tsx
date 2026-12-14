@@ -55,6 +55,7 @@ interface OrdersManagerSectionProps {
     orderId: string,
     paymentStatus: OrderPaymentStatus,
   ) => Promise<void>;
+  onDeleteOrder?: (orderId: string) => Promise<void>;
 }
 
 const KANBAN_COLUMNS: Array<{ status: OrderStatus; title: string }> = [
@@ -97,6 +98,7 @@ export function OrdersManagerSection({
   onUpdateOrderStatus,
   onUpdateOrderPriority,
   onUpdateOrderPaymentStatus,
+  onDeleteOrder,
 }: OrdersManagerSectionProps) {
   const [viewMode, setViewMode] = useState<'kanban' | 'lista'>('kanban');
   const [search, setSearch] = useState('');
@@ -812,6 +814,7 @@ export function OrdersManagerSection({
         onUpdateStatus={onUpdateOrderStatus}
         onUpdatePriority={onUpdateOrderPriority}
         onUpdatePaymentStatus={onUpdateOrderPaymentStatus}
+        onDeleteOrder={onDeleteOrder}
       />
     </div>
   );
