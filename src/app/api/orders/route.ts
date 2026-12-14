@@ -15,7 +15,10 @@ import {
   findCustomerByPhone,
   upsertCustomerAndAwardOrderPoints,
 } from '@/lib/crm-engine';
-import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
+import {
+  calculateDeliveryQuote,
+  getAcceptedPaymentMethods,
+} from '@/lib/delivery-pricing';
 import {
   detectForeignCityInText,
   isSameCity,
@@ -213,6 +216,18 @@ async function handlePOST(request: NextRequest) {
     }
 
     if (!isRetroactive && !isInHouseChannel) {
+      const acceptedMethods = getAcceptedPaymentMethods(db.store);
+      if (!acceptedMethods.includes(body.paymentMethod)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'A forma de pagamento escolhida não está habilitada nesta loja.',
+          },
+          { status: 400 },
+        );
+      }
+
       for (const orderItem of body.items) {
         const menuMatch = db.menuItems.find((m) => m.id === orderItem.menuItemId);
         if (menuMatch && !isMenuItemAvailableOnDay(menuMatch, availability.currentDayIndex)) {

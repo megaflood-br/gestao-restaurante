@@ -1,7 +1,9 @@
-import { formatCurrencyBRL, ORDER_STATUS_META } from '@/lib/formatters';
+import { formatCurrencyBRL, ORDER_STATUS_META, PAYMENT_METHOD_LABEL } from '@/lib/formatters';
 import { parseStoreLocation } from '@/lib/brazil-cities';
 import {
   calculateDeliveryQuote,
+  computeOrderEstimatedMinutes,
+  getAcceptedPaymentMethods,
   sortDistanceTiers,
 } from '@/lib/delivery-pricing';
 import { resolveServerDeliveryQuote } from '@/lib/delivery-distance-server';
@@ -480,6 +482,8 @@ function createOrderFromBot(params: {
   pointsEarned?: number;
   newPointsBalance?: number;
   deliveryRuleLabel?: string;
+  prepMinutes?: number;
+  deliveryMinutes?: number;
   estimatedMinutes?: number;
   error?: string;
 } {
@@ -500,6 +504,7 @@ function createOrderFromBot(params: {
   const resolvedName = crmCustomer?.name || customerName.trim() || 'Cliente WhatsApp';
 
   const orderItems: OrderItem[] = [];
+  const itemsPrepMinutes: number[] = [];
   const offDayRejectedNames: string[] = [];
   const missingVariations: string[] = [];
   for (const reqItem of args.items) {
@@ -551,6 +556,9 @@ function createOrderFromBot(params: {
     const qty = Math.max(1, Math.round(reqItem.quantity || 1));
     const addonsSum = resolvedAddons.reduce((sum, a) => sum + a.price, 0);
     const unitPrice = Number((basePrice + addonsSum).toFixed(2));
+    if (typeof found.prepMinutes === 'number' && found.prepMinutes > 0) {
+      itemsPrepMinutes.push(found.prepMinutes);
+    }
     orderItems.push({
       id: `wa-item-${Date.now()}-${orderItems.length + 1}`,
       menuItemId: found.id,
@@ -644,7 +652,29 @@ function createOrderFromBot(params: {
       error: `Este endereço ficou fora da nossa área máxima de entrega (${botDeliveryQuote.matchedRuleLabel}). Podemos fazer para retirada no balcão ou almoço no salão.`,
     };
   }
+  const acceptedPayments = getAcceptedPaymentMethods(state.store);
+  const chosenPayment: PaymentMethod =
+    args.paymentMethod && acceptedPayments.includes(args.paymentMethod)
+      ? args.paymentMethod
+      : acceptedPayments[0];
+  if (args.paymentMethod && !acceptedPayments.includes(args.paymentMethod)) {
+    const acceptedLabels = acceptedPayments
+      .map((m) => PAYMENT_METHOD_LABEL[m] ?? m)
+      .join(', ');
+    return {
+      ok: false,
+      stockMovements: [],
+      error: `Não aceitamos ${PAYMENT_METHOD_LABEL[args.paymentMethod] ?? args.paymentMethod} no momento. Formas aceitas: ${acceptedLabels}.`,
+    };
+  }
   let deliveryFee = botDeliveryQuote.deliveryFee;
+
+  const etaBreakdown = computeOrderEstimatedMinutes({
+    itemsPrepMinutes,
+    deliveryMode,
+    deliveryTravelMinutes: botDeliveryQuote.estimatedMinutes,
+    storeDefaultMinutes: state.store.estimatedMinutes,
+  });
 
   let appliedRewardId: string | undefined;
   let appliedRewardTitle: string | undefined;
@@ -722,7 +752,7 @@ function createOrderFromBot(params: {
     complement: crmCustomer?.complement,
     deliveryMode,
     tableNumber: cleanTableNumber,
-    paymentMethod: args.paymentMethod || 'pix',
+    paymentMethod: chosenPayment,
     changeFor: args.changeFor,
     couponCode: appliedCoupon,
     loyaltyRewardId: appliedRewardId,
@@ -788,7 +818,9 @@ function createOrderFromBot(params: {
     pointsEarned: crmResult.pointsEarned,
     newPointsBalance: crmResult.customer?.pointsBalance,
     deliveryRuleLabel: botDeliveryQuote.matchedRuleLabel,
-    estimatedMinutes: botDeliveryQuote.estimatedMinutes,
+    prepMinutes: etaBreakdown.prepMinutes,
+    deliveryMinutes: etaBreakdown.deliveryMinutes,
+    estimatedMinutes: etaBreakdown.totalEstimatedMinutes,
   };
 }
 
@@ -974,7 +1006,7 @@ function buildStoreContextPrompt(
     `6. Se o cliente tiver prêmios disponíveis para resgate ou perguntar sobre pontos/fidelidade/promoções, informe o saldo atual e ofereça os prêmios compatíveis. Se ele aceitar resgatar um prêmio no pedido, envie o loyaltyRewardId na chamada da função.`,
     `7. Nunca invente pratos, tamanhos, preços ou promoções que não estejam nos dados abaixo. Ao mostrar o cardápio, inclua os tamanhos/opções disponíveis de cada prato com seus preços.`,
     evo.allowAiOrderCreation !== false
-      ? `8. Assim que o cliente informar ou confirmar o endereço de entrega, SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado e o subtotal dos itens para obter a distância real (em km) e o valor exato do frete, e INFORME esse valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/opções), entrega/retirada e pagamento (pix, cartao_entrega, dinheiro ou pagamento_online), chame "create_whatsapp_order" preenchendo "selectedAddons" e o endereço exato escolhido (use "useSavedAddress": false quando o cliente informar um novo endereço!). Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis) e o total final exato (formattedTotal) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
+      ? `8. Assim que o cliente informar ou confirmar o endereço de entrega, SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado, o subtotal dos itens e os IDs/nomes dos pratos escolhidos para obter a distância real (em km), o valor exato do frete e o tempo total (preparo + entrega), e INFORME o valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/opções), entrega/retirada e pagamento (ACEITE APENAS as formas de pagamento habilitadas da loja abaixo!), chame "create_whatsapp_order" preenchendo "selectedAddons" e o endereço exato escolhido (use "useSavedAddress": false quando o cliente informar um novo endereço!). Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis), o total final exato (formattedTotal) e o tempo total estimado (estimatedMinutes, que já soma o preparo + entrega) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
       : appUrl
         ? `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`
         : `8. Quando o cliente quiser finalizar um pedido, anote os itens, tamanho/opções, endereço e forma de pagamento para encaminhar à equipe.`,
@@ -1028,7 +1060,7 @@ function buildStoreContextPrompt(
                 .map(
                   (t) =>
                     `até ${t.maxKm} km: ${formatCurrencyBRL(t.fee)}${
-                      t.estimatedMinutes ? ` (~${t.estimatedMinutes} min)` : ''
+                      t.estimatedMinutes ? ` (~${t.estimatedMinutes} min de entrega)` : ''
                     }`,
                 )
                 .join(' | ')
@@ -1038,7 +1070,7 @@ function buildStoreContextPrompt(
           state.store.maxDeliveryKm > 0
             ? ` | Raio máximo: ${state.store.maxDeliveryKm} km`
             : '';
-        return `- Taxa de entrega: POR DISTÂNCIA (KM) — ${tiersText}${maxKm}${freeNote}. SEMPRE use a função "calculate_delivery_fee" quando o cliente informar o endereço para obter o valor exato.`;
+        return `- Taxa de entrega: POR DISTÂNCIA (KM) — ${tiersText}${maxKm}${freeNote}. SEMPRE use a função "calculate_delivery_fee" quando o cliente informar o endereço para obter o valor exato e o tempo total (preparo do prato + deslocamento).`;
       }
       if (mode === 'bairro') {
         const rules = (state.store.neighborhoodFees ?? [])
@@ -1049,8 +1081,12 @@ function buildStoreContextPrompt(
       }
       return `- Taxa de entrega: Taxa fixa de ${formatCurrencyBRL(state.store.deliveryFee)}${freeNote}.`;
     })(),
-    `- Previsão média: ${state.store.estimatedMinutes} minutos`,
-    `- Pagamentos: Pix, Cartão na entrega, Dinheiro e Pagamento Online.`,
+    `- Tempo médio de preparo/entrega base: ${state.store.estimatedMinutes} minutos (para entregas, o tempo total informado ao cliente deve ser sempre o tempo de preparo do prato + tempo de deslocamento retornados pela ferramenta).`,
+    (() => {
+      const accepted = getAcceptedPaymentMethods(state.store);
+      const labels = accepted.map((m) => PAYMENT_METHOD_LABEL[m] ?? m).join(', ');
+      return `- Formas de pagamento ACEITAS nesta loja (ofereça e aceite EXCLUSIVAMENTE estas, NUNCA mencione outras): ${labels}.`;
+    })(),
     state.store.pixKey?.trim()
       ? `- Dados Pix cadastrados da loja (SEMPRE informe exatamente estes dados quando o cliente pedir a chave Pix ou escolher pagar via Pix — nunca invente outra chave): Chave${
           state.store.pixKeyType
@@ -2478,12 +2514,7 @@ export async function generateBrendiBotReply(params: {
                       },
                       paymentMethod: {
                         type: 'string',
-                        enum: [
-                          'pix',
-                          'cartao_entrega',
-                          'dinheiro',
-                          'pagamento_online',
-                        ],
+                        enum: getAcceptedPaymentMethods(state.store),
                       },
                       changeFor: { type: 'number' },
                       couponCode: { type: 'string' },
@@ -2505,7 +2536,7 @@ export async function generateBrendiBotReply(params: {
           function: {
             name: 'calculate_delivery_fee',
             description:
-              'Calcula a distância real (em km) e o valor exato da taxa de entrega para um endereço antes de fechar o pedido. SEMPRE chame esta função assim que o cliente informar ou confirmar o endereço de entrega.',
+              'Calcula a distância real (em km), o valor exato da taxa de entrega e o tempo total (preparo dos pratos + deslocamento) para um endereço antes de fechar o pedido. SEMPRE chame esta função assim que o cliente informar ou confirmar o endereço de entrega.',
             parameters: {
               type: 'object',
               properties: {
@@ -2522,6 +2553,12 @@ export async function generateBrendiBotReply(params: {
                   type: 'number',
                   description:
                     'Subtotal atual dos itens do pedido em reais (usado para verificar frete grátis e calcular o total previsto).',
+                },
+                menuItemIds: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description:
+                    'IDs ou nomes dos pratos que o cliente escolheu (usado para somar o tempo de preparo dos pratos ao tempo de entrega).',
                 },
               },
               required: ['address'],
@@ -2599,6 +2636,7 @@ export async function generateBrendiBotReply(params: {
                 address?: string;
                 neighborhood?: string;
                 subtotal?: number;
+                menuItemIds?: string[];
               };
               const crmForFee = findCustomerByPhone(state.customers, phone);
               const targetAddr =
@@ -2612,6 +2650,24 @@ export async function generateBrendiBotReply(params: {
                 deliveryMode: 'entrega',
                 destinationAddress: targetAddr,
                 neighborhood: targetNeighborhood,
+              });
+              const matchedPrepTimes = (feeArgs.menuItemIds ?? [])
+                .map((idOrName) =>
+                  state.menuItems.find(
+                    (m) =>
+                      m.id === idOrName ||
+                      normalizeForMatch(m.name).includes(
+                        normalizeForMatch(idOrName),
+                      ),
+                  ),
+                )
+                .filter((m): m is MenuItem => Boolean(m && m.prepMinutes > 0))
+                .map((m) => m.prepMinutes);
+              const eta = computeOrderEstimatedMinutes({
+                itemsPrepMinutes: matchedPrepTimes,
+                deliveryMode: 'entrega',
+                deliveryTravelMinutes: calc.quote.estimatedMinutes,
+                storeDefaultMinutes: state.store.estimatedMinutes,
               });
               const estimatedTotal = Number(
                 (estSubtotal + calc.quote.deliveryFee).toFixed(2),
@@ -2629,7 +2685,9 @@ export async function generateBrendiBotReply(params: {
                     : formatCurrencyBRL(calc.quote.deliveryFee),
                   freeDeliveryApplied: calc.quote.freeDeliveryApplied,
                   matchedRuleLabel: calc.quote.matchedRuleLabel,
-                  estimatedMinutes: calc.quote.estimatedMinutes,
+                  prepMinutes: eta.prepMinutes,
+                  deliveryMinutes: eta.deliveryMinutes,
+                  estimatedMinutes: eta.totalEstimatedMinutes,
                   outOfRange: calc.quote.outOfRange,
                   cityBlocked: Boolean(calc.quote.cityBlocked),
                   cityBlockedReason: calc.quote.cityBlockedReason ?? null,
@@ -2715,6 +2773,8 @@ export async function generateBrendiBotReply(params: {
                     address: result.order.address,
                     deliveryMode: result.order.deliveryMode,
                     paymentMethod: result.order.paymentMethod,
+                    prepMinutes: result.prepMinutes ?? null,
+                    deliveryMinutes: result.deliveryMinutes ?? null,
                     estimatedMinutes:
                       result.estimatedMinutes ?? state.store.estimatedMinutes,
                     pointsEarned: result.pointsEarned ?? 0,

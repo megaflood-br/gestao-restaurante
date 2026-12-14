@@ -8,7 +8,8 @@ import {
 } from '@/lib/server-store';
 import { getRolePolicy, requireAuth } from '@/lib/auth-server';
 import { withTenantHandler } from '@/lib/tenant-request';
-import type { StoreSettings } from '@/types/delivery';
+import { ALL_PAYMENT_METHODS } from '@/lib/delivery-pricing';
+import type { PaymentMethod, StoreSettings } from '@/types/delivery';
 
 async function handleGET() {
   return NextResponse.json(getDeliveryStore());
@@ -115,6 +116,36 @@ async function handlePATCH(request: NextRequest) {
           typeof body.updates.pixInstructions === 'string'
             ? body.updates.pixInstructions.trim().slice(0, 240) || undefined
             : undefined;
+      }
+
+      if ('acceptedPaymentMethods' in body.updates) {
+        const rawMethods = body.updates.acceptedPaymentMethods;
+        if (!Array.isArray(rawMethods)) {
+          return NextResponse.json(
+            { ok: false, error: 'Lista de formas de pagamento inválida.' },
+            { status: 400 },
+          );
+        }
+        const cleanedMethods: PaymentMethod[] = [];
+        for (const m of rawMethods) {
+          if (
+            typeof m === 'string' &&
+            (ALL_PAYMENT_METHODS as readonly string[]).includes(m) &&
+            !cleanedMethods.includes(m as PaymentMethod)
+          ) {
+            cleanedMethods.push(m as PaymentMethod);
+          }
+        }
+        if (cleanedMethods.length === 0) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: 'Selecione pelo menos uma forma de pagamento aceita.',
+            },
+            { status: 400 },
+          );
+        }
+        sanitizedPixUpdates.acceptedPaymentMethods = cleanedMethods;
       }
 
       db.store = {

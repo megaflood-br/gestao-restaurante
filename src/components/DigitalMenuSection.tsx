@@ -562,6 +562,7 @@ export function DigitalMenuSection({
         onClearCart={() => setCart([])}
         store={state.store}
         coupons={state.coupons}
+        menuItems={state.menuItems}
         onOrderCreated={onOrderCreated}
       />
     </div>

@@ -161,6 +161,7 @@ export interface StoreSettings {
   maxDeliveryKm?: number;
   freeDeliveryMin: number;
   estimatedMinutes: number;
+  acceptedPaymentMethods?: PaymentMethod[];
   pixKeyType?: StorePixKeyType;
   pixKey?: string;
   pixRecipientName?: string;

@@ -20,7 +20,11 @@ import {
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
-import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
+import {
+  calculateDeliveryQuote,
+  computeOrderEstimatedMinutes,
+  getAcceptedPaymentMethods,
+} from '@/lib/delivery-pricing';
 import {
   getCuratedNeighborhoodsForCity,
   isLegacySaoPauloSeedNeighborhoods,
@@ -34,6 +38,7 @@ import type {
   DeliveryMode,
   LoyaltyReward,
   LoyaltyTransaction,
+  MenuItem,
   Order,
   OrderItem,
   PaymentMethod,
@@ -62,6 +67,7 @@ interface CartCheckoutDrawerProps {
   onClearCart: () => void;
   store: StoreSettings;
   coupons: Coupon[];
+  menuItems?: MenuItem[];
   onOrderCreated: (order: Order, sideEffects?: OrderCreatedSideEffects) => void;
 }
 
@@ -149,6 +155,7 @@ export function CartCheckoutDrawer({
   onClearCart,
   store,
   coupons,
+  menuItems,
   onOrderCreated,
 }: CartCheckoutDrawerProps) {
   const [step, setStep] = useState<'cart' | 'checkout' | 'confirmed'>('cart');
@@ -207,7 +214,19 @@ export function CartCheckoutDrawer({
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
   const [couponError, setCouponError] = useState('');
 
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('pix');
+  const acceptedPaymentMethods = useMemo(
+    () => getAcceptedPaymentMethods(store),
+    [store],
+  );
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    () => getAcceptedPaymentMethods(store)[0] ?? 'pix',
+  );
+  useEffect(() => {
+    if (!acceptedPaymentMethods.includes(paymentMethod)) {
+      setPaymentMethod(acceptedPaymentMethods[0] ?? 'pix');
+    }
+  }, [acceptedPaymentMethods, paymentMethod]);
+
   const [cardBrandOnDelivery, setCardBrandOnDelivery] = useState('Crédito');
   const [needsChange, setNeedsChange] = useState(false);
   const [changeFor, setChangeFor] = useState('');
@@ -216,6 +235,11 @@ export function CartCheckoutDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [confirmedEta, setConfirmedEta] = useState<{
+    prepMinutes: number;
+    deliveryMinutes: number;
+    totalEstimatedMinutes: number;
+  } | null>(null);
   const [copiedPix, setCopiedPix] = useState(false);
 
   // Distance-based delivery quote state
@@ -255,6 +279,31 @@ export function CartCheckoutDrawer({
       }),
     [store, subtotal, deliveryMode, neighborhood, calculatedDistanceKm, cepCity, address],
   );
+
+  const etaBreakdown = useMemo(() => {
+    const prepMinutesList = cart
+      .map((item) => {
+        const matched = menuItems?.find((m) => m.id === item.menuItemId);
+        return matched?.prepMinutes ?? 0;
+      })
+      .filter((v) => v > 0);
+    return computeOrderEstimatedMinutes({
+      itemsPrepMinutes: prepMinutesList,
+      deliveryMode,
+      deliveryTravelMinutes:
+        deliveryMode === 'entrega'
+          ? quote.estimatedMinutes || calculatedDurationMin
+          : 0,
+      storeDefaultMinutes: store.estimatedMinutes,
+    });
+  }, [
+    cart,
+    menuItems,
+    deliveryMode,
+    quote.estimatedMinutes,
+    calculatedDurationMin,
+    store.estimatedMinutes,
+  ]);
 
   const deliveryFee = quote.deliveryFee;
 
@@ -494,6 +543,7 @@ export function CartCheckoutDrawer({
         return;
       }
 
+      setConfirmedEta(etaBreakdown);
       setConfirmedOrder(payload.order);
       onOrderCreated(payload.order, {
         whatsappLog: payload.whatsappLog,
@@ -517,6 +567,7 @@ export function CartCheckoutDrawer({
     if (step === 'confirmed') {
       setStep('cart');
       setConfirmedOrder(null);
+      setConfirmedEta(null);
     }
     onClose();
   };
@@ -1027,7 +1078,7 @@ export function CartCheckoutDrawer({
                     Endereço para Retirada
                   </p>
                   <p className="mt-0.5">
-                    {store.address} · {store.neighborhood} (previsão ~{store.estimatedMinutes} min)
+                    {store.address} · {store.neighborhood} (previsão ~{etaBreakdown.totalEstimatedMinutes} min)
                   </p>
                 </div>
               )}
@@ -1045,20 +1096,22 @@ export function CartCheckoutDrawer({
                       { id: 'dinheiro', label: 'Dinheiro (Troco)' },
                       { id: 'pagamento_online', label: 'Pagamento Online' },
                     ] as const
-                  ).map((method) => (
-                    <button
-                      key={method.id}
-                      type="button"
-                      onClick={() => setPaymentMethod(method.id)}
-                      className={`px-3 py-2.5 text-xs font-medium text-left rounded-lg border transition-colors ${
-                        paymentMethod === method.id
-                          ? 'bg-brand-50 border-brand-600 text-brand-800 dark:bg-brand-950/50 dark:border-brand-500 dark:text-brand-300'
-                          : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {method.label}
-                    </button>
-                  ))}
+                  )
+                    .filter((method) => acceptedPaymentMethods.includes(method.id))
+                    .map((method) => (
+                      <button
+                        key={method.id}
+                        type="button"
+                        onClick={() => setPaymentMethod(method.id)}
+                        className={`px-3 py-2.5 text-xs font-medium text-left rounded-lg border transition-colors ${
+                          paymentMethod === method.id
+                            ? 'bg-brand-50 border-brand-600 text-brand-800 dark:bg-brand-950/50 dark:border-brand-500 dark:text-brand-300'
+                            : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {method.label}
+                      </button>
+                    ))}
                 </div>
 
                 {paymentMethod === 'pix' && (
@@ -1205,7 +1258,11 @@ export function CartCheckoutDrawer({
                 <span>Pedido #{confirmedOrder.orderNumber} enviado para a cozinha</span>
               </div>
               <p className="text-xs text-emerald-700 dark:text-emerald-400">
-                Previsão de preparo/entrega: ~{store.estimatedMinutes} min · Enviaremos atualizações no WhatsApp {confirmedOrder.customerPhone}.
+                Previsão:{' '}
+                {confirmedEta && confirmedEta.prepMinutes > 0 && confirmedEta.deliveryMinutes > 0
+                  ? `~${confirmedEta.totalEstimatedMinutes} min (preparo ${confirmedEta.prepMinutes} min + entrega ${confirmedEta.deliveryMinutes} min)`
+                  : `~${confirmedEta?.totalEstimatedMinutes ?? store.estimatedMinutes} min`}{' '}
+                · Enviaremos atualizações no WhatsApp {confirmedOrder.customerPhone}.
               </p>
             </div>
 

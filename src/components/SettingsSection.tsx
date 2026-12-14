@@ -55,6 +55,7 @@ import {
   WEEKDAY_OPTIONS,
 } from '@/lib/store-hours';
 import { resolveTenantPortalUrls } from '@/lib/domain-routing';
+import { getAcceptedPaymentMethods } from '@/lib/delivery-pricing';
 import { usePlatformBranding } from '@/components/PlatformBrandingProvider';
 import { StoreLocationPickerMap } from '@/components/StoreLocationPickerMap';
 import { AiSimulatorPanel } from '@/components/AiSimulatorPanel';
@@ -72,6 +73,7 @@ import type {
   LoyaltyTransaction,
   NeighborhoodFeeRule,
   Order,
+  PaymentMethod,
   StockIngredient,
   StockMovement,
   StoreHourShift,
@@ -381,6 +383,9 @@ export function SettingsSection({
   const [estimatedMinutes, setEstimatedMinutes] = useState(
     String(store.estimatedMinutes),
   );
+  const [acceptedPaymentMethods, setAcceptedPaymentMethods] = useState<
+    PaymentMethod[]
+  >(() => getAcceptedPaymentMethods(store));
   const [pixKeyType, setPixKeyType] = useState<
     'cnpj' | 'cpf' | 'telefone' | 'email' | 'aleatoria'
   >(store.pixKeyType ?? 'cnpj');
@@ -526,6 +531,7 @@ export function SettingsSection({
     setNeighborhoodFees(store.neighborhoodFees ?? []);
     setFreeDeliveryMin(String(store.freeDeliveryMin));
     setEstimatedMinutes(String(store.estimatedMinutes));
+    setAcceptedPaymentMethods(getAcceptedPaymentMethods(store));
     setPixKeyType(store.pixKeyType ?? 'cnpj');
     setPixKey(store.pixKey ?? '');
     setPixRecipientName(store.pixRecipientName ?? '');
@@ -925,6 +931,7 @@ export function SettingsSection({
         neighborhoodFees: cleanedNeighborhoods,
         freeDeliveryMin: Math.max(0, Number(freeDeliveryMin) || 0),
         estimatedMinutes: Math.max(5, Number(estimatedMinutes) || 30),
+        acceptedPaymentMethods,
         pixKeyType: pixKey.trim() ? pixKeyType : undefined,
         pixKey: pixKey.trim() || undefined,
         pixRecipientName: pixRecipientName.trim() || undefined,
@@ -2055,6 +2062,88 @@ export function SettingsSection({
                       setStoreLng(nextLng);
                     }}
                   />
+                </div>
+
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Formas de Pagamento Aceitas
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Selecione quais meios de pagamento ficam disponíveis no Cardápio Online e são oferecidos pela {assistantName || 'Brenda'} no WhatsApp.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {(
+                      [
+                        {
+                          id: 'pix' as PaymentMethod,
+                          label: 'Pix',
+                          desc: 'Chave Pix e Copia e Cola automático',
+                        },
+                        {
+                          id: 'cartao_entrega' as PaymentMethod,
+                          label: 'Cartão na Entrega',
+                          desc: 'Maquininha crédito ou débito com o entregador',
+                        },
+                        {
+                          id: 'dinheiro' as PaymentMethod,
+                          label: 'Dinheiro',
+                          desc: 'Pagamento em espécie com opção de troco',
+                        },
+                        {
+                          id: 'pagamento_online' as PaymentMethod,
+                          label: 'Pagamento Online',
+                          desc: 'Cartão online pelo cardápio digital',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const checked = acceptedPaymentMethods.includes(opt.id);
+                      const isOnlyOne =
+                        checked && acceptedPaymentMethods.length === 1;
+                      return (
+                        <label
+                          key={opt.id}
+                          className={`flex items-center justify-between gap-3 p-3.5 rounded-lg border transition-colors cursor-pointer ${
+                            checked
+                              ? 'bg-brand-50/70 dark:bg-brand-950/30 border-brand-300 dark:border-brand-700'
+                              : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
+                          }`}
+                        >
+                          <div>
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {opt.label}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {opt.desc}
+                            </p>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={isOnlyOne}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setAcceptedPaymentMethods((prev) =>
+                                  prev.includes(opt.id)
+                                    ? prev
+                                    : [...prev, opt.id],
+                                );
+                              } else {
+                                setAcceptedPaymentMethods((prev) =>
+                                  prev.length > 1
+                                    ? prev.filter((m) => m !== opt.id)
+                                    : prev,
+                                );
+                              }
+                            }}
+                            className="accent-brand-600 w-4 h-4 shrink-0"
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">

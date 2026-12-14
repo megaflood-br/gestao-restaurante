@@ -2,6 +2,7 @@ import type {
   DeliveryMode,
   DistanceFeeTier,
   NeighborhoodFeeRule,
+  PaymentMethod,
   StoreSettings,
 } from '@/types/delivery';
 
@@ -195,5 +196,84 @@ export function calculateDeliveryQuote(params: {
     estimatedMinutes,
     outOfRange,
     cityBlocked: false,
+  };
+}
+
+export const ALL_PAYMENT_METHODS: PaymentMethod[] = [
+  'pix',
+  'cartao_entrega',
+  'dinheiro',
+  'pagamento_online',
+];
+
+export function getAcceptedPaymentMethods(
+  store?: Pick<StoreSettings, 'acceptedPaymentMethods'> | null,
+): PaymentMethod[] {
+  const configured = store?.acceptedPaymentMethods;
+  if (Array.isArray(configured) && configured.length > 0) {
+    const unique: PaymentMethod[] = [];
+    for (const method of configured) {
+      if (
+        (ALL_PAYMENT_METHODS as readonly string[]).includes(method) &&
+        !unique.includes(method)
+      ) {
+        unique.push(method);
+      }
+    }
+    if (unique.length > 0) return unique;
+  }
+  return [...ALL_PAYMENT_METHODS];
+}
+
+export interface OrderEtaBreakdown {
+  prepMinutes: number;
+  deliveryMinutes: number;
+  totalEstimatedMinutes: number;
+}
+
+export function computeOrderEstimatedMinutes(params: {
+  itemsPrepMinutes: number[];
+  deliveryMode: DeliveryMode;
+  deliveryTravelMinutes?: number | null;
+  storeDefaultMinutes?: number;
+}): OrderEtaBreakdown {
+  const validPrepValues = params.itemsPrepMinutes.filter(
+    (v) => typeof v === 'number' && Number.isFinite(v) && v > 0,
+  );
+  const maxItemPrep =
+    validPrepValues.length > 0 ? Math.round(Math.max(...validPrepValues)) : 0;
+  const fallbackStoreMin = Math.max(
+    5,
+    Math.round(params.storeDefaultMinutes || 30),
+  );
+
+  if (params.deliveryMode === 'retirada' || params.deliveryMode === 'salao') {
+    const prepMinutes = maxItemPrep > 0 ? maxItemPrep : fallbackStoreMin;
+    return {
+      prepMinutes,
+      deliveryMinutes: 0,
+      totalEstimatedMinutes: prepMinutes,
+    };
+  }
+
+  const deliveryMinutes =
+    typeof params.deliveryTravelMinutes === 'number' &&
+    Number.isFinite(params.deliveryTravelMinutes) &&
+    params.deliveryTravelMinutes > 0
+      ? Math.round(params.deliveryTravelMinutes)
+      : 0;
+
+  if (maxItemPrep > 0) {
+    return {
+      prepMinutes: maxItemPrep,
+      deliveryMinutes,
+      totalEstimatedMinutes: maxItemPrep + deliveryMinutes,
+    };
+  }
+
+  return {
+    prepMinutes: 0,
+    deliveryMinutes: deliveryMinutes || fallbackStoreMin,
+    totalEstimatedMinutes: deliveryMinutes || fallbackStoreMin,
   };
 }
