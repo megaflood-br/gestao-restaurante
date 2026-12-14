@@ -272,6 +272,8 @@ async function handlePOST(request: NextRequest) {
       assistantName?: string;
       tone?: BotTone;
       customInstructions?: string;
+      firstContactNoticeEnabled?: boolean;
+      firstContactNoticeMessage?: string;
       allowAiOrderCreation?: boolean;
       upsellEnabled?: boolean;
       humanHandoffEnabled?: boolean;
@@ -595,6 +597,14 @@ async function handlePOST(request: NextRequest) {
       }
       if (typeof body.customInstructions === 'string') {
         db.store.evolution.customInstructions = body.customInstructions.trim();
+      }
+      if (typeof body.firstContactNoticeEnabled === 'boolean') {
+        db.store.evolution.firstContactNoticeEnabled =
+          body.firstContactNoticeEnabled;
+      }
+      if (typeof body.firstContactNoticeMessage === 'string') {
+        db.store.evolution.firstContactNoticeMessage =
+          body.firstContactNoticeMessage.trim().slice(0, 500);
       }
       if (typeof body.allowAiOrderCreation === 'boolean') {
         db.store.evolution.allowAiOrderCreation = body.allowAiOrderCreation;

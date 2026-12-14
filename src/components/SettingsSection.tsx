@@ -133,6 +133,9 @@ const DEFAULT_REVIEW_MSG_WITHOUT_GOOGLE =
 const DEFAULT_DAILY_MENU_CAPTION =
   'Aqui está o cardápio de hoje ({dia}) da *{loja}*, {cliente}! Me diga aqui o que vai querer que eu já anoto pra você.';
 
+const DEFAULT_FIRST_CONTACT_NOTICE =
+  'Estamos testando esta nova forma de atendimento automático para agilizar seus pedidos. Se preferir falar com um atendente humano, é só avisar!';
+
 const DAILY_MENU_WEEKDAYS: Array<{ key: string; dayIndex: number; label: string; short: string }> = [
   { key: '1', dayIndex: 1, label: 'Segunda-feira', short: 'Seg' },
   { key: '2', dayIndex: 2, label: 'Terça-feira', short: 'Ter' },
@@ -429,6 +432,12 @@ export function SettingsSection({
   const [customInstructions, setCustomInstructions] = useState(
     evolution.customInstructions || '',
   );
+  const [firstContactNoticeEnabled, setFirstContactNoticeEnabled] = useState(
+    Boolean(evolution.firstContactNoticeEnabled),
+  );
+  const [firstContactNoticeMessage, setFirstContactNoticeMessage] = useState(
+    evolution.firstContactNoticeMessage || DEFAULT_FIRST_CONTACT_NOTICE,
+  );
   const [allowAiOrderCreation, setAllowAiOrderCreation] = useState(
     evolution.allowAiOrderCreation !== false,
   );
@@ -708,6 +717,10 @@ export function SettingsSection({
     setAssistantName(evolution.assistantName || 'Brenda');
     setTone(evolution.tone || 'acolhedor');
     setCustomInstructions(evolution.customInstructions || '');
+    setFirstContactNoticeEnabled(Boolean(evolution.firstContactNoticeEnabled));
+    setFirstContactNoticeMessage(
+      evolution.firstContactNoticeMessage || DEFAULT_FIRST_CONTACT_NOTICE,
+    );
     setAllowAiOrderCreation(evolution.allowAiOrderCreation !== false);
     setUpsellEnabled(evolution.upsellEnabled !== false);
     setHumanHandoffEnabled(evolution.humanHandoffEnabled !== false);
@@ -1261,6 +1274,8 @@ export function SettingsSection({
           assistantName,
           tone,
           customInstructions,
+          firstContactNoticeEnabled,
+          firstContactNoticeMessage: firstContactNoticeMessage.trim(),
           allowAiOrderCreation,
           upsellEnabled,
           humanHandoffEnabled,
@@ -3753,6 +3768,49 @@ export function SettingsSection({
                   placeholder="Ex.: Responder de forma natural, só enviar o cardápio quando pedirem, sugerir Suco Natural de Laranja..."
                   className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 />
+              </div>
+
+              <div className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
+                <label className="flex items-center justify-between gap-4 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                      Aviso automático no 1º contato do cliente (ex.: fase de testes)
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Garante o envio desta mensagem junto da primeira resposta ao cliente (1 vez por atendimento, sem repetir nas próximas mensagens).
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={firstContactNoticeEnabled}
+                    onChange={(e) =>
+                      setFirstContactNoticeEnabled(e.target.checked)
+                    }
+                    className="accent-brand-600 w-4 h-4 shrink-0"
+                  />
+                </label>
+
+                {firstContactNoticeEnabled && (
+                  <div>
+                    <label
+                      htmlFor="cfg-first-contact-notice"
+                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                    >
+                      Mensagem exibida no primeiro contato
+                    </label>
+                    <textarea
+                      id="cfg-first-contact-notice"
+                      rows={2}
+                      maxLength={500}
+                      value={firstContactNoticeMessage}
+                      onChange={(e) =>
+                        setFirstContactNoticeMessage(e.target.value)
+                      }
+                      placeholder={DEFAULT_FIRST_CONTACT_NOTICE}
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#13151c] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

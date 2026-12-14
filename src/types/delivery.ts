@@ -90,6 +90,8 @@ export interface EvolutionConfig {
   assistantName?: string;
   tone?: BotTone;
   customInstructions?: string;
+  firstContactNoticeEnabled?: boolean;
+  firstContactNoticeMessage?: string;
   allowAiOrderCreation?: boolean;
   upsellEnabled?: boolean;
   humanHandoffEnabled?: boolean;

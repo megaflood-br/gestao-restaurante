@@ -761,6 +761,7 @@ function buildStoreContextPrompt(
   customerPhone: string,
   customerName: string,
   requestOrigin?: string,
+  isFirstContact = false,
 ): string {
   const evo = state.store.evolution;
   const assistantName = evo.assistantName?.trim() || 'Brenda';
@@ -928,7 +929,7 @@ function buildStoreContextPrompt(
     toneInstruction,
     `Regras obrigatórias de conversa:`,
     `1. Responda sempre em português do Brasil, em mensagens curtas e naturais de WhatsApp (1 a 3 frases curtas por vez).`,
-    `2. NUNCA envie lista de pratos, destaques do dia, preços ou links logo na saudação ("oi", "olá", "bom dia", "tudo bem"). Cumprimente pelo primeiro nome (${resolvedName.split(' ')[0]}) naturalmente e pergunte como pode ajudar.`,
+    `2. NUNCA envie lista de pratos, destaques do dia, preços ou links logo na saudação ("oi", "olá", "bom dia", "tudo bem"). Cumprimente pelo primeiro nome (${resolvedName.split(' ')[0]}) naturalmente e pergunte como pode ajudar (respeitando também as Instruções Específicas da loja abaixo, se houver).`,
     appUrl
       ? `3. SÓ envie o cardápio (lista de pratos disponíveis e link ${appUrl}) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços. Ao enviar o cardápio ou listar os pratos do dia, liste EXCLUSIVAMENTE os itens da seção "Cardápio autorizado para envio pela IA" abaixo — NUNCA envie nem liste categorias marcadas como ocultas para a IA.`
       : `3. SÓ envie o cardápio (lista de pratos disponíveis) quando o cliente pedir explicitamente para ver o cardápio, as opções ou os preços. Ao enviar o cardápio ou listar os pratos do dia, liste EXCLUSIVAMENTE os itens da seção "Cardápio autorizado para envio pela IA" abaixo — NUNCA envie nem liste categorias marcadas como ocultas para a IA.`,
@@ -947,8 +948,13 @@ function buildStoreContextPrompt(
     evo.humanHandoffEnabled !== false
       ? `10. Se o cliente pedir para falar com um atendente humano, gerente ou relatar um problema urgente, chame a função "request_human_handoff" imediatamente.`
       : `10. Responda todas as dúvidas diretamente.`,
+    `11. ESTADO DESTA CONVERSA: ${
+      isFirstContact
+        ? 'ESTA É A PRIMEIRA MENSAGEM DESTE CLIENTE NESTE ATENDIMENTO (você ainda NÃO cumprimentou este cliente nesta conversa).'
+        : 'CONVERSA EM ANDAMENTO (você já cumprimentou este cliente anteriormente neste atendimento — não repita avisos de primeiro contato).'
+    }`,
     evo.customInstructions
-      ? `11. Instruções específicas da loja: ${evo.customInstructions}`
+      ? `12. INSTRUÇÕES OBRIGATÓRIAS DA LOJA (siga rigorosamente inclusive na saudação): ${evo.customInstructions}`
       : ``,
     ``,
     `Dados atuais da loja (hoje é ${todayLabel}):`,
@@ -2263,6 +2269,40 @@ export async function generateBrendiBotReply(params: {
   const memory = getSessionMemory();
   const history = memory[cleanPhone] ?? [];
 
+  const FIRST_CONTACT_WINDOW_MS = 12 * 60 * 60 * 1000; // 12h
+  const lastAssistantTurn = [...history]
+    .reverse()
+    .find((m) => m.role === 'assistant');
+  const lastAssistantMs = lastAssistantTurn?.at
+    ? new Date(lastAssistantTurn.at).getTime()
+    : 0;
+  const isFirstContact =
+    !lastAssistantTurn ||
+    !Number.isFinite(lastAssistantMs) ||
+    Date.now() - lastAssistantMs > FIRST_CONTACT_WINDOW_MS;
+
+  const firstContactNotice =
+    isFirstContact &&
+    state.store.evolution.firstContactNoticeEnabled &&
+    state.store.evolution.firstContactNoticeMessage?.trim()
+      ? state.store.evolution.firstContactNoticeMessage.trim()
+      : '';
+
+  const applyFirstContactNotice = (text: string): string => {
+    if (!firstContactNotice || !text.trim()) return text;
+    const fold = (value: string) =>
+      value
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+    const normReply = fold(text);
+    const normNoticeKey = fold(firstContactNotice).slice(0, 32).trim();
+    if (normNoticeKey && normReply.includes(normNoticeKey)) {
+      return text;
+    }
+    return `${text.trim()}\n\n${firstContactNotice}`;
+  };
+
   // Daily Image Menu shortcut: when configured as 'imagem' and today has an image,
   // send today's artwork directly (with caption) on explicit menu requests.
   const storeAvailability = getStoreAvailability(state.store);
@@ -2277,20 +2317,21 @@ export async function generateBrendiBotReply(params: {
       appUrl,
     );
     if (mediaPayload) {
+      const captionWithNotice = applyFirstContactNotice(mediaPayload.caption);
       const now = new Date().toISOString();
       memory[cleanPhone] = [
         ...history.slice(-10),
         { role: 'user', content: userMessage, at: now },
         {
           role: 'assistant',
-          content: `[Enviei a imagem do cardápio de ${mediaPayload.dayLabel}] ${mediaPayload.caption}`,
+          content: `[Enviei a imagem do cardápio de ${mediaPayload.dayLabel}] ${captionWithNotice}`,
           at: now,
         },
       ];
       return {
-        reply: mediaPayload.caption,
+        reply: captionWithNotice,
         engine: 'assistente_local',
-        mediaImage: mediaPayload,
+        mediaImage: { ...mediaPayload, caption: captionWithNotice },
       };
     }
   }
@@ -2300,11 +2341,14 @@ export async function generateBrendiBotReply(params: {
     phone,
     resolvedCustomerName,
     requestOrigin,
+    isFirstContact,
   );
-  const recentTurns = history.slice(-8).map((m) => ({
-    role: m.role,
-    content: m.content,
-  }));
+  const recentTurns = isFirstContact
+    ? []
+    : history.slice(-8).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
 
   let reply = '';
   let engine: 'openai' | 'assistente_local' = 'assistente_local';
@@ -2587,6 +2631,8 @@ export async function generateBrendiBotReply(params: {
       }
     }
   }
+
+  reply = applyFirstContactNotice(reply);
 
   const now = new Date().toISOString();
   memory[cleanPhone] = [
