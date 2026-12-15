@@ -15,8 +15,10 @@ import type {
   OrderSource,
   OrderStatus,
   PaymentMethod,
+  PaymentMethodConfig,
   StaffTaskPriority,
   StaffTaskStatus,
+  StoreSettings,
   WasteReason,
 } from '@/types/delivery';
 
@@ -106,12 +108,34 @@ export const DELIVERY_MODE_LABEL: Record<DeliveryMode, string> = {
   salao: 'Almoço no Salão',
 };
 
-export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
+export const PAYMENT_METHOD_LABEL: Record<string, string> = {
   pix: 'Pix (Copia e Cola)',
   cartao_entrega: 'Cartão na Entrega',
   dinheiro: 'Dinheiro',
   pagamento_online: 'Pagamento Online',
 };
+
+export function getPaymentMethodLabel(
+  methodId: PaymentMethod,
+  store?: Pick<StoreSettings, 'paymentMethods'> | { paymentMethods?: PaymentMethodConfig[] } | null,
+  explicitLabel?: string,
+): string {
+  if (explicitLabel?.trim()) return explicitLabel.trim();
+  const configured = store?.paymentMethods?.find((m) => m.id === methodId);
+  if (configured?.name?.trim()) return configured.name.trim();
+  return PAYMENT_METHOD_LABEL[methodId] ?? methodId;
+}
+
+export function getOrderPaymentLabel(
+  order: Pick<Order, 'paymentMethod' | 'paymentMethodLabel'>,
+  store?: Pick<StoreSettings, 'paymentMethods'> | null,
+): string {
+  return getPaymentMethodLabel(
+    order.paymentMethod,
+    store,
+    order.paymentMethodLabel,
+  );
+}
 
 export const PAYMENT_STATUS_META: Record<
   OrderPaymentStatus,

@@ -6,7 +6,7 @@ import {
   sendEvolutionText,
 } from '@/lib/evolution-client';
 import { applyOrderStockDeduction } from '@/lib/stock-engine';
-import { formatCurrencyBRL, PAYMENT_METHOD_LABEL } from '@/lib/formatters';
+import { formatCurrencyBRL, getOrderPaymentLabel } from '@/lib/formatters';
 import {
   broadcastOrderEvent,
   getActivePriorityOrders,
@@ -223,7 +223,7 @@ async function handlePOST(request: NextRequest) {
         }
       }
 
-      const paymentLabel = PAYMENT_METHOD_LABEL[order.paymentMethod];
+      const paymentLabel = getOrderPaymentLabel(order, db.store);
       const addrLine = `${order.address}${order.complement ? ` (${order.complement})` : ''} — ${order.neighborhood}`;
 
       for (let i = 0; i < targetCouriers.length; i += 1) {

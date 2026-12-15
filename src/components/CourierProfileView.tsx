@@ -19,8 +19,8 @@ import {
   COURIER_STATUS_LABEL,
   formatCurrencyBRL,
   formatDateTimeBR,
+  getOrderPaymentLabel,
   ORDER_STATUS_META,
-  PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
 import type {
   Courier,
@@ -1117,7 +1117,7 @@ export function CourierProfileView({
                         </p>
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                        {getOrderPaymentLabel(order, state.store)}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-900 dark:text-white whitespace-nowrap">
                         {formatCurrencyBRL(order.total)}

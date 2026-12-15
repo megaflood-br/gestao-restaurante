@@ -10,6 +10,7 @@ import {
   ChefHat,
   Clock,
   Copy,
+  CreditCard,
   DollarSign,
   ExternalLink,
   Globe,
@@ -56,7 +57,13 @@ import {
   WEEKDAY_OPTIONS,
 } from '@/lib/store-hours';
 import { resolveTenantPortalUrls } from '@/lib/domain-routing';
-import { getAcceptedPaymentMethods } from '@/lib/delivery-pricing';
+import {
+  computePaymentFee,
+  formatPaymentFeeTag,
+  getStorePaymentMethods,
+  PAYMENT_METHOD_KIND_LABEL,
+  VALID_PAYMENT_METHOD_KINDS,
+} from '@/lib/delivery-pricing';
 import { printTestThermal80mm } from '@/lib/thermal-printer';
 import { usePlatformBranding } from '@/components/PlatformBrandingProvider';
 import { StoreLocationPickerMap } from '@/components/StoreLocationPickerMap';
@@ -75,11 +82,13 @@ import type {
   LoyaltyTransaction,
   NeighborhoodFeeRule,
   Order,
-  PaymentMethod,
+  PaymentMethodConfig,
+  PaymentMethodKind,
   StockIngredient,
   StockMovement,
   StoreHourShift,
   StoreSettings,
+  ThermalPrintMode,
   WhatsappLog,
 } from '@/types/delivery';
 
@@ -385,9 +394,16 @@ export function SettingsSection({
   const [estimatedMinutes, setEstimatedMinutes] = useState(
     String(store.estimatedMinutes),
   );
-  const [acceptedPaymentMethods, setAcceptedPaymentMethods] = useState<
-    PaymentMethod[]
-  >(() => getAcceptedPaymentMethods(store));
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethodConfig[]>(
+    () => getStorePaymentMethods(store),
+  );
+  const [newPmName, setNewPmName] = useState('');
+  const [newPmKind, setNewPmKind] = useState<PaymentMethodKind>('cartao_credito');
+  const [newPmFeePercent, setNewPmFeePercent] = useState('');
+  const [newPmFeeFixed, setNewPmFeeFixed] = useState('');
+  const [newPmDesc, setNewPmDesc] = useState('');
+  const [newPmPassFee, setNewPmPassFee] = useState(false);
+  const [newPmAutoPaid, setNewPmAutoPaid] = useState(false);
   const [autoAcceptOrders, setAutoAcceptOrders] = useState(
     Boolean(store.autoAcceptOrders),
   );
@@ -396,6 +412,16 @@ export function SettingsSection({
   );
   const [autoPrintCopies, setAutoPrintCopies] = useState<number>(
     Math.min(3, Math.max(1, Math.round(store.autoPrintCopies ?? 1))),
+  );
+  const [thermalPrintMode, setThermalPrintMode] = useState<ThermalPrintMode>(
+    store.thermalPrintMode === 'texto_puro' ? 'texto_puro' : 'grafico',
+  );
+  const [thermalColumns, setThermalColumns] = useState<number>(
+    store.thermalColumns === 32 ||
+      store.thermalColumns === 42 ||
+      store.thermalColumns === 48
+      ? store.thermalColumns
+      : 48,
   );
   const [testingPrint, setTestingPrint] = useState(false);
   const [pixKeyType, setPixKeyType] = useState<
@@ -543,11 +569,21 @@ export function SettingsSection({
     setNeighborhoodFees(store.neighborhoodFees ?? []);
     setFreeDeliveryMin(String(store.freeDeliveryMin));
     setEstimatedMinutes(String(store.estimatedMinutes));
-    setAcceptedPaymentMethods(getAcceptedPaymentMethods(store));
+    setPaymentMethods(getStorePaymentMethods(store));
     setAutoAcceptOrders(Boolean(store.autoAcceptOrders));
     setAutoPrint80mm(Boolean(store.autoPrint80mm));
     setAutoPrintCopies(
       Math.min(3, Math.max(1, Math.round(store.autoPrintCopies ?? 1))),
+    );
+    setThermalPrintMode(
+      store.thermalPrintMode === 'texto_puro' ? 'texto_puro' : 'grafico',
+    );
+    setThermalColumns(
+      store.thermalColumns === 32 ||
+        store.thermalColumns === 42 ||
+        store.thermalColumns === 48
+        ? store.thermalColumns
+        : 48,
     );
     setPixKeyType(store.pixKeyType ?? 'cnpj');
     setPixKey(store.pixKey ?? '');
@@ -948,10 +984,29 @@ export function SettingsSection({
         neighborhoodFees: cleanedNeighborhoods,
         freeDeliveryMin: Math.max(0, Number(freeDeliveryMin) || 0),
         estimatedMinutes: Math.max(5, Number(estimatedMinutes) || 30),
-        acceptedPaymentMethods,
+        paymentMethods: (() => {
+          const cleaned = paymentMethods
+            .map((pm) => ({
+              ...pm,
+              name: pm.name.trim() || PAYMENT_METHOD_KIND_LABEL[pm.kind] || pm.id,
+              description: pm.description?.trim() || undefined,
+              feePercent: Math.min(50, Math.max(0, Number(pm.feePercent) || 0)),
+              feeFixed: Math.min(100, Math.max(0, Number(pm.feeFixed) || 0)),
+            }))
+            .filter((pm) => pm.id.trim().length > 0);
+          if (cleaned.length > 0 && !cleaned.some((pm) => pm.enabled)) {
+            cleaned[0] = { ...cleaned[0], enabled: true };
+          }
+          return cleaned;
+        })(),
+        acceptedPaymentMethods: paymentMethods
+          .filter((pm) => pm.enabled)
+          .map((pm) => pm.id),
         autoAcceptOrders,
         autoPrint80mm,
         autoPrintCopies,
+        thermalPrintMode,
+        thermalColumns,
         pixKeyType: pixKey.trim() ? pixKeyType : undefined,
         pixKey: pixKey.trim() || undefined,
         pixRecipientName: pixRecipientName.trim() || undefined,
@@ -2143,60 +2198,127 @@ export function SettingsSection({
                     </label>
                   </div>
 
-                  <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label
-                        htmlFor="cfg-print-copies"
-                        className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                  <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex items-center gap-2">
+                          <label
+                            htmlFor="cfg-print-copies"
+                            className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                          >
+                            Vias:
+                          </label>
+                          <select
+                            id="cfg-print-copies"
+                            value={autoPrintCopies}
+                            onChange={(e) =>
+                              setAutoPrintCopies(
+                                Math.min(3, Math.max(1, Number(e.target.value) || 1)),
+                              )
+                            }
+                            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                          >
+                            <option value={1}>1 via (Cozinha / Balcão)</option>
+                            <option value={2}>2 vias (Cozinha + Entrega/Balcão)</option>
+                            <option value={3}>3 vias</option>
+                          </select>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <label
+                            htmlFor="cfg-print-mode"
+                            className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                          >
+                            Driver / Modo:
+                          </label>
+                          <select
+                            id="cfg-print-mode"
+                            value={thermalPrintMode}
+                            onChange={(e) =>
+                              setThermalPrintMode(
+                                e.target.value === 'texto_puro'
+                                  ? 'texto_puro'
+                                  : 'grafico',
+                              )
+                            }
+                            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                          >
+                            <option value="grafico">
+                              Gráfico 80mm (com QR Code — driver POS-80 / fabricante)
+                            </option>
+                            <option value="texto_puro">
+                              Somente Texto (Generic / Text Only — alinhado por colunas)
+                            </option>
+                          </select>
+                        </div>
+
+                        {thermalPrintMode === 'texto_puro' && (
+                          <div className="flex items-center gap-2">
+                            <label
+                              htmlFor="cfg-print-cols"
+                              className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                            >
+                              Largura:
+                            </label>
+                            <select
+                              id="cfg-print-cols"
+                              value={thermalColumns}
+                              onChange={(e) =>
+                                setThermalColumns(Number(e.target.value) || 48)
+                              }
+                              className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                            >
+                              <option value={48}>48 colunas (80mm padrão)</option>
+                              <option value={42}>42 colunas (80mm compacto)</option>
+                              <option value={32}>32 colunas (58mm)</option>
+                            </select>
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={testingPrint}
+                        onClick={async () => {
+                          setTestingPrint(true);
+                          try {
+                            await printTestThermal80mm(
+                              {
+                                ...store,
+                                name: name.trim() || store.name,
+                                phone: phone.trim() || store.phone,
+                                address: address.trim() || store.address,
+                                neighborhood: neighborhood.trim() || store.neighborhood,
+                                autoAcceptOrders,
+                                autoPrint80mm,
+                                autoPrintCopies,
+                                thermalPrintMode,
+                                thermalColumns,
+                              },
+                              autoPrintCopies,
+                            );
+                          } finally {
+                            setTestingPrint(false);
+                          }
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60 whitespace-nowrap"
                       >
-                        Vias por pedido (80mm):
-                      </label>
-                      <select
-                        id="cfg-print-copies"
-                        value={autoPrintCopies}
-                        onChange={(e) =>
-                          setAutoPrintCopies(
-                            Math.min(3, Math.max(1, Number(e.target.value) || 1)),
-                          )
-                        }
-                        className="px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
-                      >
-                        <option value={1}>1 via (Cozinha / Balcão)</option>
-                        <option value={2}>2 vias (Cozinha + Entrega/Balcão)</option>
-                        <option value={3}>3 vias</option>
-                      </select>
+                        <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {testingPrint ? 'Preparando...' : 'Testar Impressora 80mm'}
+                        </span>
+                      </button>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={testingPrint}
-                      onClick={async () => {
-                        setTestingPrint(true);
-                        try {
-                          await printTestThermal80mm(
-                            {
-                              ...store,
-                              name: name.trim() || store.name,
-                              phone: phone.trim() || store.phone,
-                              address: address.trim() || store.address,
-                              neighborhood: neighborhood.trim() || store.neighborhood,
-                              autoAcceptOrders,
-                              autoPrint80mm,
-                              autoPrintCopies,
-                            },
-                            autoPrintCopies,
-                          );
-                        } finally {
-                          setTestingPrint(false);
-                        }
-                      }}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60 whitespace-nowrap"
-                    >
-                      <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>
-                        {testingPrint ? 'Preparando...' : 'Testar Impressora 80mm'}
-                      </span>
-                    </button>
+                    {thermalPrintMode === 'texto_puro' ? (
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 rounded-lg px-3 py-2 leading-relaxed">
+                        <strong>Modo Somente Texto (Generic / Text Only):</strong> formata cada linha com espaços fixos, divisórias e sem acentos problemáticos para o texto nunca sair colado. Como esse driver do Windows descarta imagens, o <strong>QR Code visual não pode ser impresso</strong> nesse modo (sai apenas o código da comanda em texto). Para imprimir com QR Code, instale o driver gráfico da sua impressora (POS-80, Elgin, Bematech, Epson, Tanca, etc.) e mude o modo acima para <strong>Gráfico 80mm</strong>.
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                        Se sua impressora estiver instalada no Windows como <strong>Generic / Text Only</strong>, mude o modo acima para <strong>Somente Texto</strong> (ou instale o driver gráfico do fabricante para habilitar o QR Code).
+                      </p>
+                    )}
                   </div>
 
                   {autoPrint80mm && (
@@ -2210,85 +2332,486 @@ export function SettingsSection({
                   )}
                 </div>
 
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      Formas de Pagamento Aceitas
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Selecione quais meios de pagamento ficam disponíveis no Cardápio Online e são oferecidos pela {assistantName || 'Brenda'} no WhatsApp.
-                    </p>
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <CreditCard className="w-4 h-4 text-brand-600 dark:text-brand-400" aria-hidden="true" />
+                        <span>Formas de Pagamento e Taxas</span>
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Cadastre os meios aceitos (Pix, Débito, Crédito, VR/Alelo, Dinheiro) com taxa percentual (%) ou fixa (R$). As opções ativas aparecem no Cardápio Online, no Pedido Manual, na {assistantName || 'Brenda'} (WhatsApp) e nos Relatórios Financeiros (Bruto × Taxas × Líquido).
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Quick Presets */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                      Atalhos rápidos:
+                    </span>
                     {(
                       [
                         {
-                          id: 'pix' as PaymentMethod,
-                          label: 'Pix',
-                          desc: 'Chave Pix e Copia e Cola automático',
+                          name: 'Cartão Débito',
+                          kind: 'cartao_debito' as PaymentMethodKind,
+                          feePercent: 1.99,
+                          feeFixed: 0,
+                          description: 'Maquininha no débito',
                         },
                         {
-                          id: 'cartao_entrega' as PaymentMethod,
-                          label: 'Cartão na Entrega',
-                          desc: 'Maquininha crédito ou débito com o entregador',
+                          name: 'Cartão Crédito',
+                          kind: 'cartao_credito' as PaymentMethodKind,
+                          feePercent: 3.49,
+                          feeFixed: 0,
+                          description: 'Maquininha no crédito à vista',
                         },
                         {
-                          id: 'dinheiro' as PaymentMethod,
-                          label: 'Dinheiro',
-                          desc: 'Pagamento em espécie com opção de troco',
+                          name: 'Vale-Refeição (VR / Sodexo)',
+                          kind: 'vale_refeicao' as PaymentMethodKind,
+                          feePercent: 6.5,
+                          feeFixed: 0,
+                          description: 'Voucher refeição na maquininha',
                         },
                         {
-                          id: 'pagamento_online' as PaymentMethod,
-                          label: 'Pagamento Online',
-                          desc: 'Cartão online pelo cardápio digital',
+                          name: 'Alelo / Ticket Restaurante',
+                          kind: 'vale_refeicao' as PaymentMethodKind,
+                          feePercent: 6.5,
+                          feeFixed: 0,
+                          description: 'Cartão benefício refeição',
+                        },
+                        {
+                          name: 'Link de Pagamento',
+                          kind: 'online' as PaymentMethodKind,
+                          feePercent: 3.99,
+                          feeFixed: 0,
+                          description: 'Link enviado pelo WhatsApp',
                         },
                       ] as const
-                    ).map((opt) => {
-                      const checked = acceptedPaymentMethods.includes(opt.id);
-                      const isOnlyOne =
-                        checked && acceptedPaymentMethods.length === 1;
+                    ).map((preset) => {
+                      const alreadyAdded = paymentMethods.some(
+                        (pm) =>
+                          pm.name.trim().toLowerCase() ===
+                          preset.name.toLowerCase(),
+                      );
                       return (
-                        <label
-                          key={opt.id}
-                          className={`flex items-center justify-between gap-3 p-3.5 rounded-lg border transition-colors cursor-pointer ${
-                            checked
-                              ? 'bg-brand-50/70 dark:bg-brand-950/30 border-brand-300 dark:border-brand-700'
-                              : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
-                          }`}
+                        <button
+                          key={preset.name}
+                          type="button"
+                          disabled={alreadyAdded}
+                          onClick={() => {
+                            const baseSlug = preset.name
+                              .normalize('NFD')
+                              .replace(/[\u0300-\u036f]/g, '')
+                              .toLowerCase()
+                              .replace(/[^a-z0-9]+/g, '_')
+                              .replace(/^_+|_+$/g, '')
+                              .slice(0, 32);
+                            let id = baseSlug || `pm_${Date.now()}`;
+                            let n = 2;
+                            while (paymentMethods.some((pm) => pm.id === id)) {
+                              id = `${baseSlug}_${n++}`;
+                            }
+                            setPaymentMethods((prev) => [
+                              ...prev,
+                              {
+                                id,
+                                name: preset.name,
+                                kind: preset.kind,
+                                enabled: true,
+                                feePercent: preset.feePercent,
+                                feeFixed: preset.feeFixed,
+                                passFeeToCustomer: false,
+                                autoMarkPaid: preset.kind === 'online',
+                                description: preset.description,
+                              },
+                            ]);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                         >
-                          <div>
-                            <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                              {opt.label}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {opt.desc}
-                            </p>
-                          </div>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={isOnlyOne}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setAcceptedPaymentMethods((prev) =>
-                                  prev.includes(opt.id)
-                                    ? prev
-                                    : [...prev, opt.id],
-                                );
-                              } else {
-                                setAcceptedPaymentMethods((prev) =>
-                                  prev.length > 1
-                                    ? prev.filter((m) => m !== opt.id)
-                                    : prev,
-                                );
-                              }
-                            }}
-                            className="accent-brand-600 w-4 h-4 shrink-0"
-                          />
-                        </label>
+                          <Plus className="w-3 h-3" aria-hidden="true" />
+                          <span>
+                            {preset.name} ({preset.feePercent.toFixed(2).replace('.', ',')}%)
+                          </span>
+                        </button>
                       );
                     })}
+                  </div>
+
+                  {/* Configured Payment Methods List */}
+                  <div className="space-y-2.5">
+                    {paymentMethods.map((pm) => {
+                      const enabledCount = paymentMethods.filter((m) => m.enabled).length;
+                      const isOnlyEnabled = pm.enabled && enabledCount <= 1;
+                      const canDelete = paymentMethods.length > 1 && !isOnlyEnabled;
+                      const feeTag = formatPaymentFeeTag(pm);
+                      const sampleCalc =
+                        pm.feePercent > 0 || pm.feeFixed > 0
+                          ? computePaymentFee(100, pm)
+                          : null;
+
+                      const updatePm = (patch: Partial<PaymentMethodConfig>) => {
+                        setPaymentMethods((prev) =>
+                          prev.map((entry) =>
+                            entry.id === pm.id ? { ...entry, ...patch } : entry,
+                          ),
+                        );
+                      };
+
+                      return (
+                        <div
+                          key={pm.id}
+                          className={`p-3.5 rounded-xl border space-y-3 transition-colors ${
+                            pm.enabled
+                              ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                              : 'bg-slate-50/70 dark:bg-slate-950/60 border-slate-200/70 dark:border-slate-800/70 opacity-75'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+                              <input
+                                type="checkbox"
+                                checked={pm.enabled}
+                                disabled={isOnlyEnabled}
+                                onChange={(e) => updatePm({ enabled: e.target.checked })}
+                                aria-label={`Ativar ${pm.name}`}
+                                className="accent-brand-600 w-4 h-4 shrink-0"
+                              />
+                              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                                {pm.enabled ? 'Ativo' : 'Inativo'}
+                              </span>
+                            </label>
+
+                            <input
+                              type="text"
+                              value={pm.name}
+                              maxLength={60}
+                              onChange={(e) => updatePm({ name: e.target.value })}
+                              placeholder="Nome da forma de pagamento"
+                              aria-label="Nome da forma de pagamento"
+                              className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white"
+                            />
+
+                            <select
+                              value={pm.kind}
+                              onChange={(e) =>
+                                updatePm({ kind: e.target.value as PaymentMethodKind })
+                              }
+                              aria-label="Categoria da forma de pagamento"
+                              className="px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-700 dark:text-slate-300"
+                            >
+                              {VALID_PAYMENT_METHOD_KINDS.map((k) => (
+                                <option key={k} value={k}>
+                                  {PAYMENT_METHOD_KIND_LABEL[k]}
+                                </option>
+                              ))}
+                            </select>
+
+                            {feeTag && (
+                              <span className="px-2 py-0.5 text-[11px] font-mono-tabular font-semibold rounded bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70 whitespace-nowrap">
+                                Taxa {feeTag}
+                              </span>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={!canDelete}
+                              title={
+                                !canDelete
+                                  ? 'Mantenha ao menos uma forma de pagamento ativa'
+                                  : `Remover ${pm.name}`
+                              }
+                              onClick={() =>
+                                setPaymentMethods((prev) =>
+                                  prev.filter((entry) => entry.id !== pm.id),
+                                )
+                              }
+                              className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-30 disabled:cursor-not-allowed rounded-lg transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                            <div className="sm:col-span-3">
+                              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                Taxa (%)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                max="50"
+                                step="0.01"
+                                value={pm.feePercent === 0 ? '' : pm.feePercent}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  updatePm({
+                                    feePercent:
+                                      raw === ''
+                                        ? 0
+                                        : Math.min(50, Math.max(0, Number(raw) || 0)),
+                                  });
+                                }}
+                                placeholder="0,00"
+                                className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                Taxa Fixa (R$)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                step="0.01"
+                                value={pm.feeFixed === 0 ? '' : pm.feeFixed}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  updatePm({
+                                    feeFixed:
+                                      raw === ''
+                                        ? 0
+                                        : Math.min(100, Math.max(0, Number(raw) || 0)),
+                                  });
+                                }}
+                                placeholder="0,00"
+                                className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                              />
+                            </div>
+                            <div className="sm:col-span-6">
+                              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                Descrição curta (opcional)
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={140}
+                                value={pm.description ?? ''}
+                                onChange={(e) =>
+                                  updatePm({ description: e.target.value })
+                                }
+                                placeholder="Ex.: Maquininha crédito/débito com o entregador"
+                                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/80">
+                            <div className="flex flex-wrap items-center gap-4">
+                              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(pm.passFeeToCustomer)}
+                                  onChange={(e) =>
+                                    updatePm({ passFeeToCustomer: e.target.checked })
+                                  }
+                                  className="accent-brand-600 w-3.5 h-3.5 shrink-0"
+                                />
+                                <span>Repassar taxa ao cliente</span>
+                              </label>
+                              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(pm.autoMarkPaid)}
+                                  onChange={(e) =>
+                                    updatePm({ autoMarkPaid: e.target.checked })
+                                  }
+                                  className="accent-brand-600 w-3.5 h-3.5 shrink-0"
+                                />
+                                <span>Marcar como Pago auto.</span>
+                              </label>
+                            </div>
+
+                            {sampleCalc && (
+                              <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                                {sampleCalc.passedToCustomer
+                                  ? `Ex. R$ 100,00 → cliente paga ${formatCurrencyBRL(100 + sampleCalc.customerSurcharge)} (taxa +${formatCurrencyBRL(sampleCalc.feeAmount)})`
+                                  : `Ex. R$ 100,00 → taxa -${formatCurrencyBRL(sampleCalc.feeAmount)} · líquido ${formatCurrencyBRL(sampleCalc.netTotal)}`}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Add New Payment Method Form */}
+                  <div className="p-3.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 space-y-3">
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <Plus className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" aria-hidden="true" />
+                      <span>Cadastrar Nova Forma de Pagamento</span>
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <div className="sm:col-span-4">
+                        <label
+                          htmlFor="new-pm-name"
+                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                        >
+                          Nome (ex.: Alelo Refeição)
+                        </label>
+                        <input
+                          id="new-pm-name"
+                          type="text"
+                          maxLength={60}
+                          value={newPmName}
+                          onChange={(e) => setNewPmName(e.target.value)}
+                          placeholder="Ex.: Cartão Crédito 2x"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label
+                          htmlFor="new-pm-kind"
+                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                        >
+                          Tipo
+                        </label>
+                        <select
+                          id="new-pm-kind"
+                          value={newPmKind}
+                          onChange={(e) =>
+                            setNewPmKind(e.target.value as PaymentMethodKind)
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        >
+                          {VALID_PAYMENT_METHOD_KINDS.map((k) => (
+                            <option key={k} value={k}>
+                              {PAYMENT_METHOD_KIND_LABEL[k]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor="new-pm-pct"
+                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                        >
+                          Taxa (%)
+                        </label>
+                        <input
+                          id="new-pm-pct"
+                          type="number"
+                          min="0"
+                          max="50"
+                          step="0.01"
+                          value={newPmFeePercent}
+                          onChange={(e) => setNewPmFeePercent(e.target.value)}
+                          placeholder="3,49"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label
+                          htmlFor="new-pm-fixed"
+                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                        >
+                          Taxa Fixa (R$)
+                        </label>
+                        <input
+                          id="new-pm-fixed"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.01"
+                          value={newPmFeeFixed}
+                          onChange={(e) => setNewPmFeeFixed(e.target.value)}
+                          placeholder="0,00"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-5">
+                        <label
+                          htmlFor="new-pm-desc"
+                          className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                        >
+                          Descrição (opcional)
+                        </label>
+                        <input
+                          id="new-pm-desc"
+                          type="text"
+                          maxLength={140}
+                          value={newPmDesc}
+                          onChange={(e) => setNewPmDesc(e.target.value)}
+                          placeholder="Ex.: Taxa da maquininha Stone"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        />
+                      </div>
+                      <div className="sm:col-span-4 flex flex-wrap items-center gap-3 pb-1.5">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={newPmPassFee}
+                            onChange={(e) => setNewPmPassFee(e.target.checked)}
+                            className="accent-brand-600 w-3.5 h-3.5 shrink-0"
+                          />
+                          <span>Repassar taxa</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={newPmAutoPaid}
+                            onChange={(e) => setNewPmAutoPaid(e.target.checked)}
+                            className="accent-brand-600 w-3.5 h-3.5 shrink-0"
+                          />
+                          <span>Pago auto.</span>
+                        </label>
+                      </div>
+                      <div className="sm:col-span-3">
+                        <button
+                          type="button"
+                          disabled={!newPmName.trim() || paymentMethods.length >= 30}
+                          onClick={() => {
+                            const cleanName = newPmName.trim();
+                            if (!cleanName) return;
+                            const baseSlug = cleanName
+                              .normalize('NFD')
+                              .replace(/[\u0300-\u036f]/g, '')
+                              .toLowerCase()
+                              .replace(/[^a-z0-9]+/g, '_')
+                              .replace(/^_+|_+$/g, '')
+                              .slice(0, 32);
+                            let id = baseSlug || `pm_${Date.now()}`;
+                            let n = 2;
+                            while (paymentMethods.some((pm) => pm.id === id)) {
+                              id = `${baseSlug}_${n++}`;
+                            }
+                            setPaymentMethods((prev) => [
+                              ...prev,
+                              {
+                                id,
+                                name: cleanName,
+                                kind: newPmKind,
+                                enabled: true,
+                                feePercent: Math.min(
+                                  50,
+                                  Math.max(0, Number(newPmFeePercent) || 0),
+                                ),
+                                feeFixed: Math.min(
+                                  100,
+                                  Math.max(0, Number(newPmFeeFixed) || 0),
+                                ),
+                                passFeeToCustomer: newPmPassFee,
+                                autoMarkPaid: newPmAutoPaid,
+                                description: newPmDesc.trim() || undefined,
+                              },
+                            ]);
+                            setNewPmName('');
+                            setNewPmFeePercent('');
+                            setNewPmFeeFixed('');
+                            setNewPmDesc('');
+                            setNewPmPassFee(false);
+                            setNewPmAutoPaid(false);
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 rounded-lg disabled:opacity-45 whitespace-nowrap"
+                        >
+                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Adicionar</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
 

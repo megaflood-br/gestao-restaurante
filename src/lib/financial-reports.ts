@@ -1,4 +1,13 @@
-import { PAYMENT_METHOD_LABEL, ORDER_SOURCE_LABEL } from '@/lib/formatters';
+import {
+  getOrderPaymentLabel,
+  getPaymentMethodLabel,
+  ORDER_SOURCE_LABEL,
+} from '@/lib/formatters';
+import {
+  computePaymentFee,
+  findPaymentMethodConfig,
+  getStorePaymentMethods,
+} from '@/lib/delivery-pricing';
 import { calculateItemCmv } from '@/lib/stock-engine';
 import { DEFAULT_STORE_TIMEZONE } from '@/lib/store-hours';
 import type {
@@ -60,6 +69,8 @@ export interface PaymentMixPoint {
   label: string;
   ordersCount: number;
   revenue: number;
+  feeTotal: number;
+  netRevenue: number;
   sharePct: number;
 }
 
@@ -73,6 +84,7 @@ export interface FinancialReportsBundle {
   monthlySummary: FinancialGranularitySummary;
   channelMix: ChannelMixPoint[];
   paymentMix: PaymentMixPoint[];
+  totalPaymentFees: number;
 }
 
 const MONTH_SHORT_PT = [
@@ -513,26 +525,57 @@ export function buildFinancialReportsData(
     };
   });
 
-  const paymentList: PaymentMethod[] = [
-    'pix',
-    'cartao_entrega',
-    'dinheiro',
-    'pagamento_online',
-  ];
-  const paymentMix: PaymentMixPoint[] = paymentList.map((method) => {
-    const matching = windowOrders.filter((o) => o.paymentMethod === method);
-    const revenue = round2(matching.reduce((sum, o) => sum + o.total, 0));
-    return {
-      method,
-      label: PAYMENT_METHOD_LABEL[method],
-      ordersCount: matching.length,
-      revenue,
-      sharePct:
-        totalWindowOrdersRev > 0
-          ? round2((revenue / totalWindowOrdersRev) * 100)
-          : 0,
-    };
-  });
+  const configuredPaymentMethods = getStorePaymentMethods(state.store);
+  const methodIdSet = new Set<PaymentMethod>(
+    configuredPaymentMethods.map((m) => m.id),
+  );
+  for (const order of windowOrders) {
+    if (order.paymentMethod) {
+      methodIdSet.add(order.paymentMethod);
+    }
+  }
+  const paymentList: PaymentMethod[] = Array.from(methodIdSet);
+
+  const paymentMix: PaymentMixPoint[] = paymentList
+    .map((method) => {
+      const matching = windowOrders.filter((o) => o.paymentMethod === method);
+      const revenue = round2(matching.reduce((sum, o) => sum + o.total, 0));
+      const cfg = findPaymentMethodConfig(state.store, method);
+      const feeTotal = round2(
+        matching.reduce((sum, o) => {
+          if (typeof o.paymentFeeAmount === 'number' && Number.isFinite(o.paymentFeeAmount)) {
+            return sum + o.paymentFeeAmount;
+          }
+          return sum + computePaymentFee(o.total, cfg).feeAmount;
+        }, 0),
+      );
+      const netRevenue = round2(Math.max(0, revenue - feeTotal));
+      const sampleOrder = matching[0];
+      const label = sampleOrder
+        ? getOrderPaymentLabel(sampleOrder, state.store)
+        : getPaymentMethodLabel(method, state.store, cfg?.name);
+      return {
+        method,
+        label,
+        ordersCount: matching.length,
+        revenue,
+        feeTotal,
+        netRevenue,
+        sharePct:
+          totalWindowOrdersRev > 0
+            ? round2((revenue / totalWindowOrdersRev) * 100)
+            : 0,
+      };
+    })
+    .filter(
+      (pm) =>
+        pm.ordersCount > 0 ||
+        configuredPaymentMethods.some((c) => c.id === pm.method && c.enabled),
+    );
+
+  const totalPaymentFees = round2(
+    paymentMix.reduce((sum, pm) => sum + pm.feeTotal, 0),
+  );
 
   return {
     referenceDateKey: latestDataKey,
@@ -544,5 +587,6 @@ export function buildFinancialReportsData(
     monthlySummary: monthlyFinal.summary,
     channelMix,
     paymentMix,
+    totalPaymentFees,
   };
 }

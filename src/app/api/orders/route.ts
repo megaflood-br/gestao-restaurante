@@ -19,6 +19,8 @@ import {
 } from '@/lib/crm-engine';
 import {
   calculateDeliveryQuote,
+  computePaymentFee,
+  findPaymentMethodConfig,
   getAcceptedPaymentMethods,
 } from '@/lib/delivery-pricing';
 import {
@@ -31,7 +33,7 @@ import {
   getStoreAvailability,
   isMenuItemAvailableOnDay,
 } from '@/lib/store-hours';
-import { formatCurrencyBRL } from '@/lib/formatters';
+import { formatCurrencyBRL, getPaymentMethodLabel } from '@/lib/formatters';
 import {
   broadcastOrderEvent,
   getActivePriorityOrders,
@@ -370,7 +372,23 @@ async function handlePOST(request: NextRequest) {
       }
     }
 
-    const total = Math.max(0, Number((subtotal + deliveryFee - discount).toFixed(2)));
+    const baseOrderTotal = Math.max(
+      0,
+      Number((subtotal + deliveryFee - discount).toFixed(2)),
+    );
+    const paymentMethodConfig = findPaymentMethodConfig(
+      db.store,
+      body.paymentMethod,
+    );
+    const resolvedPaymentMethodId: PaymentMethod =
+      paymentMethodConfig?.id ?? body.paymentMethod;
+    const resolvedPaymentLabel = getPaymentMethodLabel(
+      resolvedPaymentMethodId,
+      db.store,
+      paymentMethodConfig?.name,
+    );
+    const feeCalc = computePaymentFee(baseOrderTotal, paymentMethodConfig);
+    const total = Number((baseOrderTotal + feeCalc.customerSurcharge).toFixed(2));
     const maxOrderNum = db.orders.reduce(
       (max, item) => Math.max(max, item.orderNumber),
       1040,
@@ -401,6 +419,10 @@ async function handlePOST(request: NextRequest) {
         ? body.tableNumber?.trim().slice(0, 40) || undefined
         : undefined;
 
+    const autoPaidByMethod =
+      Boolean(paymentMethodConfig?.autoMarkPaid) ||
+      resolvedPaymentMethodId === 'pagamento_online';
+
     const newOrder: Order = {
       id: `ord-${nextNumber}-${Date.now()}`,
       orderNumber: nextNumber,
@@ -423,20 +445,26 @@ async function handlePOST(request: NextRequest) {
       complement: body.complement?.trim() || undefined,
       deliveryMode: body.deliveryMode,
       tableNumber: cleanTableNumber,
-      paymentMethod: body.paymentMethod,
+      paymentMethod: resolvedPaymentMethodId,
+      paymentMethodLabel: resolvedPaymentLabel,
+      paymentFeePercent: feeCalc.feePercent || undefined,
+      paymentFeeFixed: feeCalc.feeFixed || undefined,
+      paymentFeeAmount: feeCalc.feeAmount || undefined,
+      paymentFeePassedToCustomer: feeCalc.passedToCustomer || undefined,
+      netTotal: feeCalc.netTotal,
       paymentStatus:
         body.paymentStatus === 'pago' || body.paymentStatus === 'pendente'
           ? body.paymentStatus
           : matchedCustomer && isRecurringBillingCustomer(matchedCustomer)
             ? 'pendente'
-            : body.paymentMethod === 'pagamento_online'
+            : autoPaidByMethod
               ? 'pago'
               : undefined,
       paidAt:
         body.paymentStatus === 'pago' ||
         (body.paymentStatus !== 'pendente' &&
           !(matchedCustomer && isRecurringBillingCustomer(matchedCustomer)) &&
-          body.paymentMethod === 'pagamento_online')
+          autoPaidByMethod)
           ? orderTimestamp
           : undefined,
       changeFor: body.changeFor,

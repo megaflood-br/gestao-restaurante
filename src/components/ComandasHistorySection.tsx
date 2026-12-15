@@ -16,12 +16,13 @@ import {
 import {
   formatCurrencyBRL,
   formatDateTimeBR,
+  getOrderPaymentLabel,
   ORDER_SOURCE_LABEL,
   ORDER_STATUS_META,
-  PAYMENT_METHOD_LABEL,
   PAYMENT_STATUS_META,
   resolveOrderPaymentStatus,
 } from '@/lib/formatters';
+import { getStorePaymentMethods } from '@/lib/delivery-pricing';
 import { OrderDetailDrawer } from '@/components/OrderDetailDrawer';
 import { ThermalBatchPrintSheet } from '@/components/ThermalBatchPrintSheet';
 import type {
@@ -344,7 +345,7 @@ export function ComandasHistorySection({
             ? 'Retirada'
             : order.neighborhood,
         ORDER_STATUS_META[order.status].label,
-        PAYMENT_METHOD_LABEL[order.paymentMethod],
+        getOrderPaymentLabel(order, state.store),
         payStatus,
         order.items.map((i) => `${i.quantity}x ${i.name}`).join(' | '),
         order.subtotal.toFixed(2),
@@ -650,10 +651,11 @@ export function ComandasHistorySection({
             className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200"
           >
             <option value="todos">Todas formas de pgto</option>
-            <option value="pix">Pix</option>
-            <option value="cartao_entrega">Cartão</option>
-            <option value="dinheiro">Dinheiro</option>
-            <option value="pagamento_online">Pagamento Online</option>
+            {getStorePaymentMethods(state.store).map((pm) => (
+              <option key={pm.id} value={pm.id}>
+                {pm.name}
+              </option>
+            ))}
           </select>
         </div>
       </div>
@@ -762,7 +764,7 @@ export function ComandasHistorySection({
 
                       <td className="py-3 px-3 whitespace-nowrap">
                         <div className="text-slate-700 dark:text-slate-300">
-                          {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                          {getOrderPaymentLabel(order, state.store)}
                         </div>
                         {order.status !== 'cancelado' && (
                           <div className={`text-[11px] font-semibold ${payMeta.textClass}`}>

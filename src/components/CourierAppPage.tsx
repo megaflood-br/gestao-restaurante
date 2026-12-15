@@ -54,9 +54,9 @@ import {
   formatCurrencyBRL,
   formatDateTimeBR,
   formatTimeBR,
+  getOrderPaymentLabel,
   LEDGER_TYPE_LABEL,
   ORDER_STATUS_META,
-  PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
 import { formatDateBRFromYMD } from '@/lib/staff-engine';
 import {
@@ -1486,7 +1486,7 @@ export function CourierAppPage({
             <div className="min-w-0">
               <p className="text-xs font-extrabold text-amber-900 dark:text-amber-200 uppercase tracking-wide">
                 Cobrar {formatCurrencyBRL(order.total)} ·{' '}
-                {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                {getOrderPaymentLabel(order, state.store)}
               </p>
               {order.paymentMethod === 'dinheiro' && changeNeeded > 0 && (
                 <p className="text-xs font-bold font-mono-tabular text-amber-800 dark:text-amber-300 mt-0.5">
@@ -1505,7 +1505,7 @@ export function CourierAppPage({
           <div className="flex items-center justify-between text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
             <span className="inline-flex items-center gap-1.5">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              Já pago ({PAYMENT_METHOD_LABEL[order.paymentMethod]}) · Não cobrar
+              Já pago ({getOrderPaymentLabel(order, state.store)}) · Não cobrar
             </span>
             <span className="font-mono-tabular text-slate-500 dark:text-slate-400 font-medium">
               {formatCurrencyBRL(order.total)}
@@ -2581,7 +2581,7 @@ export function CourierAppPage({
               <p className="text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/80 dark:border-slate-800">
                 Pagamento:{' '}
                 <strong className="text-slate-900 dark:text-white">
-                  {PAYMENT_METHOD_LABEL[confirmDeliveryOrder.paymentMethod]}
+                  {getOrderPaymentLabel(confirmDeliveryOrder, state.store)}
                 </strong>
               </p>
             </div>

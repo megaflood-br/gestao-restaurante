@@ -3,6 +3,8 @@ import type {
   DistanceFeeTier,
   NeighborhoodFeeRule,
   PaymentMethod,
+  PaymentMethodConfig,
+  PaymentMethodKind,
   StoreSettings,
 } from '@/types/delivery';
 
@@ -206,23 +208,245 @@ export const ALL_PAYMENT_METHODS: PaymentMethod[] = [
   'pagamento_online',
 ];
 
-export function getAcceptedPaymentMethods(
-  store?: Pick<StoreSettings, 'acceptedPaymentMethods'> | null,
-): PaymentMethod[] {
-  const configured = store?.acceptedPaymentMethods;
+export const PAYMENT_METHOD_KIND_LABEL: Record<PaymentMethodKind, string> = {
+  pix: 'Pix',
+  dinheiro: 'Dinheiro',
+  cartao_debito: 'Cartão de Débito',
+  cartao_credito: 'Cartão de Crédito',
+  vale_refeicao: 'Vale-Refeição / Alimentação',
+  online: 'Pagamento Online',
+  outro: 'Outro',
+};
+
+export const VALID_PAYMENT_METHOD_KINDS: readonly PaymentMethodKind[] = [
+  'pix',
+  'dinheiro',
+  'cartao_debito',
+  'cartao_credito',
+  'vale_refeicao',
+  'online',
+  'outro',
+];
+
+export const DEFAULT_PAYMENT_METHOD_CONFIGS: PaymentMethodConfig[] = [
+  {
+    id: 'pix',
+    name: 'Pix',
+    kind: 'pix',
+    description: 'Chave Pix e Copia e Cola automático',
+    enabled: true,
+    feePercent: 0,
+    feeFixed: 0,
+    passFeeToCustomer: false,
+    autoMarkPaid: false,
+  },
+  {
+    id: 'cartao_entrega',
+    name: 'Cartão na Entrega',
+    kind: 'cartao_credito',
+    description: 'Maquininha crédito ou débito com o entregador',
+    enabled: true,
+    feePercent: 0,
+    feeFixed: 0,
+    passFeeToCustomer: false,
+    autoMarkPaid: false,
+  },
+  {
+    id: 'dinheiro',
+    name: 'Dinheiro',
+    kind: 'dinheiro',
+    description: 'Pagamento em espécie com opção de troco',
+    enabled: true,
+    feePercent: 0,
+    feeFixed: 0,
+    passFeeToCustomer: false,
+    autoMarkPaid: false,
+  },
+  {
+    id: 'pagamento_online',
+    name: 'Pagamento Online',
+    kind: 'online',
+    description: 'Cartão online pelo cardápio digital',
+    enabled: true,
+    feePercent: 0,
+    feeFixed: 0,
+    passFeeToCustomer: false,
+    autoMarkPaid: true,
+  },
+];
+
+export function getStorePaymentMethods(
+  store?: Pick<StoreSettings, 'paymentMethods' | 'acceptedPaymentMethods'> | null,
+): PaymentMethodConfig[] {
+  const configured = store?.paymentMethods;
   if (Array.isArray(configured) && configured.length > 0) {
-    const unique: PaymentMethod[] = [];
-    for (const method of configured) {
-      if (
-        (ALL_PAYMENT_METHODS as readonly string[]).includes(method) &&
-        !unique.includes(method)
-      ) {
-        unique.push(method);
-      }
+    const seen = new Set<string>();
+    const list: PaymentMethodConfig[] = [];
+    for (const item of configured) {
+      if (!item || typeof item.id !== 'string' || !item.id.trim()) continue;
+      const id = item.id.trim();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const kind: PaymentMethodKind = VALID_PAYMENT_METHOD_KINDS.includes(
+        item.kind,
+      )
+        ? item.kind
+        : id === 'pix'
+          ? 'pix'
+          : id === 'dinheiro'
+            ? 'dinheiro'
+            : id === 'pagamento_online'
+              ? 'online'
+              : 'outro';
+      list.push({
+        id,
+        name:
+          typeof item.name === 'string' && item.name.trim()
+            ? item.name.trim()
+            : id,
+        kind,
+        description:
+          typeof item.description === 'string' && item.description.trim()
+            ? item.description.trim()
+            : undefined,
+        enabled: item.enabled !== false,
+        feePercent:
+          typeof item.feePercent === 'number' &&
+          Number.isFinite(item.feePercent) &&
+          item.feePercent >= 0
+            ? Number(Math.min(50, item.feePercent).toFixed(2))
+            : 0,
+        feeFixed:
+          typeof item.feeFixed === 'number' &&
+          Number.isFinite(item.feeFixed) &&
+          item.feeFixed >= 0
+            ? Number(Math.min(100, item.feeFixed).toFixed(2))
+            : 0,
+        passFeeToCustomer: Boolean(item.passFeeToCustomer),
+        autoMarkPaid:
+          typeof item.autoMarkPaid === 'boolean'
+            ? item.autoMarkPaid
+            : id === 'pagamento_online' || kind === 'online',
+      });
     }
-    if (unique.length > 0) return unique;
+    if (list.length > 0) return list;
   }
-  return [...ALL_PAYMENT_METHODS];
+
+  const legacyAccepted = store?.acceptedPaymentMethods;
+  const hasLegacyList =
+    Array.isArray(legacyAccepted) && legacyAccepted.length > 0;
+  return DEFAULT_PAYMENT_METHOD_CONFIGS.map((def) => ({
+    ...def,
+    enabled: hasLegacyList ? legacyAccepted.includes(def.id) : true,
+  }));
+}
+
+export function getEnabledPaymentMethods(
+  store?: Pick<StoreSettings, 'paymentMethods' | 'acceptedPaymentMethods'> | null,
+): PaymentMethodConfig[] {
+  const all = getStorePaymentMethods(store);
+  const enabled = all.filter((m) => m.enabled);
+  return enabled.length > 0 ? enabled : all.slice(0, 1);
+}
+
+export function getAcceptedPaymentMethods(
+  store?: Pick<StoreSettings, 'paymentMethods' | 'acceptedPaymentMethods'> | null,
+): PaymentMethod[] {
+  return getEnabledPaymentMethods(store).map((m) => m.id);
+}
+
+export function findPaymentMethodConfig(
+  store: Pick<StoreSettings, 'paymentMethods' | 'acceptedPaymentMethods'> | null | undefined,
+  methodIdOrName: string | undefined,
+): PaymentMethodConfig | undefined {
+  if (!methodIdOrName?.trim()) return undefined;
+  const all = getStorePaymentMethods(store);
+  const exact = all.find((m) => m.id === methodIdOrName);
+  if (exact) return exact;
+  const norm = normalizeText(methodIdOrName);
+  return all.find(
+    (m) => normalizeText(m.id) === norm || normalizeText(m.name) === norm,
+  );
+}
+
+export interface PaymentFeeCalculation {
+  feePercent: number;
+  feeFixed: number;
+  feeAmount: number;
+  customerSurcharge: number;
+  netTotal: number;
+  passedToCustomer: boolean;
+}
+
+export function computePaymentFee(
+  baseAmount: number,
+  config?: Pick<
+    PaymentMethodConfig,
+    'feePercent' | 'feeFixed' | 'passFeeToCustomer'
+  > | null,
+): PaymentFeeCalculation {
+  const safeBase = Math.max(0, Number.isFinite(baseAmount) ? baseAmount : 0);
+  const feePercent =
+    config && Number.isFinite(config.feePercent) && config.feePercent > 0
+      ? Number(Math.min(50, config.feePercent).toFixed(2))
+      : 0;
+  const feeFixed =
+    config && Number.isFinite(config.feeFixed) && config.feeFixed > 0
+      ? Number(Math.min(100, config.feeFixed).toFixed(2))
+      : 0;
+  const passedToCustomer = Boolean(config?.passFeeToCustomer);
+
+  if (safeBase <= 0 || (feePercent === 0 && feeFixed === 0)) {
+    return {
+      feePercent,
+      feeFixed,
+      feeAmount: 0,
+      customerSurcharge: 0,
+      netTotal: Number(safeBase.toFixed(2)),
+      passedToCustomer,
+    };
+  }
+
+  const rawFee = Number(((safeBase * feePercent) / 100 + feeFixed).toFixed(2));
+  if (passedToCustomer) {
+    return {
+      feePercent,
+      feeFixed,
+      feeAmount: rawFee,
+      customerSurcharge: rawFee,
+      netTotal: Number(safeBase.toFixed(2)),
+      passedToCustomer: true,
+    };
+  }
+
+  return {
+    feePercent,
+    feeFixed,
+    feeAmount: rawFee,
+    customerSurcharge: 0,
+    netTotal: Math.max(0, Number((safeBase - rawFee).toFixed(2))),
+    passedToCustomer: false,
+  };
+}
+
+export function formatPaymentFeeTag(
+  config?: Pick<
+    PaymentMethodConfig,
+    'feePercent' | 'feeFixed' | 'passFeeToCustomer'
+  > | null,
+): string {
+  if (!config) return 'Sem taxa';
+  const parts: string[] = [];
+  if (config.feePercent > 0) {
+    parts.push(`${String(config.feePercent).replace('.', ',')}%`);
+  }
+  if (config.feeFixed > 0) {
+    parts.push(
+      `R$ ${config.feeFixed.toFixed(2).replace('.', ',')}`,
+    );
+  }
+  if (parts.length === 0) return 'Sem taxa';
+  return parts.join(' + ');
 }
 
 export interface OrderEtaBreakdown {

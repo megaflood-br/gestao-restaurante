@@ -19,7 +19,13 @@ import {
 } from 'lucide-react';
 import { formatCurrencyBRL } from '@/lib/formatters';
 import { authFetch } from '@/lib/auth-client';
-import { calculateDeliveryQuote } from '@/lib/delivery-pricing';
+import {
+  calculateDeliveryQuote,
+  computePaymentFee,
+  findPaymentMethodConfig,
+  formatPaymentFeeTag,
+  getStorePaymentMethods,
+} from '@/lib/delivery-pricing';
 import {
   getCuratedNeighborhoodsForCity,
   isLegacySaoPauloSeedNeighborhoods,
@@ -178,7 +184,16 @@ export function ManualOrderModal({
   const [highlightedIdx, setHighlightedIdx] = useState(0);
   const [address, setAddress] = useState('');
   const [neighborhood, setNeighborhood] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('pix');
+  const configuredPaymentMethods = useMemo(
+    () => getStorePaymentMethods(state.store),
+    [state.store],
+  );
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    () =>
+      getStorePaymentMethods(state.store).find((m) => m.enabled)?.id ??
+      getStorePaymentMethods(state.store)[0]?.id ??
+      'pix',
+  );
   const [paymentStatus, setPaymentStatus] = useState<OrderPaymentStatus>(
     initialRetroactive ? 'pago' : 'pendente',
   );
@@ -371,10 +386,15 @@ export function ManualOrderModal({
 
   const deliveryFee = rewardEffect.freeDelivery ? 0 : quote.deliveryFee;
   const rewardDiscount = rewardEffect.freeDelivery ? 0 : rewardEffect.discount;
-  const total = Math.max(
+  const baseTotal = Math.max(
     0,
     Number((subtotal + deliveryFee - rewardDiscount).toFixed(2)),
   );
+  const selectedPaymentConfig =
+    configuredPaymentMethods.find((m) => m.id === paymentMethod) ??
+    findPaymentMethodConfig(state.store, paymentMethod);
+  const paymentFeeCalc = computePaymentFee(baseTotal, selectedPaymentConfig);
+  const total = Number((baseTotal + paymentFeeCalc.customerSurcharge).toFixed(2));
 
   const handleAddOrderItem = (newItem: OrderItem) => {
     const newSig = getCartItemSignature(newItem);
@@ -1609,16 +1629,28 @@ export function ManualOrderModal({
                   onChange={(e) => {
                     const next = e.target.value as PaymentMethod;
                     setPaymentMethod(next);
-                    if (next === 'pagamento_online') {
+                    const nextCfg = configuredPaymentMethods.find(
+                      (m) => m.id === next,
+                    );
+                    if (
+                      nextCfg?.autoMarkPaid &&
+                      !(matchedCustomer && isRecurringBillingCustomer(matchedCustomer))
+                    ) {
                       setPaymentStatus('pago');
                     }
                   }}
                   className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 >
-                  <option value="pix">Pix</option>
-                  <option value="cartao_entrega">Cartão na Entrega</option>
-                  <option value="dinheiro">Dinheiro</option>
-                  <option value="pagamento_online">Pagamento Online</option>
+                  {configuredPaymentMethods.map((pm) => {
+                    const tag = formatPaymentFeeTag(pm);
+                    return (
+                      <option key={pm.id} value={pm.id}>
+                        {pm.name}
+                        {tag ? ` (taxa ${tag})` : ''}
+                        {!pm.enabled ? ' [inativo]' : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div>
@@ -1765,20 +1797,29 @@ export function ManualOrderModal({
           </div>
 
           <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-4">
-            <div className="text-xs">
-              <span className="text-slate-500">Total com taxa: </span>
-              <span className="text-base font-bold font-mono-tabular text-slate-900 dark:text-white">
-                {formatCurrencyBRL(total)}
-              </span>
-              {rewardDiscount > 0 && (
-                <span className="ml-2 font-mono-tabular text-emerald-700 dark:text-emerald-400">
-                  (-{formatCurrencyBRL(rewardDiscount)} prêmio)
+            <div className="text-xs space-y-0.5">
+              <div>
+                <span className="text-slate-500">Total com taxa: </span>
+                <span className="text-base font-bold font-mono-tabular text-slate-900 dark:text-white">
+                  {formatCurrencyBRL(total)}
                 </span>
-              )}
-              {rewardEffect.freeDelivery && (
-                <span className="ml-2 font-semibold text-emerald-700 dark:text-emerald-400">
-                  (Frete Grátis prêmio)
-                </span>
+                {rewardDiscount > 0 && (
+                  <span className="ml-2 font-mono-tabular text-emerald-700 dark:text-emerald-400">
+                    (-{formatCurrencyBRL(rewardDiscount)} prêmio)
+                  </span>
+                )}
+                {rewardEffect.freeDelivery && (
+                  <span className="ml-2 font-semibold text-emerald-700 dark:text-emerald-400">
+                    (Frete Grátis prêmio)
+                  </span>
+                )}
+              </div>
+              {paymentFeeCalc.feeAmount > 0 && (
+                <p className="text-[11px] font-mono-tabular text-amber-700 dark:text-amber-400">
+                  {paymentFeeCalc.passedToCustomer
+                    ? `Inclui taxa de pagamento repassada (+${formatCurrencyBRL(paymentFeeCalc.customerSurcharge)})`
+                    : `Taxa operadora: -${formatCurrencyBRL(paymentFeeCalc.feeAmount)} · Líquido loja: ${formatCurrencyBRL(paymentFeeCalc.netTotal)}`}
+                </p>
               )}
             </div>
             <div className="flex items-center gap-2">

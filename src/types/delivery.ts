@@ -29,11 +29,37 @@ export type OrderPriority = 'normal' | 'prioritario';
 
 export type OrderSource = 'cardapio' | 'whatsapp' | 'balcao' | 'salao';
 
+export type PaymentMethodKind =
+  | 'pix'
+  | 'dinheiro'
+  | 'cartao_debito'
+  | 'cartao_credito'
+  | 'vale_refeicao'
+  | 'online'
+  | 'outro';
+
 export type PaymentMethod =
   | 'pix'
   | 'cartao_entrega'
   | 'dinheiro'
-  | 'pagamento_online';
+  | 'pagamento_online'
+  | (string & {});
+
+export interface PaymentMethodConfig {
+  id: PaymentMethod;
+  name: string;
+  kind: PaymentMethodKind;
+  description?: string;
+  enabled: boolean;
+  /** Taxa percentual cobrada pela operadora/maquininha (ex.: 2.49 para 2,49%) */
+  feePercent: number;
+  /** Taxa fixa por transação em R$ (ex.: 0.50) */
+  feeFixed: number;
+  /** Se true, soma a taxa ao total pago pelo cliente; se false, é descontada do líquido da loja */
+  passFeeToCustomer?: boolean;
+  /** Se true, marca o pedido automaticamente como pago ao criar */
+  autoMarkPaid?: boolean;
+}
 
 export type OrderPaymentStatus = 'pago' | 'pendente';
 
@@ -136,6 +162,8 @@ export interface StoreWeeklySchedule {
 
 export type StorePixKeyType = 'cnpj' | 'cpf' | 'telefone' | 'email' | 'aleatoria';
 
+export type ThermalPrintMode = 'grafico' | 'texto_puro';
+
 export interface StoreSettings {
   name: string;
   segment: string;
@@ -162,9 +190,12 @@ export interface StoreSettings {
   freeDeliveryMin: number;
   estimatedMinutes: number;
   acceptedPaymentMethods?: PaymentMethod[];
+  paymentMethods?: PaymentMethodConfig[];
   autoAcceptOrders?: boolean;
   autoPrint80mm?: boolean;
   autoPrintCopies?: number;
+  thermalPrintMode?: ThermalPrintMode;
+  thermalColumns?: number;
   pixKeyType?: StorePixKeyType;
   pixKey?: string;
   pixRecipientName?: string;
@@ -294,6 +325,12 @@ export interface Order {
   deliveryMode: DeliveryMode;
   tableNumber?: string;
   paymentMethod: PaymentMethod;
+  paymentMethodLabel?: string;
+  paymentFeePercent?: number;
+  paymentFeeFixed?: number;
+  paymentFeeAmount?: number;
+  paymentFeePassedToCustomer?: boolean;
+  netTotal?: number;
   paymentStatus?: OrderPaymentStatus;
   paidAt?: string;
   changeFor?: number;

@@ -17,13 +17,16 @@ import {
 import {
   formatCurrencyBRL,
   formatTimeBR,
+  getOrderPaymentLabel,
   ORDER_STATUS_META,
-  PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
 import {
   calculateDeliveryQuote,
   computeOrderEstimatedMinutes,
-  getAcceptedPaymentMethods,
+  computePaymentFee,
+  findPaymentMethodConfig,
+  formatPaymentFeeTag,
+  getEnabledPaymentMethods,
 } from '@/lib/delivery-pricing';
 import {
   getCuratedNeighborhoodsForCity,
@@ -214,18 +217,25 @@ export function CartCheckoutDrawer({
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
   const [couponError, setCouponError] = useState('');
 
-  const acceptedPaymentMethods = useMemo(
-    () => getAcceptedPaymentMethods(store),
+  const enabledPaymentMethods = useMemo(
+    () => getEnabledPaymentMethods(store),
     [store],
   );
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
-    () => getAcceptedPaymentMethods(store)[0] ?? 'pix',
+    () => getEnabledPaymentMethods(store)[0]?.id ?? 'pix',
   );
   useEffect(() => {
-    if (!acceptedPaymentMethods.includes(paymentMethod)) {
-      setPaymentMethod(acceptedPaymentMethods[0] ?? 'pix');
+    if (!enabledPaymentMethods.some((pm) => pm.id === paymentMethod)) {
+      setPaymentMethod(enabledPaymentMethods[0]?.id ?? 'pix');
     }
-  }, [acceptedPaymentMethods, paymentMethod]);
+  }, [enabledPaymentMethods, paymentMethod]);
+
+  const selectedPaymentConfig = useMemo(
+    () =>
+      enabledPaymentMethods.find((pm) => pm.id === paymentMethod) ??
+      findPaymentMethodConfig(store, paymentMethod),
+    [enabledPaymentMethods, paymentMethod, store],
+  );
 
   const [cardBrandOnDelivery, setCardBrandOnDelivery] = useState('Crédito');
   const [needsChange, setNeedsChange] = useState(false);
@@ -307,9 +317,20 @@ export function CartCheckoutDrawer({
 
   const deliveryFee = quote.deliveryFee;
 
-  const total = Math.max(0, Number((subtotal + deliveryFee - discount).toFixed(2)));
+  const baseTotal = Math.max(0, Number((subtotal + deliveryFee - discount).toFixed(2)));
+  const paymentFeeCalc = useMemo(
+    () => computePaymentFee(baseTotal, selectedPaymentConfig),
+    [baseTotal, selectedPaymentConfig],
+  );
+  const total = Number((baseTotal + paymentFeeCalc.customerSurcharge).toFixed(2));
+  const isCashPayment =
+    paymentMethod === 'dinheiro' || selectedPaymentConfig?.kind === 'dinheiro';
+  const isPixPayment =
+    paymentMethod === 'pix' || selectedPaymentConfig?.kind === 'pix';
+  const isOnlinePayment =
+    paymentMethod === 'pagamento_online' || selectedPaymentConfig?.kind === 'online';
   const changeAmount =
-    needsChange && Number(changeFor) > total
+    isCashPayment && needsChange && Number(changeFor) > total
       ? Number((Number(changeFor) - total).toFixed(2))
       : 0;
 
@@ -463,7 +484,7 @@ export function CartCheckoutDrawer({
       return;
     }
 
-    if (paymentMethod === 'dinheiro' && needsChange && Number(changeFor) < total) {
+    if (isCashPayment && needsChange && Number(changeFor) < total) {
       setSubmitError('Informe um valor para troco maior que o total do pedido.');
       return;
     }
@@ -475,9 +496,9 @@ export function CartCheckoutDrawer({
       if (paymentMethod === 'cartao_entrega') {
         extraNoteParts.push(`Maquininha: ${cardBrandOnDelivery}`);
       }
-      if (paymentMethod === 'pagamento_online') {
+      if (isOnlinePayment && onlineCardLast4.trim()) {
         extraNoteParts.push(
-          `Pago online (Cartão final ${onlineCardLast4 || '4242'})`,
+          `Pago online (Cartão final ${onlineCardLast4.trim()})`,
         );
       }
 
@@ -510,7 +531,7 @@ export function CartCheckoutDrawer({
               : undefined,
           paymentMethod,
           changeFor:
-            paymentMethod === 'dinheiro' && needsChange
+            isCashPayment && needsChange
               ? Number(changeFor)
               : undefined,
           couponCode: appliedCoupon?.code,
@@ -1089,16 +1110,11 @@ export function CartCheckoutDrawer({
                   Forma de Pagamento
                 </p>
                 <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      { id: 'pix', label: 'Pix (Copia e Cola)' },
-                      { id: 'cartao_entrega', label: 'Cartão na Entrega' },
-                      { id: 'dinheiro', label: 'Dinheiro (Troco)' },
-                      { id: 'pagamento_online', label: 'Pagamento Online' },
-                    ] as const
-                  )
-                    .filter((method) => acceptedPaymentMethods.includes(method.id))
-                    .map((method) => (
+                  {enabledPaymentMethods.map((method) => {
+                    const feeTag = method.passFeeToCustomer
+                      ? formatPaymentFeeTag(method)
+                      : null;
+                    return (
                       <button
                         key={method.id}
                         type="button"
@@ -1109,12 +1125,29 @@ export function CartCheckoutDrawer({
                             : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
                         }`}
                       >
-                        {method.label}
+                        <span className="block font-semibold">{method.name}</span>
+                        {feeTag && (
+                          <span className="block text-[10px] font-mono-tabular text-amber-700 dark:text-amber-400 mt-0.5">
+                            +{feeTag}
+                          </span>
+                        )}
                       </button>
-                    ))}
+                    );
+                  })}
                 </div>
 
-                {paymentMethod === 'pix' && (
+                {paymentFeeCalc.passedToCustomer && paymentFeeCalc.customerSurcharge > 0 && (
+                  <div className="px-3 py-2 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg flex items-center justify-between text-xs text-amber-900 dark:text-amber-200">
+                    <span>
+                      Taxa da forma de pagamento ({formatPaymentFeeTag(selectedPaymentConfig!)})
+                    </span>
+                    <strong className="font-mono-tabular">
+                      +{formatCurrencyBRL(paymentFeeCalc.customerSurcharge)}
+                    </strong>
+                  </div>
+                )}
+
+                {isPixPayment && (
                   <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
                     <QrCode className="w-4 h-4 shrink-0 mt-0.5 text-brand-600 dark:text-brand-400" />
                     <span>
@@ -1145,7 +1178,7 @@ export function CartCheckoutDrawer({
                   </div>
                 )}
 
-                {paymentMethod === 'dinheiro' && (
+                {isCashPayment && (
                   <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2.5">
                     <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                       <input
@@ -1185,18 +1218,18 @@ export function CartCheckoutDrawer({
                   </div>
                 )}
 
-                {paymentMethod === 'pagamento_online' && (
+                {isOnlinePayment && (
                   <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg space-y-2 text-xs">
                     <div className="flex items-center gap-2 font-medium text-slate-800 dark:text-slate-200">
                       <CreditCard className="w-4 h-4 text-brand-600 dark:text-brand-400" />
-                      <span>Checkout Online Simulado (Cartão de Crédito)</span>
+                      <span>Pagamento Online</span>
                     </div>
                     <input
                       type="text"
                       maxLength={4}
                       value={onlineCardLast4}
                       onChange={(e) => setOnlineCardLast4(e.target.value.replace(/\D/g, ''))}
-                      placeholder="4 últimos dígitos do cartão (ex.: 4242)"
+                      placeholder="4 últimos dígitos do cartão (opcional)"
                       className="w-full px-3 py-2 text-xs font-mono-tabular bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
                     />
                   </div>
@@ -1266,7 +1299,9 @@ export function CartCheckoutDrawer({
               </p>
             </div>
 
-            {confirmedOrder.paymentMethod === 'pix' && (
+            {(confirmedOrder.paymentMethod === 'pix' ||
+              findPaymentMethodConfig(store, confirmedOrder.paymentMethod)?.kind ===
+                'pix') && (
               <div className="p-4 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-900 dark:text-white">
@@ -1328,7 +1363,7 @@ export function CartCheckoutDrawer({
               <div className="flex justify-between">
                 <span className="text-slate-500">Pagamento</span>
                 <span className="font-medium text-slate-900 dark:text-white">
-                  {PAYMENT_METHOD_LABEL[confirmedOrder.paymentMethod]}
+                  {getOrderPaymentLabel(confirmedOrder, store)}
                 </span>
               </div>
               <div className="flex justify-between">

@@ -29,11 +29,11 @@ import {
   formatCurrencyBRL,
   formatDateTimeBR,
   formatTimeBR,
+  getOrderPaymentLabel,
   LOYALTY_PROMO_TYPE_LABEL,
   LOYALTY_REWARD_TYPE_LABEL,
   ORDER_SOURCE_LABEL,
   ORDER_STATUS_META,
-  PAYMENT_METHOD_LABEL,
   PAYMENT_STATUS_META,
   resolveOrderPaymentStatus,
 } from '@/lib/formatters';
@@ -1436,7 +1436,7 @@ export function CrmLoyaltySection({
                                       ? `Salão (${order.tableNumber})`
                                       : 'Salão'
                                     : order.neighborhood || 'Entrega'}{' '}
-                                · {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                                · {getOrderPaymentLabel(order, state.store)}
                               </p>
 
                               {order.loyaltyRewardTitle && (

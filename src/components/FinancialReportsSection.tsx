@@ -820,6 +820,9 @@ export function FinancialReportsSection({
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Consolidado dos pedidos nos últimos {monthlyWindow} meses
+                    {reports.totalPaymentFees > 0
+                      ? ` · Taxas de pagamento: −${formatCurrencyBRL(reports.totalPaymentFees)}`
+                      : ''}
                   </p>
                 </div>
                 {onOpenCosts && (
@@ -833,34 +836,43 @@ export function FinancialReportsSection({
                   </button>
                 )}
               </div>
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <th className="py-2.5 px-6">Modalidade</th>
-                    <th className="py-2.5 px-4 text-right">Pedidos</th>
-                    <th className="py-2.5 px-4 text-right">Part.</th>
-                    <th className="py-2.5 px-6 text-right">Faturamento</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {reports.paymentMix.map((pm) => (
-                    <tr key={pm.method} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-6 font-medium text-slate-900 dark:text-white">
-                        {pm.label}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular text-slate-600 dark:text-slate-300">
-                        {pm.ordersCount}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular text-slate-500 dark:text-slate-400">
-                        {pm.sharePct}%
-                      </td>
-                      <td className="py-3 px-6 text-right font-mono-tabular font-semibold text-slate-900 dark:text-white">
-                        {formatCurrencyBRL(pm.revenue)}
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 px-5">Modalidade</th>
+                      <th className="py-2.5 px-3 text-right">Pedidos</th>
+                      <th className="py-2.5 px-3 text-right">Bruto</th>
+                      <th className="py-2.5 px-3 text-right">Taxas</th>
+                      <th className="py-2.5 px-5 text-right">Líquido</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {reports.paymentMix.map((pm) => (
+                      <tr key={pm.method} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="py-3 px-5 font-medium text-slate-900 dark:text-white">
+                          <span>{pm.label}</span>
+                          <span className="ml-1.5 text-[11px] font-mono-tabular text-slate-400">
+                            ({pm.sharePct}%)
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-tabular text-slate-600 dark:text-slate-300">
+                          {pm.ordersCount}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-tabular text-slate-700 dark:text-slate-300">
+                          {formatCurrencyBRL(pm.revenue)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-tabular text-amber-700 dark:text-amber-400">
+                          {pm.feeTotal > 0 ? `−${formatCurrencyBRL(pm.feeTotal)}` : '—'}
+                        </td>
+                        <td className="py-3 px-5 text-right font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400">
+                          {formatCurrencyBRL(pm.netRevenue)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
           </div>
 

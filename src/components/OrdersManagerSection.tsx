@@ -18,9 +18,9 @@ import {
   formatCurrencyBRL,
   formatDateTimeBR,
   formatTimeBR,
+  getOrderPaymentLabel,
   ORDER_SOURCE_LABEL,
   ORDER_STATUS_META,
-  PAYMENT_METHOD_LABEL,
   resolveOrderPaymentStatus,
 } from '@/lib/formatters';
 import { ManualOrderModal } from '@/components/ManualOrderModal';
@@ -506,7 +506,7 @@ export function OrdersManagerSection({
 
                             <div className="pt-1 flex items-center justify-between text-xs">
                               <span className="text-slate-500 dark:text-slate-400 truncate">
-                                {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                                {getOrderPaymentLabel(order, state.store)}
                                 {order.status !== 'cancelado' &&
                                   resolveOrderPaymentStatus(order) === 'pendente' && (
                                     <span className="ml-1.5 font-semibold text-amber-700 dark:text-amber-400">
@@ -688,7 +688,7 @@ export function OrdersManagerSection({
                           </div>
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          <div>{PAYMENT_METHOD_LABEL[order.paymentMethod]}</div>
+                          <div>{getOrderPaymentLabel(order, state.store)}</div>
                           {order.status !== 'cancelado' &&
                             resolveOrderPaymentStatus(order) === 'pendente' && (
                               <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">

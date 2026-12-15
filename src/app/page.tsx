@@ -1,8 +1,5 @@
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
-import { DeliveryShell } from '@/components/DeliveryShell';
-import { GastrooLandingPage } from '@/components/GastrooLandingPage';
-import { PublicMenuPage } from '@/components/PublicMenuPage';
 import { isCustomerMenuHost } from '@/lib/domain-routing';
 import {
   findTenantByHost,
@@ -57,8 +54,10 @@ export default async function HomePage() {
   const hostTenant = findTenantByHost(host);
   if (hostTenant) {
     if (hostTenant.isPublicMenuHost) {
+      const { PublicMenuPage } = await import('@/components/PublicMenuPage');
       return <PublicMenuPage tenantSlug={hostTenant.tenant.slug} />;
     }
+    const { DeliveryShell } = await import('@/components/DeliveryShell');
     return <DeliveryShell tenantSlug={hostTenant.tenant.slug} />;
   }
 
@@ -73,6 +72,9 @@ export default async function HomePage() {
       pathname: '/',
       requestHost: host,
     });
+    const { GastrooLandingPage } = await import(
+      '@/components/GastrooLandingPage'
+    );
 
     return (
       <>
@@ -91,8 +93,10 @@ export default async function HomePage() {
   }
 
   if (isCustomerMenuHost(host)) {
+    const { PublicMenuPage } = await import('@/components/PublicMenuPage');
     return <PublicMenuPage tenantSlug="default" />;
   }
 
+  const { DeliveryShell } = await import('@/components/DeliveryShell');
   return <DeliveryShell tenantSlug="default" />;
 }

@@ -3,8 +3,8 @@
 import {
   formatCurrencyBRL,
   formatDateTimeBR,
+  getOrderPaymentLabel,
   ORDER_SOURCE_LABEL,
-  PAYMENT_METHOD_LABEL,
   resolveOrderPaymentStatus,
 } from '@/lib/formatters';
 import type { Order, StoreSettings } from '@/types/delivery';
@@ -105,11 +105,19 @@ export function ThermalBatchPrintSheet({
                     <span>-{formatCurrencyBRL(order.discount)}</span>
                   </div>
                 )}
+                {order.paymentFeePassedToCustomer &&
+                  typeof order.paymentFeeAmount === 'number' &&
+                  order.paymentFeeAmount > 0 && (
+                    <div className="flex justify-between">
+                      <span>TAXA PAGAMENTO</span>
+                      <span>+{formatCurrencyBRL(order.paymentFeeAmount)}</span>
+                    </div>
+                  )}
                 <div className="flex justify-between font-bold text-sm">
                   <span>TOTAL</span>
                   <span>{formatCurrencyBRL(order.total)}</span>
                 </div>
-                <p>PGTO: {PAYMENT_METHOD_LABEL[order.paymentMethod]}</p>
+                <p>PGTO: {getOrderPaymentLabel(order, store)}</p>
                 <p className="font-bold text-center border border-dashed border-black py-0.5 mt-1">
                   {payStatus === 'pendente'
                     ? '*** PENDENTE DE PAGAMENTO ***'

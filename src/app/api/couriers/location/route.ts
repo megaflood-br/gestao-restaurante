@@ -11,6 +11,7 @@ import {
   broadcastOrderEvent,
   getActiveCourierLocations,
 } from '@/lib/realtime-bus';
+import { getOrderPaymentLabel } from '@/lib/formatters';
 import { withTenantHandler } from '@/lib/tenant-request';
 import type { CourierLiveLocation } from '@/types/delivery';
 
@@ -291,6 +292,7 @@ async function handleGET(request: NextRequest) {
           neighborhood: order.neighborhood,
           deliveryMode: order.deliveryMode,
           paymentMethod: order.paymentMethod,
+          paymentMethodLabel: getOrderPaymentLabel(order, db.store),
           total: order.total,
           status: order.status,
           courierId: isOutForDelivery ? order.courierId : undefined,

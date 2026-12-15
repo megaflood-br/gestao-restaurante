@@ -247,6 +247,26 @@
     margin: 5px auto;
     image-rendering: pixelated;
   }
+  #gastroo-direct-print-root .g80-ticket-text {
+    width: auto;
+    margin: 0;
+    padding: 0;
+    page-break-after: always;
+    break-after: page;
+  }
+  #gastroo-direct-print-root .g80-ticket-text:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  #gastroo-direct-print-root .g80-pre {
+    margin: 0;
+    padding: 0;
+    white-space: pre;
+    font-family: "Courier New", Courier, monospace !important;
+    font-size: 11px !important;
+    line-height: 1.25 !important;
+    color: #000000 !important;
+  }
 }
 
 #gastroo-direct-print-root {

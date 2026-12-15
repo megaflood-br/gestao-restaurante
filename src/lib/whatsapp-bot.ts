@@ -1,9 +1,18 @@
-import { formatCurrencyBRL, ORDER_STATUS_META, PAYMENT_METHOD_LABEL } from '@/lib/formatters';
+import {
+  formatCurrencyBRL,
+  getOrderPaymentLabel,
+  getPaymentMethodLabel,
+  ORDER_STATUS_META,
+} from '@/lib/formatters';
 import { parseStoreLocation } from '@/lib/brazil-cities';
 import {
   calculateDeliveryQuote,
   computeOrderEstimatedMinutes,
+  computePaymentFee,
+  findPaymentMethodConfig,
+  formatPaymentFeeTag,
   getAcceptedPaymentMethods,
+  getEnabledPaymentMethods,
   sortDistanceTiers,
 } from '@/lib/delivery-pricing';
 import { resolveServerDeliveryQuote } from '@/lib/delivery-distance-server';
@@ -733,26 +742,32 @@ function createOrderFromBot(params: {
       error: `Este endereço ficou fora da nossa área máxima de entrega (${botDeliveryQuote.matchedRuleLabel}). Podemos fazer para retirada no balcão ou almoço no salão.`,
     };
   }
-  const acceptedPayments = getAcceptedPaymentMethods(state.store);
+  const enabledPaymentConfigs = getEnabledPaymentMethods(state.store);
+  const acceptedPayments = enabledPaymentConfigs.map((m) => m.id);
   const recurringBilling = isRecurringBillingCustomer(crmCustomer);
+  const matchedPaymentCfg = args.paymentMethod
+    ? findPaymentMethodConfig(state.store, args.paymentMethod)
+    : undefined;
+  const resolvedCandidateId = matchedPaymentCfg?.id ?? args.paymentMethod;
   const chosenPayment: PaymentMethod =
-    args.paymentMethod && acceptedPayments.includes(args.paymentMethod)
-      ? args.paymentMethod
+    resolvedCandidateId && acceptedPayments.includes(resolvedCandidateId)
+      ? resolvedCandidateId
       : acceptedPayments[0];
   if (
     !recurringBilling &&
     args.paymentMethod &&
-    !acceptedPayments.includes(args.paymentMethod)
+    (!resolvedCandidateId || !acceptedPayments.includes(resolvedCandidateId))
   ) {
-    const acceptedLabels = acceptedPayments
-      .map((m) => PAYMENT_METHOD_LABEL[m] ?? m)
+    const acceptedLabels = enabledPaymentConfigs
+      .map((m) => m.name)
       .join(', ');
     return {
       ok: false,
       stockMovements: [],
-      error: `Não aceitamos ${PAYMENT_METHOD_LABEL[args.paymentMethod] ?? args.paymentMethod} no momento. Formas aceitas: ${acceptedLabels}.`,
+      error: `Não aceitamos ${getPaymentMethodLabel(args.paymentMethod, state.store)} no momento. Formas aceitas: ${acceptedLabels}.`,
     };
   }
+  const chosenPaymentConfig = findPaymentMethodConfig(state.store, chosenPayment);
   let deliveryFee = botDeliveryQuote.deliveryFee;
 
   const etaBreakdown = computeOrderEstimatedMinutes({
@@ -843,6 +858,20 @@ function createOrderFromBot(params: {
       ]
     : [{ status: 'pendente', at: now }];
 
+  const baseOrderTotal = Math.max(
+    0,
+    Number((subtotal + deliveryFee - discount).toFixed(2)),
+  );
+  const paymentFeeCalc = computePaymentFee(baseOrderTotal, chosenPaymentConfig);
+  const totalWithFee = Number(
+    (baseOrderTotal + paymentFeeCalc.customerSurcharge).toFixed(2),
+  );
+  const resolvedPaymentLabel = getPaymentMethodLabel(
+    chosenPayment,
+    state.store,
+    chosenPaymentConfig?.name,
+  );
+
   const newOrder: Order = {
     id: `ord-${nextNumber}-${Date.now()}`,
     orderNumber: nextNumber,
@@ -856,7 +885,19 @@ function createOrderFromBot(params: {
     deliveryMode,
     tableNumber: cleanTableNumber,
     paymentMethod: chosenPayment,
-    paymentStatus: recurringBilling ? 'pendente' : undefined,
+    paymentMethodLabel: resolvedPaymentLabel,
+    paymentFeePercent: paymentFeeCalc.feePercent || undefined,
+    paymentFeeFixed: paymentFeeCalc.feeFixed || undefined,
+    paymentFeeAmount: paymentFeeCalc.feeAmount || undefined,
+    paymentFeePassedToCustomer: paymentFeeCalc.passedToCustomer || undefined,
+    netTotal: paymentFeeCalc.netTotal,
+    paymentStatus: recurringBilling
+      ? 'pendente'
+      : chosenPaymentConfig?.autoMarkPaid
+        ? 'pago'
+        : undefined,
+    paidAt:
+      !recurringBilling && chosenPaymentConfig?.autoMarkPaid ? now : undefined,
     changeFor: recurringBilling ? undefined : args.changeFor,
     couponCode: appliedCoupon,
     loyaltyRewardId: appliedRewardId,
@@ -870,7 +911,7 @@ function createOrderFromBot(params: {
         ? Number(distanceKm.toFixed(2))
         : undefined,
     discount,
-    total,
+    total: totalWithFee,
     status: initialStatus,
     notes: mergedNotes,
     items: orderItems,
@@ -1220,9 +1261,17 @@ function buildStoreContextPrompt(
     })(),
     `- Tempo médio de preparo/entrega base: ${state.store.estimatedMinutes} minutos (para entregas, o tempo total informado ao cliente deve ser sempre o tempo de preparo do prato + tempo de deslocamento retornados pela ferramenta).`,
     (() => {
-      const accepted = getAcceptedPaymentMethods(state.store);
-      const labels = accepted.map((m) => PAYMENT_METHOD_LABEL[m] ?? m).join(', ');
-      return `- Formas de pagamento ACEITAS nesta loja (ofereça e aceite EXCLUSIVAMENTE estas, NUNCA mencione outras): ${labels}.`;
+      const enabledConfigs = getEnabledPaymentMethods(state.store);
+      const labels = enabledConfigs
+        .map((m) => {
+          const surchargeNote =
+            m.passFeeToCustomer && (m.feePercent > 0 || m.feeFixed > 0)
+              ? ` (acréscimo ${formatPaymentFeeTag(m)})`
+              : '';
+          return `${m.name} [id: ${m.id}]${surchargeNote}`;
+        })
+        .join(', ');
+      return `- Formas de pagamento ACEITAS nesta loja (ofereça e aceite EXCLUSIVAMENTE estas, NUNCA mencione outras; ao chamar create_whatsapp_order use o "id" correspondente): ${labels}.`;
     })(),
     state.store.pixKey?.trim()
       ? `- Dados Pix cadastrados da loja (SEMPRE informe exatamente estes dados quando o cliente pedir a chave Pix ou escolher pagar via Pix — nunca invente outra chave): Chave${
@@ -1381,22 +1430,61 @@ function extractDeliveryAndPayment(
   }
 
   let paymentMethod: PaymentMethod | undefined;
-  if (msg.includes('pix')) {
-    paymentMethod = 'pix';
+  const enabledPayConfigs = getEnabledPaymentMethods(state.store);
+  const normMsgForPay = normalizeForMatch(msg);
+  const exactCustomPay = enabledPayConfigs.find((pm) => {
+    const normName = normalizeForMatch(pm.name);
+    return normName.length >= 3 && normMsgForPay.includes(normName);
+  });
+  if (exactCustomPay) {
+    paymentMethod = exactCustomPay.id;
+  } else if (normMsgForPay.includes('pix')) {
+    paymentMethod =
+      enabledPayConfigs.find((pm) => pm.kind === 'pix' || pm.id === 'pix')?.id ??
+      'pix';
   } else if (
-    msg.includes('cartão') ||
-    msg.includes('cartao') ||
-    msg.includes('crédito') ||
-    msg.includes('credito') ||
-    msg.includes('débito') ||
-    msg.includes('debito') ||
-    msg.includes('maquininha')
+    normMsgForPay.includes('vale') ||
+    normMsgForPay.includes('vr') ||
+    normMsgForPay.includes('alelo') ||
+    normMsgForPay.includes('sodexo') ||
+    normMsgForPay.includes('pluxee') ||
+    normMsgForPay.includes('ticket')
   ) {
-    paymentMethod = 'cartao_entrega';
-  } else if (msg.includes('dinheiro')) {
-    paymentMethod = 'dinheiro';
-  } else if (msg.includes('online')) {
-    paymentMethod = 'pagamento_online';
+    paymentMethod =
+      enabledPayConfigs.find((pm) => pm.kind === 'vale_refeicao')?.id ??
+      enabledPayConfigs.find((pm) => pm.id === 'cartao_entrega')?.id ??
+      'cartao_entrega';
+  } else if (normMsgForPay.includes('debito')) {
+    paymentMethod =
+      enabledPayConfigs.find((pm) => pm.kind === 'cartao_debito')?.id ??
+      enabledPayConfigs.find((pm) => pm.id === 'cartao_entrega')?.id ??
+      'cartao_entrega';
+  } else if (normMsgForPay.includes('credito')) {
+    paymentMethod =
+      enabledPayConfigs.find((pm) => pm.kind === 'cartao_credito')?.id ??
+      enabledPayConfigs.find((pm) => pm.id === 'cartao_entrega')?.id ??
+      'cartao_entrega';
+  } else if (
+    normMsgForPay.includes('cartao') ||
+    normMsgForPay.includes('maquininha')
+  ) {
+    paymentMethod =
+      enabledPayConfigs.find(
+        (pm) =>
+          pm.id === 'cartao_entrega' ||
+          pm.kind === 'cartao_credito' ||
+          pm.kind === 'cartao_debito',
+      )?.id ?? 'cartao_entrega';
+  } else if (normMsgForPay.includes('dinheiro')) {
+    paymentMethod =
+      enabledPayConfigs.find(
+        (pm) => pm.kind === 'dinheiro' || pm.id === 'dinheiro',
+      )?.id ?? 'dinheiro';
+  } else if (normMsgForPay.includes('online')) {
+    paymentMethod =
+      enabledPayConfigs.find(
+        (pm) => pm.kind === 'online' || pm.id === 'pagamento_online',
+      )?.id ?? 'pagamento_online';
   }
 
   const couponMatch = state.coupons.find(
@@ -2102,8 +2190,8 @@ function generateLocalBrendiFallback(params: {
               'prêmio fidelidade'
             }*)`
           : '';
-        const acceptedLabels = getAcceptedPaymentMethods(state.store)
-          .map((m) => `*${PAYMENT_METHOD_LABEL[m] ?? m}*`)
+        const acceptedLabels = getEnabledPaymentMethods(state.store)
+          .map((m) => `*${m.name}*`)
           .join(', ');
         return {
           reply: `Combinado (${
@@ -2139,13 +2227,19 @@ function generateLocalBrendiFallback(params: {
       if (created.ok && created.order) {
         delete drafts[cleanPhone];
         const pixBlock = formatStorePixBlock(state.store);
+        const createdPmCfg = findPaymentMethodConfig(
+          state.store,
+          created.order.paymentMethod,
+        );
+        const isPixPay =
+          created.order.paymentMethod === 'pix' || createdPmCfg?.kind === 'pix';
         const paymentLine = fallbackRecurringBilling
           ? `Cobrança: *${getBillingCycleLabel(crmCustomer?.billingCycle)}* (lançado na sua conta).`
-          : created.order.paymentMethod === 'pix'
+          : isPixPay
             ? pixBlock
               ? `Pagamento via *Pix*:\n${pixBlock}`
               : 'Pagamento via *Pix* (nossa equipe enviará a chave Pix em instantes).'
-            : `Pagamento: *${PAYMENT_METHOD_LABEL[created.order.paymentMethod] ?? created.order.paymentMethod}*.`;
+            : `Pagamento: *${getOrderPaymentLabel(created.order, state.store)}*.`;
 
         const rewardLine = created.order.loyaltyRewardTitle
           ? `\n• Prêmio aplicado: *${created.order.loyaltyRewardTitle}*`
@@ -2956,6 +3050,13 @@ export async function generateBrendiBotReply(params: {
                 createdOrder = result.order;
                 stockMovements = result.stockMovements;
                 const isRecurring = isRecurringBillingCustomer(crmForOrder);
+                const orderPmConfig = findPaymentMethodConfig(
+                  state.store,
+                  result.order.paymentMethod,
+                );
+                const isPixMethod =
+                  result.order.paymentMethod === 'pix' ||
+                  orderPmConfig?.kind === 'pix';
                 toolResults.push({
                   role: 'tool',
                   tool_call_id: tc.id,
@@ -2984,13 +3085,22 @@ export async function generateBrendiBotReply(params: {
                       result.order.discount > 0
                         ? formatCurrencyBRL(result.order.discount)
                         : null,
+                    paymentFeeAmount: result.order.paymentFeeAmount ?? 0,
+                    paymentFeePassedToCustomer: Boolean(
+                      result.order.paymentFeePassedToCustomer,
+                    ),
+                    formattedPaymentFee:
+                      result.order.paymentFeePassedToCustomer &&
+                      result.order.paymentFeeAmount
+                        ? formatCurrencyBRL(result.order.paymentFeeAmount)
+                        : null,
                     total: result.order.total,
                     formattedTotal: formatCurrencyBRL(result.order.total),
                     address: result.order.address,
                     deliveryMode: result.order.deliveryMode,
                     paymentMethod: isRecurring
                       ? getBillingCycleLabel(crmForOrder?.billingCycle)
-                      : result.order.paymentMethod,
+                      : getOrderPaymentLabel(result.order, state.store),
                     prepMinutes: result.prepMinutes ?? null,
                     deliveryMinutes: result.deliveryMinutes ?? null,
                     estimatedMinutes:
@@ -2999,7 +3109,7 @@ export async function generateBrendiBotReply(params: {
                     newPointsBalance: result.newPointsBalance ?? null,
                     appliedRewardTitle: result.order.loyaltyRewardTitle ?? null,
                     ...(!isRecurring &&
-                    result.order.paymentMethod === 'pix' &&
+                    isPixMethod &&
                     state.store.pixKey?.trim()
                       ? {
                           pixKey: state.store.pixKey.trim(),

@@ -8,8 +8,16 @@ import {
 } from '@/lib/server-store';
 import { getRolePolicy, requireAuth } from '@/lib/auth-server';
 import { withTenantHandler } from '@/lib/tenant-request';
-import { ALL_PAYMENT_METHODS } from '@/lib/delivery-pricing';
-import type { PaymentMethod, StoreSettings } from '@/types/delivery';
+import {
+  ALL_PAYMENT_METHODS,
+  VALID_PAYMENT_METHOD_KINDS,
+} from '@/lib/delivery-pricing';
+import type {
+  PaymentMethod,
+  PaymentMethodConfig,
+  PaymentMethodKind,
+  StoreSettings,
+} from '@/types/delivery';
 
 async function handleGET() {
   return NextResponse.json(getDeliveryStore());
@@ -118,7 +126,93 @@ async function handlePATCH(request: NextRequest) {
             : undefined;
       }
 
-      if ('acceptedPaymentMethods' in body.updates) {
+      if ('paymentMethods' in body.updates) {
+        const rawList = body.updates.paymentMethods;
+        if (!Array.isArray(rawList) || rawList.length === 0) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: 'Cadastre pelo menos uma forma de pagamento.',
+            },
+            { status: 400 },
+          );
+        }
+        const cleanedList: PaymentMethodConfig[] = [];
+        const seenIds = new Set<string>();
+        for (const item of rawList.slice(0, 30)) {
+          if (!item || typeof item !== 'object') continue;
+          const rawId =
+            typeof item.id === 'string'
+              ? item.id
+                  .trim()
+                  .toLowerCase()
+                  .replace(/[^a-z0-9_-]/g, '_')
+                  .slice(0, 64)
+              : '';
+          const rawName =
+            typeof item.name === 'string' ? item.name.trim().slice(0, 60) : '';
+          if (!rawId || !rawName || seenIds.has(rawId)) continue;
+          seenIds.add(rawId);
+
+          const rawKind = item.kind as PaymentMethodKind;
+          const kind: PaymentMethodKind = VALID_PAYMENT_METHOD_KINDS.includes(
+            rawKind,
+          )
+            ? rawKind
+            : rawId === 'pix'
+              ? 'pix'
+              : rawId === 'dinheiro'
+                ? 'dinheiro'
+                : rawId === 'pagamento_online'
+                  ? 'online'
+                  : 'outro';
+
+          const rawFeePct = Number(item.feePercent);
+          const feePercent =
+            Number.isFinite(rawFeePct) && rawFeePct >= 0
+              ? Number(Math.min(50, rawFeePct).toFixed(2))
+              : 0;
+          const rawFeeFixed = Number(item.feeFixed);
+          const feeFixed =
+            Number.isFinite(rawFeeFixed) && rawFeeFixed >= 0
+              ? Number(Math.min(100, rawFeeFixed).toFixed(2))
+              : 0;
+
+          cleanedList.push({
+            id: rawId,
+            name: rawName,
+            kind,
+            description:
+              typeof item.description === 'string'
+                ? item.description.trim().slice(0, 140) || undefined
+                : undefined,
+            enabled: item.enabled !== false,
+            feePercent,
+            feeFixed,
+            passFeeToCustomer: Boolean(item.passFeeToCustomer),
+            autoMarkPaid: Boolean(item.autoMarkPaid),
+          });
+        }
+
+        if (cleanedList.length === 0) {
+          return NextResponse.json(
+            { ok: false, error: 'Lista de formas de pagamento inválida.' },
+            { status: 400 },
+          );
+        }
+        const enabledIds = cleanedList.filter((m) => m.enabled).map((m) => m.id);
+        if (enabledIds.length === 0) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: 'Deixe pelo menos uma forma de pagamento ativa.',
+            },
+            { status: 400 },
+          );
+        }
+        sanitizedPixUpdates.paymentMethods = cleanedList;
+        sanitizedPixUpdates.acceptedPaymentMethods = enabledIds;
+      } else if ('acceptedPaymentMethods' in body.updates) {
         const rawMethods = body.updates.acceptedPaymentMethods;
         if (!Array.isArray(rawMethods)) {
           return NextResponse.json(
@@ -126,11 +220,15 @@ async function handlePATCH(request: NextRequest) {
             { status: 400 },
           );
         }
+        const allowedIds = new Set<string>([
+          ...ALL_PAYMENT_METHODS,
+          ...(db.store.paymentMethods ?? []).map((m) => m.id),
+        ]);
         const cleanedMethods: PaymentMethod[] = [];
         for (const m of rawMethods) {
           if (
             typeof m === 'string' &&
-            (ALL_PAYMENT_METHODS as readonly string[]).includes(m) &&
+            allowedIds.has(m) &&
             !cleanedMethods.includes(m as PaymentMethod)
           ) {
             cleanedMethods.push(m as PaymentMethod);
@@ -162,6 +260,17 @@ async function handlePATCH(request: NextRequest) {
           Number.isFinite(rawCopies) && rawCopies >= 1 && rawCopies <= 3
             ? Math.round(rawCopies)
             : 1;
+      }
+      if ('thermalPrintMode' in body.updates) {
+        sanitizedPixUpdates.thermalPrintMode =
+          body.updates.thermalPrintMode === 'texto_puro'
+            ? 'texto_puro'
+            : 'grafico';
+      }
+      if ('thermalColumns' in body.updates) {
+        const rawCols = Number(body.updates.thermalColumns);
+        sanitizedPixUpdates.thermalColumns =
+          rawCols === 32 || rawCols === 42 || rawCols === 48 ? rawCols : 48;
       }
 
       db.store = {

@@ -14,9 +14,11 @@ import {
 import {
   COURIER_STATUS_LABEL,
   formatCurrencyBRL,
+  getOrderPaymentLabel,
+  getPaymentMethodLabel,
   ORDER_SOURCE_LABEL,
-  PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
+import { getStorePaymentMethods } from '@/lib/delivery-pricing';
 import { CourierProfileView } from '@/components/CourierProfileView';
 import { LiveFleetMap } from '@/components/LiveFleetMap';
 import type {
@@ -212,23 +214,58 @@ export function CouriersReportsSection({
   }, [periodOrders, metrics.revenue]);
 
   const paymentBreakdown = useMemo(() => {
-    const methods: PaymentMethod[] = [
-      'pix',
-      'cartao_entrega',
-      'dinheiro',
-      'pagamento_online',
-    ];
-    return methods.map((method) => {
-      const list = periodOrders.filter((o) => o.paymentMethod === method);
-      const total = list.reduce((sum, o) => sum + o.total, 0);
-      return {
-        method,
-        label: PAYMENT_METHOD_LABEL[method],
-        count: list.length,
-        total,
+    const map = new Map<
+      string,
+      {
+        method: PaymentMethod;
+        label: string;
+        count: number;
+        total: number;
+        feeTotal: number;
+        netTotal: number;
+      }
+    >();
+    for (const pm of getStorePaymentMethods(state.store)) {
+      map.set(pm.id, {
+        method: pm.id,
+        label: pm.name,
+        count: 0,
+        total: 0,
+        feeTotal: 0,
+        netTotal: 0,
+      });
+    }
+    for (const order of periodOrders) {
+      const key = order.paymentMethod;
+      const existing = map.get(key) ?? {
+        method: key,
+        label: getOrderPaymentLabel(order, state.store),
+        count: 0,
+        total: 0,
+        feeTotal: 0,
+        netTotal: 0,
       };
-    });
-  }, [periodOrders]);
+      const fee =
+        typeof order.paymentFeeAmount === 'number' &&
+        Number.isFinite(order.paymentFeeAmount) &&
+        order.paymentFeeAmount > 0
+          ? order.paymentFeeAmount
+          : 0;
+      const net =
+        typeof order.netTotal === 'number' && Number.isFinite(order.netTotal)
+          ? order.netTotal
+          : Math.max(0, Number((order.total - fee).toFixed(2)));
+      existing.count += 1;
+      existing.total = Number((existing.total + order.total).toFixed(2));
+      existing.feeTotal = Number((existing.feeTotal + fee).toFixed(2));
+      existing.netTotal = Number((existing.netTotal + net).toFixed(2));
+      if (!existing.label) {
+        existing.label = getPaymentMethodLabel(key, state.store);
+      }
+      map.set(key, existing);
+    }
+    return [...map.values()].sort((a, b) => b.total - a.total);
+  }, [periodOrders, state.store]);
 
   const topDishes = useMemo(() => {
     const map = new Map<string, { name: string; qty: number; revenue: number }>();
@@ -497,30 +534,40 @@ export function CouriersReportsSection({
                   Formas de Pagamento
                 </h2>
               </div>
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <th className="py-2.5 px-6">Modalidade</th>
-                    <th className="py-2.5 px-4 text-right">Pedidos</th>
-                    <th className="py-2.5 px-6 text-right">Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {paymentBreakdown.map((pm) => (
-                    <tr key={pm.method}>
-                      <td className="py-3 px-6 font-medium text-slate-900 dark:text-white">
-                        {pm.label}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono-tabular text-slate-600 dark:text-slate-300">
-                        {pm.count}
-                      </td>
-                      <td className="py-3 px-6 text-right font-mono-tabular font-semibold text-slate-900 dark:text-white">
-                        {formatCurrencyBRL(pm.total)}
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 px-5">Modalidade</th>
+                      <th className="py-2.5 px-3 text-right">Pedidos</th>
+                      <th className="py-2.5 px-3 text-right">Bruto</th>
+                      <th className="py-2.5 px-3 text-right">Taxas</th>
+                      <th className="py-2.5 px-5 text-right">Líquido</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {paymentBreakdown.map((pm) => (
+                      <tr key={pm.method}>
+                        <td className="py-3 px-5 font-medium text-slate-900 dark:text-white">
+                          {pm.label}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-tabular text-slate-600 dark:text-slate-300">
+                          {pm.count}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-tabular text-slate-700 dark:text-slate-300">
+                          {formatCurrencyBRL(pm.total)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-tabular text-amber-700 dark:text-amber-400">
+                          {pm.feeTotal > 0 ? `−${formatCurrencyBRL(pm.feeTotal)}` : '—'}
+                        </td>
+                        <td className="py-3 px-5 text-right font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400">
+                          {formatCurrencyBRL(pm.netTotal)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
 
             <section className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">

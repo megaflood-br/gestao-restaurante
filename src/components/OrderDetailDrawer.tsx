@@ -6,13 +6,14 @@ import {
   formatCurrencyBRL,
   formatDateTimeBR,
   formatTimeBR,
+  getOrderPaymentLabel,
   ORDER_SOURCE_LABEL,
   ORDER_STATUS_META,
-  PAYMENT_METHOD_LABEL,
   PAYMENT_STATUS_META,
   resolveOrderPaymentStatus,
 } from '@/lib/formatters';
 import { KitchenTicketQr } from '@/components/KitchenTicketQr';
+import { printThermal80mmOrder } from '@/lib/thermal-printer';
 import type {
   Courier,
   Order,
@@ -157,7 +158,9 @@ export function OrderDetailDrawer({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => {
+                void printThermal80mmOrder(order, store, { copies: 1 });
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg"
             >
               <Printer className="w-3.5 h-3.5" aria-hidden="true" />
@@ -186,11 +189,19 @@ export function OrderDetailDrawer({
             <div>
               <p className="text-slate-500 dark:text-slate-400">Pagamento</p>
               <p className="mt-0.5 font-medium text-slate-900 dark:text-white">
-                {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                {getOrderPaymentLabel(order, store)}
                 {order.changeFor
                   ? ` (Troco p/ ${formatCurrencyBRL(order.changeFor)})`
                   : ''}
               </p>
+              {typeof order.paymentFeeAmount === 'number' &&
+                order.paymentFeeAmount > 0 && (
+                  <p className="mt-0.5 text-[11px] font-mono-tabular text-amber-700 dark:text-amber-400">
+                    {order.paymentFeePassedToCustomer
+                      ? `Taxa repassada ao cliente: +${formatCurrencyBRL(order.paymentFeeAmount)}`
+                      : `Taxa operadora: -${formatCurrencyBRL(order.paymentFeeAmount)} · Líquido: ${formatCurrencyBRL(order.netTotal ?? Math.max(0, order.total - order.paymentFeeAmount))}`}
+                  </p>
+                )}
             </div>
             <div className="col-span-2">
               <p className="text-slate-500 dark:text-slate-400">Endereço / Recebimento</p>
@@ -425,12 +436,20 @@ export function OrderDetailDrawer({
                   <span>-{formatCurrencyBRL(order.discount)}</span>
                 </div>
               )}
+              {order.paymentFeePassedToCustomer &&
+                typeof order.paymentFeeAmount === 'number' &&
+                order.paymentFeeAmount > 0 && (
+                  <div className="flex justify-between">
+                    <span>TAXA PAGAMENTO</span>
+                    <span>+{formatCurrencyBRL(order.paymentFeeAmount)}</span>
+                  </div>
+                )}
               <div className="flex justify-between font-bold text-sm pt-1 border-t border-dashed border-slate-300 dark:border-slate-700">
                 <span>TOTAL</span>
                 <span>{formatCurrencyBRL(order.total)}</span>
               </div>
               <p className="pt-1">
-                PGTO: {PAYMENT_METHOD_LABEL[order.paymentMethod]}
+                PGTO: {getOrderPaymentLabel(order, store)}
               </p>
               {order.status !== 'cancelado' && (
                 <p

@@ -4,8 +4,8 @@ import QRCode from 'qrcode';
 import {
   formatCurrencyBRL,
   formatDateTimeBR,
+  getOrderPaymentLabel,
   ORDER_SOURCE_LABEL,
-  PAYMENT_METHOD_LABEL,
   resolveOrderPaymentStatus,
 } from '@/lib/formatters';
 import { buildKitchenOrderQrPayload } from '@/lib/kitchen-qr';
@@ -89,6 +89,290 @@ function buildCopyLabel(copyIndex: number, totalCopies: number, isTest?: boolean
   return `VIA ${copyIndex + 1} DE ${totalCopies}`;
 }
 
+/**
+ * Normalizes text to safe printable ASCII for Windows "Generic / Text Only"
+ * spoolers, which often mangle UTF-8 accents (e.g. ã -> Ã£) and drop symbols.
+ */
+function toSafeAscii(raw: string | undefined | null): string {
+  if (!raw) return '';
+  return String(raw)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[·•–—]/g, '-')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function wrapPlainText(text: string, width: number, indent = ''): string[] {
+  const clean = toSafeAscii(text);
+  if (!clean) return [];
+  const maxContent = Math.max(8, width - indent.length);
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    if (!current) {
+      if (word.length <= maxContent) {
+        current = word;
+      } else {
+        for (let i = 0; i < word.length; i += maxContent) {
+          lines.push(indent + word.slice(i, i + maxContent));
+        }
+      }
+    } else if (current.length + 1 + word.length <= maxContent) {
+      current = `${current} ${word}`;
+    } else {
+      lines.push(indent + current);
+      if (word.length <= maxContent) {
+        current = word;
+      } else {
+        for (let i = 0; i < word.length; i += maxContent) {
+          lines.push(indent + word.slice(i, i + maxContent));
+        }
+        current = '';
+      }
+    }
+  }
+  if (current) lines.push(indent + current);
+  return lines;
+}
+
+function centerPlainText(text: string, width: number): string {
+  const clean = toSafeAscii(text);
+  if (clean.length >= width) return clean.slice(0, width);
+  const leftPad = Math.floor((width - clean.length) / 2);
+  return `${' '.repeat(leftPad)}${clean}`;
+}
+
+function formatLeftRightLines(
+  leftRaw: string,
+  rightRaw: string,
+  width: number,
+): string[] {
+  const left = toSafeAscii(leftRaw);
+  const right = toSafeAscii(rightRaw);
+  if (left.length + 1 + right.length <= width) {
+    const gap = width - left.length - right.length;
+    return [`${left}${' '.repeat(gap)}${right}`];
+  }
+  // Wrap left text and place right text aligned on the last line or next line
+  const maxLeft = Math.max(10, width - right.length - 1);
+  const wrapped = wrapPlainText(left, maxLeft);
+  if (wrapped.length === 0) {
+    return [right.padStart(width, ' ')];
+  }
+  const lastIdx = wrapped.length - 1;
+  const lastLine = wrapped[lastIdx];
+  const gap = Math.max(1, width - lastLine.length - right.length);
+  wrapped[lastIdx] = `${lastLine}${' '.repeat(gap)}${right}`;
+  return wrapped;
+}
+
+function buildPlainTextTicketHtml(
+  order: Order,
+  store: StoreSettings,
+  qrPayload: string,
+  copyLabel: string,
+  isTest?: boolean,
+): string {
+  const cols =
+    store.thermalColumns === 32 ||
+    store.thermalColumns === 42 ||
+    store.thermalColumns === 48
+      ? store.thermalColumns
+      : 48;
+  const sepEq = '='.repeat(cols);
+  const sepDash = '-'.repeat(cols);
+
+  const payStatus = resolveOrderPaymentStatus(order);
+  const sourceLabel = ORDER_SOURCE_LABEL[order.source] ?? order.source;
+  const paymentLabel = getOrderPaymentLabel(order, store);
+  const changeAmount =
+    order.paymentMethod === 'dinheiro' &&
+    typeof order.changeFor === 'number' &&
+    order.changeFor > order.total
+      ? Number((order.changeFor - order.total).toFixed(2))
+      : 0;
+
+  const lines: string[] = [];
+
+  if (copyLabel) {
+    lines.push(sepEq);
+    lines.push(centerPlainText(copyLabel.toUpperCase(), cols));
+  }
+  if (order.priority === 'prioritario') {
+    lines.push(sepEq);
+    lines.push(centerPlainText('*** PEDIDO PRIORITARIO ***', cols));
+    if (order.priorityReason) {
+      lines.push(...wrapPlainText(order.priorityReason, cols));
+    }
+  }
+
+  lines.push(sepEq);
+  lines.push(centerPlainText(store.name.toUpperCase(), cols));
+  if (store.phone) {
+    lines.push(centerPlainText(store.phone, cols));
+  }
+  lines.push(sepDash);
+  lines.push(centerPlainText(`COMANDA #${order.orderNumber}`, cols));
+  lines.push(centerPlainText(formatDateTimeBR(order.createdAt), cols));
+  lines.push(
+    centerPlainText(
+      `ORIGEM: ${sourceLabel.toUpperCase()}${order.status === 'preparo' ? ' - ACEITO AUTO' : ''}`,
+      cols,
+    ),
+  );
+  lines.push(sepDash);
+
+  // Customer & Delivery
+  lines.push(...wrapPlainText(`CLIENTE: ${order.customerName}`, cols));
+  if (order.customerPhone) {
+    lines.push(...wrapPlainText(`FONE: ${order.customerPhone}`, cols));
+  }
+  if (order.deliveryMode === 'retirada') {
+    lines.push('RETIRADA NO BALCAO');
+  } else if (order.deliveryMode === 'salao') {
+    lines.push(
+      ...wrapPlainText(
+        order.tableNumber
+          ? `ALMOCO NO SALAO - ${order.tableNumber.toUpperCase()}`
+          : 'ALMOCO NO SALAO',
+        cols,
+      ),
+    );
+  } else {
+    const endLine = `END: ${order.address}${order.neighborhood ? ` - ${order.neighborhood}` : ''}`;
+    lines.push(...wrapPlainText(endLine, cols));
+    if (order.complement) {
+      lines.push(...wrapPlainText(`COMP: ${order.complement}`, cols));
+    }
+  }
+
+  lines.push(sepDash);
+  lines.push('ITENS DO PEDIDO:');
+  lines.push('');
+
+  for (const item of order.items) {
+    lines.push(
+      ...formatLeftRightLines(
+        `${item.quantity}x ${item.name}`,
+        formatCurrencyBRL(item.totalPrice),
+        cols,
+      ),
+    );
+    for (const addon of item.selectedAddons ?? []) {
+      lines.push(...wrapPlainText(`+ ${addon.optionName}`, cols, '  '));
+    }
+    if (item.notes) {
+      lines.push(...wrapPlainText(`Obs: ${item.notes}`, cols, '  '));
+    }
+    lines.push('');
+  }
+
+  if (order.notes) {
+    lines.push(sepDash);
+    lines.push(...wrapPlainText(`OBS. PEDIDO: ${order.notes}`, cols));
+  }
+
+  lines.push(sepDash);
+  lines.push(
+    ...formatLeftRightLines('SUBTOTAL', formatCurrencyBRL(order.subtotal), cols),
+  );
+
+  if (order.deliveryMode === 'entrega') {
+    const freteLabel =
+      typeof order.distanceKm === 'number'
+        ? `TAXA ENTREGA (${order.distanceKm.toFixed(1)}km)`
+        : 'TAXA ENTREGA';
+    lines.push(
+      ...formatLeftRightLines(
+        freteLabel,
+        order.deliveryFee > 0 ? formatCurrencyBRL(order.deliveryFee) : 'GRATIS',
+        cols,
+      ),
+    );
+  }
+
+  if (order.discount > 0) {
+    lines.push(
+      ...formatLeftRightLines(
+        `DESCONTO${order.couponCode ? ` (${order.couponCode})` : ''}`,
+        `-${formatCurrencyBRL(order.discount)}`,
+        cols,
+      ),
+    );
+  }
+
+  if (
+    order.paymentFeePassedToCustomer &&
+    typeof order.paymentFeeAmount === 'number' &&
+    order.paymentFeeAmount > 0
+  ) {
+    lines.push(
+      ...formatLeftRightLines(
+        'TAXA PAGAMENTO',
+        `+${formatCurrencyBRL(order.paymentFeeAmount)}`,
+        cols,
+      ),
+    );
+  }
+
+  lines.push(sepDash);
+  lines.push(
+    ...formatLeftRightLines('TOTAL', formatCurrencyBRL(order.total), cols),
+  );
+  lines.push(sepDash);
+
+  lines.push(...wrapPlainText(`PGTO: ${paymentLabel}`, cols));
+  if (
+    order.paymentMethod === 'dinheiro' &&
+    typeof order.changeFor === 'number' &&
+    order.changeFor > 0
+  ) {
+    lines.push(
+      ...wrapPlainText(
+        `TROCO PARA: ${formatCurrencyBRL(order.changeFor)}${
+          changeAmount > 0 ? ` (Levar ${formatCurrencyBRL(changeAmount)})` : ''
+        }`,
+        cols,
+      ),
+    );
+  }
+
+  lines.push('');
+  lines.push(
+    centerPlainText(
+      payStatus === 'pendente'
+        ? '*** PENDENTE DE PAGAMENTO ***'
+        : 'SITUACAO PGTO: PAGO',
+      cols,
+    ),
+  );
+
+  lines.push(sepDash);
+  lines.push(centerPlainText(`CODIGO COZINHA: #${order.orderNumber}`, cols));
+  lines.push(...wrapPlainText(qrPayload, cols));
+  if (isTest) {
+    lines.push(
+      ...wrapPlainText(
+        'Obs: Modo Somente Texto nao imprime imagem de QR Code. Para QR Code, use driver grafico da impressora.',
+        cols,
+      ),
+    );
+  }
+  lines.push(sepEq);
+  // Extra blank lines so paper feeds past the thermal cutter bar
+  lines.push('');
+  lines.push('');
+  lines.push('');
+  lines.push('');
+
+  return `<div class="g80-ticket-text"><pre class="g80-pre">${escapeHtml(lines.join('\n'))}</pre></div>`;
+}
+
 function buildTicketBodyHtml(
   order: Order,
   store: StoreSettings,
@@ -99,7 +383,7 @@ function buildTicketBodyHtml(
 ): string {
   const payStatus = resolveOrderPaymentStatus(order);
   const sourceLabel = ORDER_SOURCE_LABEL[order.source] ?? order.source;
-  const paymentLabel = PAYMENT_METHOD_LABEL[order.paymentMethod] ?? order.paymentMethod;
+  const paymentLabel = getOrderPaymentLabel(order, store);
   const changeAmount =
     order.paymentMethod === 'dinheiro' &&
     typeof order.changeFor === 'number' &&
@@ -138,7 +422,7 @@ function buildTicketBodyHtml(
       return `
         <div class="g80-item">
           <div class="g80-row g80-bold">
-            <span>${item.quantity}x ${escapeHtml(item.name)}</span>
+            <span>${item.quantity}x ${escapeHtml(item.name)} </span>
             <span class="g80-nowrap">${escapeHtml(formatCurrencyBRL(item.totalPrice))}</span>
           </div>
           ${addons}
@@ -148,11 +432,12 @@ function buildTicketBodyHtml(
     })
     .join('');
 
-  const qrSectionHtml =
-    !isTest && qrDataUrl
-      ? `
+  const qrSectionHtml = qrDataUrl
+    ? `
         <div class="g80-section g80-center g80-qr-block">
-          <p class="g80-small g80-bold g80-upper">Escaneie ao Finalizar na Cozinha</p>
+          <p class="g80-small g80-bold g80-upper">${
+            isTest ? 'Teste de QR Code Cozinha' : 'Escaneie ao Finalizar na Cozinha'
+          }</p>
           <img src="${qrDataUrl}" alt="QR #${order.orderNumber}" width="132" height="132" />
           <p class="g80-small g80-bold">
             PEDIDO #${order.orderNumber} · ${
@@ -166,7 +451,7 @@ function buildTicketBodyHtml(
           <p class="g80-tiny">${escapeHtml(qrPayload)}</p>
         </div>
       `
-      : '';
+    : '';
 
   return `
     <div class="g80-ticket">
@@ -208,7 +493,7 @@ function buildTicketBodyHtml(
 
       <div class="g80-section">
         <div class="g80-row">
-          <span>SUBTOTAL</span>
+          <span>SUBTOTAL </span>
           <span class="g80-nowrap">${escapeHtml(formatCurrencyBRL(order.subtotal))}</span>
         </div>
         ${
@@ -218,7 +503,7 @@ function buildTicketBodyHtml(
                   typeof order.distanceKm === 'number'
                     ? ` (${order.distanceKm.toFixed(1)} km)`
                     : ''
-                }</span>
+                } </span>
                 <span class="g80-nowrap">${
                   order.deliveryFee > 0
                     ? escapeHtml(formatCurrencyBRL(order.deliveryFee))
@@ -230,13 +515,23 @@ function buildTicketBodyHtml(
         ${
           order.discount > 0
             ? `<div class="g80-row">
-                <span>DESCONTO${order.couponCode ? ` (${escapeHtml(order.couponCode)})` : ''}</span>
+                <span>DESCONTO${order.couponCode ? ` (${escapeHtml(order.couponCode)})` : ''} </span>
                 <span class="g80-nowrap">-${escapeHtml(formatCurrencyBRL(order.discount))}</span>
               </div>`
             : ''
         }
+        ${
+          order.paymentFeePassedToCustomer &&
+          typeof order.paymentFeeAmount === 'number' &&
+          order.paymentFeeAmount > 0
+            ? `<div class="g80-row">
+                <span>TAXA PAGAMENTO </span>
+                <span class="g80-nowrap">+${escapeHtml(formatCurrencyBRL(order.paymentFeeAmount))}</span>
+              </div>`
+            : ''
+        }
         <div class="g80-row g80-total-row">
-          <span>TOTAL</span>
+          <span>TOTAL </span>
           <span class="g80-nowrap">${escapeHtml(formatCurrencyBRL(order.total))}</span>
         </div>
         <p class="g80-mt4"><strong>PGTO:</strong> ${escapeHtml(paymentLabel)}</p>
@@ -283,9 +578,10 @@ export async function printThermal80mmOrder(
   const rawCopies = options?.copies ?? store.autoPrintCopies ?? 1;
   const copies = Math.min(3, Math.max(1, Math.round(rawCopies || 1)));
   const qrPayload = buildKitchenOrderQrPayload(order);
+  const isPlainTextMode = store.thermalPrintMode === 'texto_puro';
 
   let qrDataUrl = '';
-  if (!options?.isTest) {
+  if (!isPlainTextMode) {
     try {
       qrDataUrl = await QRCode.toDataURL(qrPayload, {
         width: 264,
@@ -300,14 +596,22 @@ export async function printThermal80mmOrder(
 
   const ticketsHtml = Array.from({ length: copies })
     .map((_, idx) =>
-      buildTicketBodyHtml(
-        order,
-        store,
-        qrDataUrl,
-        qrPayload,
-        buildCopyLabel(idx, copies, options?.isTest),
-        options?.isTest,
-      ),
+      isPlainTextMode
+        ? buildPlainTextTicketHtml(
+            order,
+            store,
+            qrPayload,
+            buildCopyLabel(idx, copies, options?.isTest),
+            options?.isTest,
+          )
+        : buildTicketBodyHtml(
+            order,
+            store,
+            qrDataUrl,
+            qrPayload,
+            buildCopyLabel(idx, copies, options?.isTest),
+            options?.isTest,
+          ),
     )
     .join('\n');
 

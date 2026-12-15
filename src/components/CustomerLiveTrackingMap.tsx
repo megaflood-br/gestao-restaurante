@@ -17,8 +17,8 @@ import {
 import {
   formatCurrencyBRL,
   formatTimeBR,
+  getOrderPaymentLabel,
   ORDER_STATUS_META,
-  PAYMENT_METHOD_LABEL,
 } from '@/lib/formatters';
 import type {
   CourierLiveLocation,
@@ -43,6 +43,7 @@ interface TrackedOrderPayload {
     neighborhood: string;
     deliveryMode: DeliveryMode;
     paymentMethod: PaymentMethod;
+    paymentMethodLabel?: string;
     total: number;
     status: OrderStatus;
     courierId?: string;
@@ -420,7 +421,7 @@ export function CustomerLiveTrackingMap({
             Pedido #{order.orderNumber} · {order.customerName}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {PAYMENT_METHOD_LABEL[order.paymentMethod]} · Total{' '}
+            {getOrderPaymentLabel(order)} · Total{' '}
             {formatCurrencyBRL(order.total)} · Feito às {formatTimeBR(order.createdAt)}
           </p>
         </div>
