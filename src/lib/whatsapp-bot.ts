@@ -734,6 +734,7 @@ function createOrderFromBot(params: {
   customerName: string;
   args: CreateWhatsappOrderArgs;
   distanceKm?: number | null;
+  forceAutoAccept?: boolean;
 }): {
   ok: boolean;
   order?: Order;
@@ -1052,7 +1053,8 @@ function createOrderFromBot(params: {
     .filter(Boolean)
     .join(' · ');
 
-  const autoAccept = Boolean(state.store.autoAcceptOrders);
+  const autoAccept =
+    Boolean(state.store.autoAcceptOrders) || Boolean(params.forceAutoAccept);
   const initialStatus: Order['status'] = autoAccept ? 'preparo' : 'pendente';
   const initialHistory: Order['history'] = autoAccept
     ? [
@@ -1385,7 +1387,7 @@ function buildStoreContextPrompt(
       : evo.allowAiOrderCreation !== false
         ? recurringBilling
           ? `8. CLIENTE FATURADO (${recurringBillingLabel.toUpperCase()}): Assim que o cliente informar ou confirmar o endereço de entrega, SEMPRE chame "calculate_delivery_fee" com o endereço REAL DO CLIENTE (nunca o endereço da loja!), o subtotal dos itens e os IDs/nomes dos pratos escolhidos. NÃO PERGUNTE FORMA DE PAGAMENTO para este cliente! Assim que os pratos (com tamanho/opções) e a entrega/retirada (+ endereço real se entrega) estiverem definidos, chame "create_whatsapp_order" imediatamente SEM perguntar forma de pagamento, e confirme o número do pedido, subtotal, frete, total, tempo total estimado (preparo + entrega) e que o pedido foi lançado na ${recurringBillingLabel} dele.`
-          : `8. Assim que o cliente informar ou confirmar o endereço REAL DE ENTREGA dele (NUNCA o endereço do restaurante!), SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado, o subtotal dos itens e os IDs/nomes dos pratos escolhidos para obter a distância real (em km), o valor exato do frete e o tempo total (preparo + entrega), e INFORME o valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/sabor/opções) em qualquer mensagem anterior desta conversa, entrega/retirada e pagamento (ACEITE APENAS as formas de pagamento habilitadas da loja abaixo!), chame "create_whatsapp_order" preenchendo "selectedAddons" com os nomes exatos das opções escolhidas e o endereço exato do cliente (use "useSavedAddress": false quando o cliente informar um novo endereço ou não tiver endereço salvo!). NUNCA diga que o pedido foi registrado, confirmado ou está pronto se "create_whatsapp_order" não tiver retornado ok: true com orderNumber. Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis), o total final exato (formattedTotal) e o tempo total estimado (estimatedMinutes, que já soma o preparo + entrega) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
+          : `8. Assim que o cliente informar ou confirmar o endereço REAL DE ENTREGA dele (NUNCA o endereço do restaurante!), SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado, o subtotal dos itens e os IDs/nomes dos pratos escolhidos para obter a distância real (em km), o valor exato do frete e o tempo total (preparo + entrega), e INFORME o valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/sabor/opções) em qualquer mensagem anterior desta conversa, entrega/retirada e pagamento (ACEITE APENAS as formas de pagamento habilitadas da loja abaixo!), chame "create_whatsapp_order" preenchendo "selectedAddons" com os nomes exatos das opções escolhidas e o endereço exato do cliente (use "useSavedAddress": false quando o cliente informar um novo endereço ou não tiver endereço salvo!). Caso faça alguma confirmação final ou pergunte sobre troco antes de chamar "create_whatsapp_order", avise em uma frase curta que se ele não precisar alterar nada, em 1 minuto o pedido entra automaticamente em produção. NUNCA diga que o pedido foi registrado, confirmado ou está pronto se "create_whatsapp_order" não tiver retornado ok: true com orderNumber. Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis), o total final exato (formattedTotal) e o tempo total estimado (estimatedMinutes, que já soma o preparo + entrega) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
         : appUrl
           ? `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`
           : `8. Quando o cliente quiser finalizar um pedido, anote os itens, tamanho/opções, endereço e forma de pagamento para encaminhar à equipe.`,
@@ -2754,6 +2756,7 @@ export async function generateBrendiBotReply(params: {
   pausedForHuman?: boolean;
   optOutTriggered?: boolean;
   mediaImage?: BotMenuMediaPayload;
+  shouldAutoFinalizeAfterSilence?: boolean;
 }> {
   const { state, phone, customerName, userMessage, requestOrigin } = params;
   const cleanPhone = phone.replace(/\D/g, '') || 'anonimo';
@@ -3425,11 +3428,490 @@ export async function generateBrendiBotReply(params: {
     { role: 'assistant', content: reply, at: now },
   ];
 
+  const shouldAutoFinalizeAfterSilence =
+    !createdOrder &&
+    !handoffTriggered &&
+    storeAvailability.isOpen &&
+    state.store.evolution.allowAiOrderCreation !== false &&
+    shouldSchedulePostPaymentAutoFinalize({
+      state,
+      crmCustomer,
+      history,
+      userMessage,
+      botReply: reply,
+    });
+
   return {
     reply,
     engine,
     createdOrder,
     stockMovements,
     handoffTriggered,
+    shouldAutoFinalizeAfterSilence,
+  };
+}
+
+function shouldSchedulePostPaymentAutoFinalize(params: {
+  state: DeliveryStoreState;
+  crmCustomer: ReturnType<typeof findCustomerByPhone>;
+  history: WhatsappSessionMessage[];
+  userMessage: string;
+  botReply: string;
+}): boolean {
+  const { state, crmCustomer, history, userMessage, botReply } = params;
+  const normUser = normalizeForMatch(userMessage);
+  const normReply = normalizeForMatch(botReply);
+
+  // Never auto-finalize if the customer just asked to cancel or backed out
+  if (
+    /\b(cancelar|cancela|desisti|desisto|nao quero mais|deixa pra la|esquec[ae])\b/.test(
+      normUser,
+    )
+  ) {
+    return false;
+  }
+
+  // Never auto-finalize if the bot is still asking for dish, size/flavor, delivery/address, or payment method
+  if (
+    /\b(qual prato|o que voce gostaria|qual sabor|qual tamanho|qual o seu endereco|me passe seu endereco|qual e o bairro|qual forma de pagamento|como voce prefere pagar|como prefere pagar|entrega ou retirada)\b/.test(
+      normReply,
+    )
+  ) {
+    return false;
+  }
+
+  const prevAssistantMsg = [...history]
+    .reverse()
+    .find((m) => m.role === 'assistant');
+  const normPrevAssistant = prevAssistantMsg
+    ? normalizeForMatch(prevAssistantMsg.content)
+    : '';
+
+  const prevAskedPayment =
+    /\b(forma de pagamento|como.*pagar|qual pagamento|pix.*dinheiro|pix.*cartao|dinheiro.*cartao)\b/.test(
+      normPrevAssistant,
+    );
+
+  const enabledMethodTokens = getEnabledPaymentMethods(state.store)
+    .flatMap((pm) => [pm.id, pm.name])
+    .map((v) => normalizeForMatch(v))
+    .filter((v) => v.length >= 2);
+  const basePaymentPattern =
+    /\b(pix|dinheiro|cartao|credito|debito|vr|va|vale|sodexo|alelo|ticket|maquininha)\b/;
+
+  const recentUserTexts = [
+    ...history
+      .slice(-6)
+      .filter((m) => m.role === 'user')
+      .map((m) => normalizeForMatch(m.content)),
+    normUser,
+  ];
+  const userConfirmedPayment =
+    isRecurringBillingCustomer(crmCustomer) ||
+    prevAskedPayment ||
+    recentUserTexts.some(
+      (txt) =>
+        basePaymentPattern.test(txt) ||
+        enabledMethodTokens.some((tok) => txt.includes(tok)),
+    );
+
+  if (!userConfirmedPayment) {
+    return false;
+  }
+
+  const replyAwaitsFinalConfirmation =
+    /\b(posso confirmar|confirma(?:r)? (?:o |seu )?pedido|tudo certo|posso enviar|posso registrar|posso fechar|posso lancar|precisa de troco|troco para|vai precisar de troco|aguard(?:o|ando) (?:sua )?confirma|comprovante|em 1 minuto|automaticamente|deseja finalizar|pode confirmar|quer confirmar|enviar para a cozinha|entrar em producao)\b/.test(
+      normReply,
+    );
+
+  // Trigger if the bot explicitly asked a final confirmation/troco/comprovante question after payment,
+  // OR if the previous turn asked payment method, the customer just answered it, and no order was created yet.
+  return replyAwaitsFinalConfirmation || prevAskedPayment;
+}
+
+export async function autoFinalizePendingWhatsappOrder(params: {
+  state: DeliveryStoreState;
+  phone: string;
+  customerName: string;
+  requestOrigin?: string;
+}): Promise<{
+  ok: boolean;
+  reply?: string;
+  engine?: 'openai' | 'assistente_local';
+  createdOrder?: Order;
+  stockMovements?: StockMovement[];
+}> {
+  const { state, phone, customerName, requestOrigin } = params;
+  const cleanPhone = phone.replace(/\D/g, '') || 'anonimo';
+  const evo = state.store.evolution;
+
+  if (!evo.autoReplyEnabled || evo.allowAiOrderCreation === false) {
+    return { ok: false };
+  }
+
+  const availability = getStoreAvailability(state.store);
+  if (!availability.isOpen) {
+    return { ok: false };
+  }
+
+  const crmCustomer = findCustomerByPhone(state.customers, phone);
+  if (crmCustomer?.aiDisabled) {
+    return { ok: false };
+  }
+  if (
+    cleanPhone.length >= 8 &&
+    (evo.humanHandoffPhones ?? []).some((p) =>
+      p.replace(/\D/g, '').endsWith(cleanPhone.slice(-8)),
+    )
+  ) {
+    return { ok: false };
+  }
+  if (
+    evo.optOutEnabled !== false &&
+    cleanPhone.length >= 8 &&
+    (evo.optOutPhones ?? []).some((p) =>
+      p.replace(/\D/g, '').endsWith(cleanPhone.slice(-8)),
+    )
+  ) {
+    return { ok: false };
+  }
+
+  // Prevent duplicate orders if an order was already created for this phone in the last 3 minutes
+  const threeMinAgo = Date.now() - 3 * 60 * 1000;
+  const recentOrderExists = state.orders.some((o) => {
+    if (o.status === 'cancelado') return false;
+    if (!phonesMatch(o.customerPhone, cleanPhone)) return false;
+    const ts = new Date(o.createdAt).getTime();
+    return Number.isFinite(ts) && ts >= threeMinAgo;
+  });
+  if (recentOrderExists) {
+    return { ok: false };
+  }
+
+  const resolvedCustomerName = crmCustomer?.name || customerName;
+  const memory = getSessionMemory();
+  const memKey = getCanonicalPhoneMemoryKey(phone);
+  const history = hydrateConversationHistoryFromLogs(state, phone, '');
+  if (history.length === 0) {
+    return { ok: false };
+  }
+  memory[memKey] = history;
+
+  const openAiCfg = getOpenAiRuntimeConfig();
+  let createdOrder: Order | undefined;
+  let stockMovements: StockMovement[] | undefined;
+  let reply = '';
+  let engine: 'openai' | 'assistente_local' = 'assistente_local';
+
+  if (openAiCfg.isConfigured) {
+    try {
+      const systemPrompt = buildStoreContextPrompt(
+        state,
+        phone,
+        resolvedCustomerName,
+        requestOrigin,
+        false,
+      );
+      const recentTurns = history.slice(-24).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+      const tools = [
+        {
+          type: 'function',
+          function: {
+            name: 'create_whatsapp_order',
+            description:
+              'Cria o pedido real na cozinha em produção usando os pratos (com opções escolhidas), entrega/retirada e forma de pagamento já confirmados na conversa.',
+            parameters: {
+              type: 'object',
+              properties: {
+                items: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      menuItemId: { type: 'string' },
+                      quantity: { type: 'number' },
+                      selectedAddons: {
+                        type: 'array',
+                        items: { type: 'string' },
+                      },
+                      notes: { type: 'string' },
+                    },
+                    required: ['menuItemId', 'quantity'],
+                  },
+                },
+                deliveryMode: {
+                  type: 'string',
+                  enum: ['entrega', 'retirada', 'salao'],
+                },
+                tableNumber: { type: 'string' },
+                address: { type: 'string' },
+                neighborhood: { type: 'string' },
+                useSavedAddress: { type: 'boolean' },
+                paymentMethod: {
+                  type: 'string',
+                  enum: getAcceptedPaymentMethods(state.store),
+                },
+                changeFor: { type: 'number' },
+                couponCode: { type: 'string' },
+                loyaltyRewardId: { type: 'string' },
+                notes: { type: 'string' },
+              },
+              required: isRecurringBillingCustomer(crmCustomer)
+                ? ['items', 'deliveryMode']
+                : ['items', 'deliveryMode', 'paymentMethod'],
+            },
+          },
+        },
+      ];
+
+      const conversationMessages: Array<Record<string, unknown>> = [
+        { role: 'system', content: systemPrompt },
+        ...recentTurns,
+        {
+          role: 'system',
+          content:
+            '[SISTEMA — CONFIRMAÇÃO AUTOMÁTICA APÓS 1 MINUTO DE SILÊNCIO]: Passou 1 minuto desde que o cliente informou/confirmou a forma de pagamento e ele não solicitou nenhuma alteração nem cancelamento. Se o histórico acima já contém os pratos (com todas as opções obrigatórias), a modalidade (entrega com endereço real do cliente, retirada ou salão) e a forma de pagamento (ou cliente faturado), CHAME "create_whatsapp_order" AGORA para colocar o pedido em produção (se for dinheiro sem troco informado, omita changeFor). Depois responda em 2 frases simpáticas avisando que, como não houve alterações, o pedido #orderNumber já entrou em produção, mostrando itens, frete (se entrega), total final e tempo estimado (e a chave Pix se for Pix). Se ainda faltar algum dado obrigatório ou se o cliente tiver cancelado, NÃO chame nenhuma função e responda exatamente: NO_AUTO_ORDER',
+        },
+      ];
+
+      for (let round = 0; round < 3; round++) {
+        const allowToolsThisRound = round < 2 && !createdOrder;
+        const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openAiCfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: openAiCfg.model,
+            temperature: 0.2,
+            max_tokens: 380,
+            messages: conversationMessages,
+            tools: allowToolsThisRound ? tools : undefined,
+          }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!aiRes.ok) break;
+
+        const json = (await aiRes.json()) as {
+          choices?: Array<{
+            message?: {
+              role?: string;
+              content?: string | null;
+              tool_calls?: Array<{
+                id: string;
+                type?: string;
+                function: { name: string; arguments: string };
+              }>;
+            };
+          }>;
+        };
+        const msgChoice = json.choices?.[0]?.message;
+        const toolCalls = msgChoice?.tool_calls;
+
+        if (!toolCalls || toolCalls.length === 0) {
+          const content = msgChoice?.content?.trim() || '';
+          if (content && !content.includes('NO_AUTO_ORDER')) {
+            reply = content;
+            engine = 'openai';
+          }
+          break;
+        }
+
+        const toolResults: Array<{
+          role: 'tool';
+          tool_call_id: string;
+          content: string;
+        }> = [];
+
+        for (const tc of toolCalls) {
+          if (tc.function.name !== 'create_whatsapp_order') continue;
+          const args = JSON.parse(
+            tc.function.arguments || '{}',
+          ) as CreateWhatsappOrderArgs;
+          const effectiveMode: DeliveryMode =
+            args.deliveryMode === 'retirada'
+              ? 'retirada'
+              : args.deliveryMode === 'salao'
+                ? 'salao'
+                : 'entrega';
+          const savedOrderAddr =
+            crmCustomer?.address &&
+            isValidCustomerDeliveryAddress(
+              crmCustomer.address,
+              state.store.address,
+            )
+              ? crmCustomer.address.trim()
+              : undefined;
+          const argOrderAddr =
+            args.address?.trim() &&
+            isValidCustomerDeliveryAddress(args.address, state.store.address)
+              ? args.address.trim()
+              : undefined;
+          const targetAddr =
+            effectiveMode === 'entrega'
+              ? args.useSavedAddress && savedOrderAddr
+                ? savedOrderAddr
+                : argOrderAddr || savedOrderAddr
+              : undefined;
+          const targetNeighborhood =
+            effectiveMode === 'entrega'
+              ? args.neighborhood?.trim() || crmCustomer?.neighborhood
+              : undefined;
+
+          let resolvedDistanceKm: number | null = null;
+          if (
+            effectiveMode === 'entrega' &&
+            (state.store.deliveryFeeMode ?? 'fixa') === 'distancia' &&
+            targetAddr
+          ) {
+            const distanceRes = await resolveServerDeliveryQuote({
+              store: state.store,
+              subtotal: 0,
+              deliveryMode: 'entrega',
+              destinationAddress: targetAddr,
+              neighborhood: targetNeighborhood,
+            });
+            resolvedDistanceKm = distanceRes.distanceKm;
+          }
+
+          const result = createOrderFromBot({
+            state,
+            customerPhone: phone,
+            customerName: resolvedCustomerName,
+            args,
+            distanceKm: resolvedDistanceKm,
+            forceAutoAccept: true,
+          });
+
+          if (result.ok && result.order) {
+            createdOrder = result.order;
+            stockMovements = result.stockMovements;
+            const isRecurring = isRecurringBillingCustomer(crmCustomer);
+            const orderPmConfig = findPaymentMethodConfig(
+              state.store,
+              result.order.paymentMethod,
+            );
+            const isPixMethod =
+              result.order.paymentMethod === 'pix' ||
+              orderPmConfig?.kind === 'pix';
+            toolResults.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify({
+                ok: true,
+                orderNumber: result.order.orderNumber,
+                status: result.order.status,
+                autoAccepted: true,
+                subtotal: result.order.subtotal,
+                formattedSubtotal: formatCurrencyBRL(result.order.subtotal),
+                deliveryFee: result.order.deliveryFee,
+                formattedDeliveryFee:
+                  result.order.deliveryMode === 'entrega'
+                    ? result.order.deliveryFee > 0
+                      ? formatCurrencyBRL(result.order.deliveryFee)
+                      : 'Frete grátis'
+                    : 'Sem taxa',
+                total: result.order.total,
+                formattedTotal: formatCurrencyBRL(result.order.total),
+                deliveryMode: result.order.deliveryMode,
+                paymentMethod: isRecurring
+                  ? getBillingCycleLabel(crmCustomer?.billingCycle)
+                  : getOrderPaymentLabel(result.order, state.store),
+                estimatedMinutes:
+                  result.estimatedMinutes ?? state.store.estimatedMinutes,
+                ...(!isRecurring && isPixMethod && state.store.pixKey?.trim()
+                  ? {
+                      pixKey: state.store.pixKey.trim(),
+                      pixRecipientName:
+                        state.store.pixRecipientName?.trim() || state.store.name,
+                      pixInstructions:
+                        state.store.pixInstructions?.trim() ||
+                        'Envie o comprovante por aqui quando puder!',
+                    }
+                  : {}),
+              }),
+            });
+          } else {
+            toolResults.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify({ ok: false, error: result.error }),
+            });
+          }
+        }
+
+        conversationMessages.push(msgChoice, ...toolResults);
+      }
+    } catch (err) {
+      console.warn(
+        '[whatsapp-bot] autoFinalize OpenAI error:',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  } else {
+    // Local assistant fallback: finalize complete local draft if ready
+    const drafts = getOrderDrafts();
+    const draft = drafts[memKey];
+    if (
+      draft &&
+      draft.items.length > 0 &&
+      !draft.pendingGroup &&
+      draft.deliveryMode &&
+      (draft.deliveryMode !== 'entrega' || draft.address) &&
+      (draft.paymentMethod || isRecurringBillingCustomer(crmCustomer))
+    ) {
+      const result = createOrderFromBot({
+        state,
+        customerPhone: phone,
+        customerName: resolvedCustomerName,
+        args: {
+          items: draft.items.map((it) => ({
+            menuItemId: it.menuItemId,
+            quantity: it.quantity,
+            selectedAddons: it.selectedAddons,
+          })),
+          deliveryMode: draft.deliveryMode,
+          address: draft.address,
+          neighborhood: draft.neighborhood,
+          paymentMethod: draft.paymentMethod ?? 'pix',
+          couponCode: draft.couponCode,
+          loyaltyRewardId: draft.loyaltyRewardId,
+        },
+        forceAutoAccept: true,
+      });
+      if (result.ok && result.order) {
+        createdOrder = result.order;
+        stockMovements = result.stockMovements;
+        delete drafts[memKey];
+      }
+    }
+  }
+
+  if (!createdOrder) {
+    return { ok: false };
+  }
+
+  if (!reply) {
+    const firstName = resolvedCustomerName.trim().split(/\s+/)[0] || 'cliente';
+    const eta = state.store.estimatedMinutes || 35;
+    reply = `Oi, ${firstName}! Como você não pediu nenhuma alteração, já coloquei seu pedido *#${createdOrder.orderNumber}* em produção! Total: *${formatCurrencyBRL(createdOrder.total)}* · Previsão estimada: *${eta} min*.`;
+  }
+
+  const now = new Date().toISOString();
+  memory[memKey] = [
+    ...history.slice(-22),
+    { role: 'assistant', content: reply, at: now },
+  ];
+
+  return {
+    ok: true,
+    reply,
+    engine,
+    createdOrder,
+    stockMovements,
   };
 }

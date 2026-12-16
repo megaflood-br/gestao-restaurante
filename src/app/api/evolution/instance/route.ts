@@ -31,6 +31,7 @@ import {
   resolvePublicOriginFromHeaders,
   sanitizePublicOrigin,
 } from '@/lib/whatsapp-bot';
+import { cancelPendingOrderAutoFinalize } from '@/lib/pending-order-timer';
 import { broadcastOrderEvent } from '@/lib/realtime-bus';
 import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
 import {
@@ -840,6 +841,7 @@ async function handlePOST(request: NextRequest) {
       db.store.evolution.humanHandoffPhones = updatedList;
       db.store.evolution.lastSyncAt = now;
       clearWhatsappBotOrderDraft(cleanPhone);
+      cancelPendingOrderAutoFinalize(cleanPhone);
       persistDeliveryStore();
       return NextResponse.json({
         ok: true,
@@ -973,6 +975,7 @@ async function handlePOST(request: NextRequest) {
       };
       db.whatsappLogs = [log, ...db.whatsappLogs];
       clearWhatsappBotOrderDraft(cleanManualPhone);
+      cancelPendingOrderAutoFinalize(cleanManualPhone);
       persistDeliveryStore();
       broadcastOrderEvent({
         id: `evt-wa-manual-${Date.now()}`,

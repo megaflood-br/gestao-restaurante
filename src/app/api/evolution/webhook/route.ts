@@ -6,11 +6,16 @@ import {
 } from '@/lib/server-store';
 import {
   DEFAULT_TENANT_SLUG,
+  getCurrentTenantSlug,
   normalizeTenantSlug,
   runWithTenant,
   TENANT_HEADER_NAME,
 } from '@/lib/tenant-context';
 import { resolveTenantSlugFromRequest } from '@/lib/tenant-request';
+import {
+  cancelPendingOrderAutoFinalize,
+  schedulePendingOrderAutoFinalize,
+} from '@/lib/pending-order-timer';
 import { findTenantByHost, getSaasStore } from '@/lib/saas-store';
 import {
   calculateHumanTypingDelayMs,
@@ -573,6 +578,7 @@ async function handleEvolutionWebhookPostInner(
           };
           db.whatsappLogs = [humanLog, ...db.whatsappLogs];
           clearWhatsappBotOrderDraft(contact.cleanPhone);
+          cancelPendingOrderAutoFinalize(contact.cleanPhone);
           persistDeliveryStore();
           broadcastOrderEvent({
             id: `evt-wa-human-${Date.now()}`,
@@ -698,6 +704,9 @@ async function handleEvolutionWebhookPostInner(
       }
       return NextResponse.json({ ok: true, ignored: 'empty_payload' });
     }
+
+    // Customer sent a new message — cancel any pending 1-min auto-finalize timer immediately
+    cancelPendingOrderAutoFinalize(cleanPhone);
 
     // If a real message arrived from Evolution API, WhatsApp is actively connected
     if (!body.simulated) {
@@ -941,6 +950,25 @@ async function handleEvolutionWebhookPostInner(
 
     db.whatsappLogs = [outboundLog, ...db.whatsappLogs];
     persistDeliveryStore();
+
+    // If the customer confirmed payment method and the bot is awaiting final confirmation/change,
+    // wait 1 minute of silence and then automatically move the order into production.
+    if (
+      !body.simulated &&
+      !botRes.createdOrder &&
+      botRes.shouldAutoFinalizeAfterSilence
+    ) {
+      schedulePendingOrderAutoFinalize({
+        tenantSlug: getCurrentTenantSlug(),
+        instanceName: targetInstance,
+        phone: cleanPhone,
+        replyTarget: presenceTarget,
+        customerName,
+        requestOrigin,
+        afterLogId: outboundLog.id,
+        delayMs: 60_000,
+      });
+    }
 
     if (!body.simulated) {
       const outcomeLabel =
