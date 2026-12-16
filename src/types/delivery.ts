@@ -296,6 +296,10 @@ export interface MenuItem {
   serves: string;
   addonGroups: AddonGroup[];
   technicalSheet?: TechnicalSheetIngredient[];
+  /** Fichas técnicas específicas por tamanho/variação (chave = AddonOption.id) */
+  variantTechnicalSheets?: Record<string, TechnicalSheetIngredient[]>;
+  /** Custo unitário direto em R$ para produtos prontos/revenda (ex.: água, refrigerante) sem ficha técnica */
+  directCost?: number;
 }
 
 export interface SelectedAddon {

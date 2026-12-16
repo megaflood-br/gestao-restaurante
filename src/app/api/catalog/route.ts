@@ -58,8 +58,13 @@ async function handlePOST(request: NextRequest) {
         addonGroups: Array.isArray(body.data.addonGroups)
           ? body.data.addonGroups
           : [],
+        directCost:
+          body.data.directCost && Number(body.data.directCost) > 0
+            ? Number(Number(body.data.directCost).toFixed(4))
+            : undefined,
       };
       db.menuItems = [item, ...db.menuItems];
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, item }, { status: 201 });
     }
 
@@ -119,6 +124,7 @@ async function handlePOST(request: NextRequest) {
         usageCount: 0,
       };
       db.coupons = [coupon, ...db.coupons];
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, coupon }, { status: 201 });
     }
 
@@ -151,9 +157,17 @@ async function handlePATCH(request: NextRequest) {
           sanitizedUpdates.availableDays,
         );
       }
+      if ('directCost' in sanitizedUpdates) {
+        const parsedCost = Number(sanitizedUpdates.directCost);
+        sanitizedUpdates.directCost =
+          Number.isFinite(parsedCost) && parsedCost > 0
+            ? Number(parsedCost.toFixed(4))
+            : undefined;
+      }
       db.menuItems = db.menuItems.map((item) =>
         item.id === body.id ? { ...item, ...sanitizedUpdates } : item,
       );
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, menuItems: db.menuItems });
     }
 
@@ -190,18 +204,39 @@ async function handlePATCH(request: NextRequest) {
       if (typeof body.updates.sendInWhatsappAi === 'boolean') {
         sanitizedCatUpdates.sendInWhatsappAi = body.updates.sendInWhatsappAi;
       }
-      if (
+      const requestedOrder =
         typeof body.updates.sortOrder === 'number' &&
         Number.isFinite(body.updates.sortOrder)
-      ) {
-        sanitizedCatUpdates.sortOrder = body.updates.sortOrder;
+          ? Math.floor(body.updates.sortOrder)
+          : null;
+
+      const sorted = [...db.categories].sort(
+        (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999),
+      );
+      const currentIdx = sorted.findIndex((cat) => cat.id === body.id);
+      if (currentIdx === -1) {
+        return NextResponse.json(
+          { ok: false, error: 'Categoria não encontrada.' },
+          { status: 404 },
+        );
       }
-      db.categories = db.categories
-        .map((cat) =>
-          cat.id === body.id ? { ...cat, ...sanitizedCatUpdates } : cat,
-        )
-        .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
-        .map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));
+
+      const updatedCat: MenuCategory = {
+        ...sorted[currentIdx],
+        ...sanitizedCatUpdates,
+      };
+      if (requestedOrder !== null) {
+        const targetIdx = Math.max(
+          0,
+          Math.min(sorted.length - 1, requestedOrder - 1),
+        );
+        sorted.splice(currentIdx, 1);
+        sorted.splice(targetIdx, 0, updatedCat);
+      } else {
+        sorted[currentIdx] = updatedCat;
+      }
+
+      db.categories = sorted.map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));
       persistDeliveryStore();
       return NextResponse.json({ ok: true, categories: db.categories });
     }
@@ -210,6 +245,7 @@ async function handlePATCH(request: NextRequest) {
       db.coupons = db.coupons.map((c) =>
         c.id === body.id ? { ...c, ...body.updates } : c,
       );
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, coupons: db.coupons });
     }
 
@@ -228,18 +264,41 @@ async function handlePATCH(request: NextRequest) {
 async function handleDELETE(request: NextRequest) {
   try {
     const body = (await request.json()) as {
-      entity: 'menu_item' | 'coupon';
+      entity: 'menu_item' | 'category' | 'coupon';
       id: string;
     };
     const db = getDeliveryStore();
 
     if (body.entity === 'menu_item') {
       db.menuItems = db.menuItems.filter((item) => item.id !== body.id);
+      persistDeliveryStore();
       return NextResponse.json({ ok: true });
+    }
+
+    if (body.entity === 'category') {
+      const linkedCount = db.menuItems.filter(
+        (item) => item.categoryId === body.id,
+      ).length;
+      if (linkedCount > 0) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Esta categoria possui ${linkedCount} prato(s) vinculado(s). Mova os pratos antes de excluir.`,
+          },
+          { status: 400 },
+        );
+      }
+      db.categories = db.categories
+        .filter((cat) => cat.id !== body.id)
+        .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
+        .map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));
+      persistDeliveryStore();
+      return NextResponse.json({ ok: true, categories: db.categories });
     }
 
     if (body.entity === 'coupon') {
       db.coupons = db.coupons.filter((c) => c.id !== body.id);
+      persistDeliveryStore();
       return NextResponse.json({ ok: true });
     }
 

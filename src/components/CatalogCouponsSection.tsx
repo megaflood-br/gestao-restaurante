@@ -19,7 +19,11 @@ import {
   X,
 } from 'lucide-react';
 import { formatCurrencyBRL } from '@/lib/formatters';
-import { calculateItemCmv } from '@/lib/stock-engine';
+import {
+  calculateItemCmv,
+  hasMenuItemDirectCost,
+  hasMenuItemTechnicalSheet,
+} from '@/lib/stock-engine';
 import { readAndCompressImage } from '@/lib/image-upload';
 import {
   DISPLAY_WEEKDAY_ORDER,
@@ -46,6 +50,7 @@ interface CatalogCouponsSectionProps {
   onAddCategory: (category: MenuCategory) => void;
   onToggleCategory: (id: string, active: boolean) => void;
   onUpdateCategory?: (id: string, updates: Partial<MenuCategory>) => void;
+  onDeleteCategory?: (id: string) => void;
   onReorderCategories?: (categories: MenuCategory[]) => void;
   onAddCoupon: (coupon: Coupon) => void;
   onToggleCoupon: (id: string, active: boolean) => void;
@@ -85,6 +90,7 @@ export function CatalogCouponsSection({
   onAddCategory,
   onToggleCategory,
   onUpdateCategory,
+  onDeleteCategory,
   onReorderCategories,
   onAddCoupon,
   onToggleCoupon,
@@ -108,6 +114,7 @@ export function CatalogCouponsSection({
   const [itemDescription, setItemDescription] = useState('');
   const [itemPrice, setItemPrice] = useState('');
   const [itemPromoPrice, setItemPromoPrice] = useState('');
+  const [itemDirectCost, setItemDirectCost] = useState('');
   const [itemPrepMinutes, setItemPrepMinutes] = useState('20');
   const [itemServes, setItemServes] = useState('Serve 1 pessoa');
   const [itemImage, setItemImage] = useState(IMAGE_PRESETS[0].url);
@@ -127,10 +134,13 @@ export function CatalogCouponsSection({
   const [couponMinOrder, setCouponMinOrder] = useState('35');
   const [couponError, setCouponError] = useState('');
 
+  const [editingCategory, setEditingCategory] = useState<MenuCategory | null>(null);
   const [catName, setCatName] = useState('');
   const [catDesc, setCatDesc] = useState('');
   const [catPosition, setCatPosition] = useState('');
+  const [catActive, setCatActive] = useState(true);
   const [catSendInAi, setCatSendInAi] = useState(true);
+  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
 
   const sortedCategories = useMemo(
     () =>
@@ -176,6 +186,7 @@ export function CatalogCouponsSection({
     setItemDescription('');
     setItemPrice('');
     setItemPromoPrice('');
+    setItemDirectCost('');
     setItemPrepMinutes('20');
     setItemServes('Serve 1 pessoa');
     setItemImage(IMAGE_PRESETS[0].url);
@@ -195,6 +206,7 @@ export function CatalogCouponsSection({
     setItemDescription(item.description);
     setItemPrice(String(item.price));
     setItemPromoPrice(item.promoPrice ? String(item.promoPrice) : '');
+    setItemDirectCost(item.directCost ? String(item.directCost) : '');
     setItemPrepMinutes(String(item.prepMinutes));
     setItemServes(item.serves);
     setItemImage(item.image);
@@ -390,6 +402,11 @@ export function CatalogCouponsSection({
     const parsedPromo = Number(itemPromoPrice);
     const promoPrice =
       parsedPromo > 0 && parsedPromo < parsedPrice ? parsedPromo : undefined;
+    const parsedDirectCost = Number(itemDirectCost.replace(',', '.'));
+    const directCost =
+      Number.isFinite(parsedDirectCost) && parsedDirectCost > 0
+        ? Number(parsedDirectCost.toFixed(4))
+        : undefined;
     const normalizedDays =
       itemScheduleMode === 'todos'
         ? undefined
@@ -415,6 +432,7 @@ export function CatalogCouponsSection({
       description: itemDescription.trim(),
       price: parsedPrice,
       promoPrice,
+      directCost,
       availableDays: normalizedDays,
       prepMinutes: Math.max(1, Number(itemPrepMinutes) || 20),
       serves: itemServes.trim() || 'Serve 1 pessoa',
@@ -438,6 +456,7 @@ export function CatalogCouponsSection({
             id: editingItem.id,
             updates: {
               ...payload,
+              directCost: directCost ?? null,
               availableDays: normalizedDays ?? [],
             },
           }),
@@ -530,9 +549,47 @@ export function CatalogCouponsSection({
     onReorderCategories?.(normalized);
   };
 
-  const handleCreateCategory = async (e: React.FormEvent) => {
+  const startEditCategory = (cat: MenuCategory, index: number) => {
+    setEditingCategory(cat);
+    setCatName(cat.name);
+    setCatDesc(cat.description || '');
+    setCatPosition(String(index + 1));
+    setCatActive(cat.active);
+    setCatSendInAi(cat.sendInWhatsappAi !== false);
+    setConfirmDeleteCatId(null);
+  };
+
+  const cancelEditCategory = () => {
+    setEditingCategory(null);
+    setCatName('');
+    setCatDesc('');
+    setCatPosition('');
+    setCatActive(true);
+    setCatSendInAi(true);
+  };
+
+  const handleSubmitCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!catName.trim()) return;
+
+    if (editingCategory) {
+      const parsedPos = Number(catPosition);
+      const sortOrder =
+        Number.isFinite(parsedPos) && parsedPos >= 1
+          ? Math.max(1, Math.min(sortedCategories.length, Math.floor(parsedPos)))
+          : editingCategory.sortOrder;
+
+      onUpdateCategory?.(editingCategory.id, {
+        name: catName.trim(),
+        description: catDesc.trim(),
+        sortOrder,
+        active: catActive,
+        sendInWhatsappAi: catSendInAi,
+      });
+      cancelEditCategory();
+      return;
+    }
+
     const parsedPos = Number(catPosition);
     const sortOrder =
       Number.isFinite(parsedPos) && parsedPos >= 1
@@ -548,6 +605,7 @@ export function CatalogCouponsSection({
           name: catName.trim(),
           description: catDesc.trim(),
           sortOrder,
+          active: catActive,
           sendInWhatsappAi: catSendInAi,
         },
       }),
@@ -571,7 +629,7 @@ export function CatalogCouponsSection({
         name: catName.trim(),
         description: catDesc.trim(),
         sortOrder,
-        active: true,
+        active: catActive,
         sendInWhatsappAi: catSendInAi,
       };
       next.splice(sortOrder - 1, 0, newCat);
@@ -581,10 +639,7 @@ export function CatalogCouponsSection({
         onAddCategory(newCat);
       }
     }
-    setCatName('');
-    setCatDesc('');
-    setCatPosition('');
-    setCatSendInAi(true);
+    cancelEditCategory();
   };
 
   return (
@@ -773,6 +828,10 @@ export function CatalogCouponsSection({
                     const cat = state.categories.find((c) => c.id === item.categoryId);
                     const broken = failedImages[item.id];
                     const sheetCount = item.technicalSheet?.length ?? 0;
+                    const variantSheetCount = Object.values(
+                      item.variantTechnicalSheets ?? {},
+                    ).filter((s) => Array.isArray(s) && s.length > 0).length;
+                    const hasAnySheet = hasMenuItemTechnicalSheet(item);
                     const cmv = calculateItemCmv(item, state.ingredients);
                     return (
                       <tr
@@ -867,13 +926,26 @@ export function CatalogCouponsSection({
                           )}
                         </td>
                         <td className="py-3 px-4 text-xs whitespace-nowrap font-mono-tabular">
-                          {sheetCount > 0 ? (
+                          {hasAnySheet ? (
                             <button
                               type="button"
                               onClick={onOpenTechnicalSheet}
                               className="text-left text-brand-600 dark:text-brand-400 hover:underline"
                             >
-                              {sheetCount} insumos · {formatCurrencyBRL(cmv)}
+                              {variantSheetCount > 0
+                                ? `${variantSheetCount} ${
+                                    variantSheetCount === 1 ? 'tamanho' : 'tamanhos'
+                                  } · ${formatCurrencyBRL(cmv)}`
+                                : `${sheetCount} insumos · ${formatCurrencyBRL(cmv)}`}
+                            </button>
+                          ) : hasMenuItemDirectCost(item) ? (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(item)}
+                              title="Produto pronto com custo unitário direto (sem ficha técnica)"
+                              className="text-left text-emerald-700 dark:text-emerald-400 hover:underline"
+                            >
+                              Custo direto · {formatCurrencyBRL(cmv)}
                             </button>
                           ) : (
                             <button
@@ -1163,11 +1235,34 @@ export function CatalogCouponsSection({
 
       {activeTab === 'categorias' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <section className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Nova Categoria
-            </h2>
-            <form onSubmit={handleCreateCategory} className="mt-4 space-y-3">
+          <section
+            className={`lg:col-span-5 bg-white dark:bg-slate-900 border rounded-xl p-6 transition-colors ${
+              editingCategory
+                ? 'border-brand-500 ring-1 ring-brand-500/20 dark:border-brand-500'
+                : 'border-slate-200 dark:border-slate-800'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                {editingCategory ? 'Editar Categoria' : 'Nova Categoria'}
+              </h2>
+              {editingCategory && (
+                <button
+                  type="button"
+                  onClick={cancelEditCategory}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Cancelar</span>
+                </button>
+              )}
+            </div>
+            {editingCategory && (
+              <p className="mt-1 text-xs text-brand-700 dark:text-brand-400">
+                Editando <span className="font-semibold">{editingCategory.name}</span>. Os pratos vinculados serão atualizados automaticamente.
+              </p>
+            )}
+            <form onSubmit={handleSubmitCategory} className="mt-4 space-y-3">
               <div>
                 <label
                   htmlFor="cat-name"
@@ -1210,13 +1305,39 @@ export function CatalogCouponsSection({
                   id="cat-position"
                   type="number"
                   min={1}
-                  max={sortedCategories.length + 1}
+                  max={
+                    editingCategory
+                      ? Math.max(1, sortedCategories.length)
+                      : sortedCategories.length + 1
+                  }
                   value={catPosition}
                   onChange={(e) => setCatPosition(e.target.value)}
-                  placeholder={`Ex.: ${sortedCategories.length + 1} (final da lista)`}
+                  placeholder={
+                    editingCategory
+                      ? `1 a ${sortedCategories.length}`
+                      : `Ex.: ${sortedCategories.length + 1} (final da lista)`
+                  }
                   className="w-full px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 />
               </div>
+              {editingCategory && (
+                <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={catActive}
+                    onChange={(e) => setCatActive(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                  />
+                  <span className="text-xs leading-relaxed">
+                    <span className="font-semibold text-slate-900 dark:text-white block">
+                      Categoria visível no cardápio
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Desmarque para ocultar temporariamente esta categoria na loja online.
+                    </span>
+                  </span>
+                </label>
+              )}
               <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1233,12 +1354,23 @@ export function CatalogCouponsSection({
                   </span>
                 </span>
               </label>
-              <button
-                type="submit"
-                className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg"
-              >
-                Adicionar Categoria
-              </button>
+              <div className="flex items-center gap-2 pt-1">
+                {editingCategory && (
+                  <button
+                    type="button"
+                    onClick={cancelEditCategory}
+                    className="py-2.5 px-4 text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg"
+                  >
+                    Cancelar
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 px-4 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg"
+                >
+                  {editingCategory ? 'Salvar Alterações' : 'Adicionar Categoria'}
+                </button>
+              </div>
             </form>
           </section>
 
@@ -1246,10 +1378,10 @@ export function CatalogCouponsSection({
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Ordem de Exibição & Envio pela IA
+                  Ordem de Exibição &amp; Envio pela IA
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Reorganize a ordem do cardápio, defina se a categoria fica visível na loja e escolha se a IA envia esta categoria quando o cliente perguntar os pratos.
+                  Edite nome e subtítulo, reorganize a ordem do cardápio, defina se a categoria fica visível na loja e escolha se a IA envia esta categoria.
                 </p>
               </div>
             </div>
@@ -1260,10 +1392,15 @@ export function CatalogCouponsSection({
                   (i) => i.categoryId === cat.id,
                 ).length;
                 const sendsInAi = cat.sendInWhatsappAi !== false;
+                const isEditingThis = editingCategory?.id === cat.id;
                 return (
                   <div
                     key={cat.id}
-                    className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className={`p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                      isEditingThis
+                        ? 'bg-brand-50/60 dark:bg-brand-950/20'
+                        : ''
+                    }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <select
@@ -1354,6 +1491,62 @@ export function CatalogCouponsSection({
                       >
                         {cat.active ? 'Visível' : 'Oculta'}
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => startEditCategory(cat, index)}
+                        aria-label={`Editar categoria ${cat.name}`}
+                        title="Editar nome, subtítulo e configurações"
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap transition-colors ${
+                          isEditingThis
+                            ? 'bg-brand-600 text-white border-brand-600'
+                            : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Editar</span>
+                      </button>
+
+                      {onDeleteCategory &&
+                        (confirmDeleteCatId === cat.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingCategory?.id === cat.id) {
+                                  cancelEditCategory();
+                                }
+                                onDeleteCategory(cat.id);
+                                setConfirmDeleteCatId(null);
+                              }}
+                              className="px-2 py-1.5 text-xs font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white whitespace-nowrap"
+                            >
+                              Confirmar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCatId(null)}
+                              className="px-2 py-1.5 text-xs font-medium rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            >
+                              Não
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={count > 0}
+                            onClick={() => setConfirmDeleteCatId(cat.id)}
+                            aria-label={`Excluir categoria ${cat.name}`}
+                            title={
+                              count > 0
+                                ? `Mova os ${count} prato(s) desta categoria antes de excluir`
+                                : 'Excluir categoria'
+                            }
+                            className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-600 hover:border-red-200 dark:hover:text-red-400 dark:hover:border-red-900 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        ))}
                     </div>
                   </div>
                 );
@@ -1517,6 +1710,49 @@ export function CatalogCouponsSection({
                       onChange={(e) => setItemServes(e.target.value)}
                       className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                     />
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="ed-direct-cost"
+                      className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+                    >
+                      Custo Unitário Direto — Produto Pronto / Revenda (opcional)
+                    </label>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Para bebidas e itens prontos (água, refrigerante, sobremesa), informe o custo aqui sem precisar criar ficha técnica.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      id="ed-direct-cost"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={itemDirectCost}
+                      onChange={(e) => setItemDirectCost(e.target.value)}
+                      placeholder="R$ 0,00"
+                      className="w-28 px-3 py-2 text-sm font-mono-tabular bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                    />
+                    {(() => {
+                      const sale =
+                        Number(itemPromoPrice) > 0 &&
+                        Number(itemPromoPrice) < Number(itemPrice)
+                          ? Number(itemPromoPrice)
+                          : Number(itemPrice) || 0;
+                      const cost = Number(itemDirectCost.replace(',', '.')) || 0;
+                      if (sale > 0 && cost > 0) {
+                        const margin = ((sale - cost) / sale) * 100;
+                        return (
+                          <span className="text-xs font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                            Margem {margin.toFixed(0)}%
+                          </span>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
                 </div>
 

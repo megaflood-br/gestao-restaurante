@@ -1299,17 +1299,82 @@ export function DeliveryShell({
   };
 
   const handleUpdateCategory = (id: string, updates: Partial<MenuCategory>) => {
-    persistState((prev) => ({
-      ...prev,
-      categories: prev.categories.map((cat) =>
-        cat.id === id ? { ...cat, ...updates } : cat,
-      ),
-    }));
+    persistState((prev) => {
+      const sorted = [...prev.categories].sort(
+        (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999),
+      );
+      const currentIdx = sorted.findIndex((cat) => cat.id === id);
+      if (currentIdx === -1) return prev;
+
+      const updatedCat: MenuCategory = {
+        ...sorted[currentIdx],
+        ...updates,
+      };
+      if (
+        typeof updates.sortOrder === 'number' &&
+        Number.isFinite(updates.sortOrder)
+      ) {
+        const targetIdx = Math.max(
+          0,
+          Math.min(sorted.length - 1, Math.floor(updates.sortOrder) - 1),
+        );
+        sorted.splice(currentIdx, 1);
+        sorted.splice(targetIdx, 0, updatedCat);
+      } else {
+        sorted[currentIdx] = updatedCat;
+      }
+
+      return {
+        ...prev,
+        categories: sorted.map((cat, idx) => ({ ...cat, sortOrder: idx + 1 })),
+      };
+    });
     fetch('/api/catalog', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ entity: 'category', id, updates }),
-    }).catch(() => {});
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; categories?: MenuCategory[] } | null) => {
+        if (data?.ok && Array.isArray(data.categories)) {
+          persistState((prev) => ({
+            ...prev,
+            categories: data.categories!,
+          }));
+        }
+      })
+      .catch(() => {});
+  };
+
+  const handleDeleteCategory = (id: string) => {
+    persistState((prev) => {
+      if (prev.menuItems.some((item) => item.categoryId === id)) {
+        return prev;
+      }
+      const next = prev.categories
+        .filter((cat) => cat.id !== id)
+        .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
+        .map((cat, idx) => ({ ...cat, sortOrder: idx + 1 }));
+      return {
+        ...prev,
+        categories: next,
+      };
+    });
+    fetch('/api/catalog', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entity: 'category', id }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; categories?: MenuCategory[] } | null) => {
+        if (data?.ok && Array.isArray(data.categories)) {
+          persistState((prev) => ({
+            ...prev,
+            categories: data.categories!,
+          }));
+        }
+      })
+      .catch(() => {});
   };
 
   const handleReorderCategories = (orderedCategories: MenuCategory[]) => {
@@ -1420,12 +1485,28 @@ export function DeliveryShell({
   const handleUpdateTechnicalSheet = (
     menuItemId: string,
     technicalSheet: TechnicalSheetIngredient[],
+    variantOptionId?: string | null,
   ) => {
+    const cleanVariantId = variantOptionId?.trim() || null;
     persistState((prev) => ({
       ...prev,
-      menuItems: prev.menuItems.map((item) =>
-        item.id === menuItemId ? { ...item, technicalSheet } : item,
-      ),
+      menuItems: prev.menuItems.map((item) => {
+        if (item.id !== menuItemId) return item;
+        if (cleanVariantId) {
+          const nextVariants = { ...(item.variantTechnicalSheets ?? {}) };
+          if (technicalSheet.length > 0) {
+            nextVariants[cleanVariantId] = technicalSheet;
+          } else {
+            delete nextVariants[cleanVariantId];
+          }
+          return {
+            ...item,
+            variantTechnicalSheets:
+              Object.keys(nextVariants).length > 0 ? nextVariants : undefined,
+          };
+        }
+        return { ...item, technicalSheet };
+      }),
     }));
     fetch('/api/stock', {
       method: 'PATCH',
@@ -1433,7 +1514,35 @@ export function DeliveryShell({
       body: JSON.stringify({
         action: 'update_technical_sheet',
         menuItemId,
+        variantOptionId: cleanVariantId || undefined,
         technicalSheet,
+      }),
+    }).catch(() => {});
+  };
+
+  const handleUpdateDirectCost = (
+    menuItemId: string,
+    directCost: number | undefined,
+  ) => {
+    const cleanCost =
+      typeof directCost === 'number' &&
+      Number.isFinite(directCost) &&
+      directCost > 0
+        ? Number(directCost.toFixed(4))
+        : undefined;
+    persistState((prev) => ({
+      ...prev,
+      menuItems: prev.menuItems.map((item) =>
+        item.id === menuItemId ? { ...item, directCost: cleanCost } : item,
+      ),
+    }));
+    fetch('/api/stock', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'update_direct_cost',
+        menuItemId,
+        directCost: cleanCost ?? null,
       }),
     }).catch(() => {});
   };
@@ -1449,6 +1558,58 @@ export function DeliveryShell({
         ? [movement, ...prev.stockMovements]
         : prev.stockMovements,
     }));
+  };
+
+  const handleUpdateIngredient = (
+    id: string,
+    updates: Partial<StockIngredient>,
+    movement?: StockMovement | null,
+  ) => {
+    const now = new Date().toISOString();
+    persistState((prev) => ({
+      ...prev,
+      ingredients: prev.ingredients.map((ing) =>
+        ing.id === id ? { ...ing, ...updates, updatedAt: now } : ing,
+      ),
+      stockMovements: movement
+        ? [movement, ...prev.stockMovements]
+        : prev.stockMovements,
+    }));
+  };
+
+  const handleDeleteIngredient = (id: string) => {
+    persistState((prev) => ({
+      ...prev,
+      ingredients: prev.ingredients.filter((ing) => ing.id !== id),
+      menuItems: prev.menuItems.map((item) => {
+        const nextSheet = item.technicalSheet
+          ? item.technicalSheet.filter((line) => line.ingredientId !== id)
+          : item.technicalSheet;
+        let nextVariants = item.variantTechnicalSheets;
+        if (item.variantTechnicalSheets) {
+          const cleaned: Record<string, TechnicalSheetIngredient[]> = {};
+          for (const [optId, sheet] of Object.entries(
+            item.variantTechnicalSheets,
+          )) {
+            const filtered = sheet.filter((line) => line.ingredientId !== id);
+            if (filtered.length > 0) {
+              cleaned[optId] = filtered;
+            }
+          }
+          nextVariants = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+        }
+        return {
+          ...item,
+          technicalSheet: nextSheet,
+          variantTechnicalSheets: nextVariants,
+        };
+      }),
+    }));
+    fetch('/api/stock', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    }).catch(() => {});
   };
 
   const handleAdjustStock = async (
@@ -2794,6 +2955,7 @@ export function DeliveryShell({
               onAddCategory={handleAddCategory}
               onToggleCategory={handleToggleCategory}
               onUpdateCategory={handleUpdateCategory}
+              onDeleteCategory={handleDeleteCategory}
               onReorderCategories={handleReorderCategories}
               onAddCoupon={handleAddCoupon}
               onToggleCoupon={handleToggleCoupon}
@@ -2810,6 +2972,7 @@ export function DeliveryShell({
               onAddCategory={handleAddCategory}
               onToggleCategory={handleToggleCategory}
               onUpdateCategory={handleUpdateCategory}
+              onDeleteCategory={handleDeleteCategory}
               onReorderCategories={handleReorderCategories}
               onAddCoupon={handleAddCoupon}
               onToggleCoupon={handleToggleCoupon}
@@ -2820,7 +2983,10 @@ export function DeliveryShell({
             <StockTechnicalSheetSection
               state={state}
               onUpdateTechnicalSheet={handleUpdateTechnicalSheet}
+              onUpdateDirectCost={handleUpdateDirectCost}
               onAddIngredient={handleAddIngredient}
+              onUpdateIngredient={handleUpdateIngredient}
+              onDeleteIngredient={handleDeleteIngredient}
               onAdjustStock={handleAdjustStock}
               onApplyReceiptBatch={handleApplyReceiptBatch}
             />

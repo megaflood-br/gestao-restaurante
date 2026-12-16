@@ -2,14 +2,95 @@ import { WASTE_REASON_LABEL } from '@/lib/formatters';
 import type {
   MenuItem,
   Order,
+  SelectedAddon,
   StockIngredient,
   StockMovement,
   StockUnit,
+  TechnicalSheetIngredient,
   WasteAffectedIngredient,
   WasteLog,
   WasteReason,
   WasteTargetType,
 } from '@/types/delivery';
+
+export interface MenuItemVariantOption {
+  optionId: string;
+  optionName: string;
+  groupId: string;
+  groupTitle: string;
+  priceDelta: number;
+  salePrice: number;
+  isSizeGroup: boolean;
+}
+
+const SIZE_GROUP_TITLE_RE =
+  /tamanho|marmit|por[çc][aã]o|peso|grama|medida|formato|modelo|op[çc][aã]o/i;
+const SIZE_OPTION_NAME_RE =
+  /(^|\s|\()(pp|p|m|g|gg|xg|pequen[ao]?|m[eé]di[ao]?|grande|padr[aã]o|mini|executiv[ao]?|individual|fam[ií]lia|\d+\s*(g|kg|ml|l))($|\s|\))/i;
+
+function normalizeMatchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export function getMenuItemVariantOptions(
+  item: MenuItem,
+): MenuItemVariantOption[] {
+  const groups = item.addonGroups ?? [];
+  if (groups.length === 0) return [];
+  const basePrice = item.promoPrice ?? item.price;
+  const savedMap = item.variantTechnicalSheets ?? {};
+
+  const scoredGroups = groups
+    .filter((group) => group.options.length > 0)
+    .map((group, idx) => {
+      const hasSaved = group.options.some(
+        (opt) => (savedMap[opt.id]?.length ?? 0) > 0,
+      );
+      const isSingleChoice = group.maxSelect === 1;
+      const titleLooksLikeSize = SIZE_GROUP_TITLE_RE.test(group.title);
+      const optionsLookLikeSize = group.options.some((opt) =>
+        SIZE_OPTION_NAME_RE.test(opt.name),
+      );
+      const hasPricedOption = group.options.some((opt) => opt.price > 0);
+      const isSizeGroup =
+        titleLooksLikeSize ||
+        (isSingleChoice && optionsLookLikeSize) ||
+        (isSingleChoice && group.required && hasPricedOption);
+      const include = isSizeGroup || isSingleChoice || hasSaved;
+      const priority = titleLooksLikeSize
+        ? 0
+        : isSizeGroup
+          ? 1
+          : hasSaved
+            ? 2
+            : group.required
+              ? 3
+              : 4;
+      return { group, idx, isSizeGroup, include, priority };
+    })
+    .filter((entry) => entry.include)
+    .sort((a, b) => a.priority - b.priority || a.idx - b.idx);
+
+  const result: MenuItemVariantOption[] = [];
+  for (const entry of scoredGroups) {
+    for (const opt of entry.group.options) {
+      result.push({
+        optionId: opt.id,
+        optionName: opt.name,
+        groupId: entry.group.id,
+        groupTitle: entry.group.title,
+        priceDelta: opt.price,
+        salePrice: Number((basePrice + opt.price).toFixed(2)),
+        isSizeGroup: entry.isSizeGroup,
+      });
+    }
+  }
+  return result;
+}
 
 export function convertStockUnit(
   qty: number,
@@ -30,17 +111,101 @@ export function getCompatibleUnits(baseUnit: StockUnit): StockUnit[] {
   return ['un'];
 }
 
-export function calculateItemCmv(
-  item: MenuItem,
+export function calculateSheetCmv(
+  sheet: TechnicalSheetIngredient[],
   ingredients: StockIngredient[],
 ): number {
-  const sheet = item.technicalSheet ?? [];
   return sheet.reduce((sum, line) => {
     const ing = ingredients.find((i) => i.id === line.ingredientId);
     if (!ing) return sum;
     const qtyInBase = convertStockUnit(line.quantity, line.unit, ing.unit);
     return sum + qtyInBase * ing.unitCost;
   }, 0);
+}
+
+export function hasMenuItemDirectCost(item: MenuItem): boolean {
+  return (
+    typeof item.directCost === 'number' &&
+    Number.isFinite(item.directCost) &&
+    item.directCost > 0
+  );
+}
+
+export function hasMenuItemTechnicalSheet(item: MenuItem): boolean {
+  if ((item.technicalSheet?.length ?? 0) > 0) return true;
+  if (item.variantTechnicalSheets) {
+    return Object.values(item.variantTechnicalSheets).some(
+      (sheet) => Array.isArray(sheet) && sheet.length > 0,
+    );
+  }
+  return false;
+}
+
+export function hasMenuItemCostConfig(item: MenuItem): boolean {
+  return hasMenuItemTechnicalSheet(item) || hasMenuItemDirectCost(item);
+}
+
+export function resolveOrderItemTechnicalSheet(
+  menuItem: MenuItem | undefined,
+  selectedAddons?: SelectedAddon[],
+): { sheet: TechnicalSheetIngredient[]; variantLabel?: string } {
+  if (!menuItem) return { sheet: [] };
+
+  const variantMap = menuItem.variantTechnicalSheets;
+  if (variantMap && selectedAddons && selectedAddons.length > 0) {
+    // 1. Direct match by optionId
+    for (const addon of selectedAddons) {
+      const candidate = variantMap[addon.optionId];
+      if (Array.isArray(candidate) && candidate.length > 0) {
+        return { sheet: candidate, variantLabel: addon.optionName };
+      }
+    }
+    // 2. Fallback match by normalized option name (e.g. orders from WhatsApp Bot)
+    const allOptions = (menuItem.addonGroups ?? []).flatMap((g) => g.options);
+    for (const addon of selectedAddons) {
+      const targetName = normalizeMatchText(addon.optionName);
+      if (!targetName) continue;
+      const matchedOpt = allOptions.find(
+        (opt) => normalizeMatchText(opt.name) === targetName,
+      );
+      if (matchedOpt) {
+        const candidate = variantMap[matchedOpt.id];
+        if (Array.isArray(candidate) && candidate.length > 0) {
+          return { sheet: candidate, variantLabel: addon.optionName };
+        }
+      }
+    }
+  }
+
+  if ((menuItem.technicalSheet?.length ?? 0) > 0) {
+    return { sheet: menuItem.technicalSheet ?? [] };
+  }
+
+  // Fallback if only variant sheets exist and no specific addon matched
+  if (variantMap) {
+    for (const candidate of Object.values(variantMap)) {
+      if (Array.isArray(candidate) && candidate.length > 0) {
+        return { sheet: candidate };
+      }
+    }
+  }
+
+  return { sheet: [] };
+}
+
+export function calculateItemCmv(
+  item: MenuItem,
+  ingredients: StockIngredient[],
+  selectedAddons?: SelectedAddon[],
+): number {
+  const { sheet } = resolveOrderItemTechnicalSheet(item, selectedAddons);
+  if (sheet.length > 0) {
+    return calculateSheetCmv(sheet, ingredients);
+  }
+  if (hasMenuItemDirectCost(item)) {
+    return item.directCost as number;
+  }
+  return 0;
 }
 
 export function formatStockQty(qty: number, unit: StockUnit): string {
@@ -75,7 +240,11 @@ export function applyOrderStockDeduction(params: {
 
   for (const orderItem of order.items) {
     const menuItem = menuItems.find((m) => m.id === orderItem.menuItemId);
-    const sheet = menuItem?.technicalSheet ?? [];
+    const { sheet, variantLabel } = resolveOrderItemTechnicalSheet(
+      menuItem,
+      orderItem.selectedAddons,
+    );
+    const labelSuffix = variantLabel ? ` (${variantLabel})` : '';
     for (const line of sheet) {
       const ing = ingredients.find((i) => i.id === line.ingredientId);
       if (!ing) continue;
@@ -90,7 +259,7 @@ export function applyOrderStockDeduction(params: {
         itemLabels: new Set<string>(),
       };
       existing.qty += qtyInBase;
-      existing.itemLabels.add(`${orderItem.quantity}x ${orderItem.name}`);
+      existing.itemLabels.add(`${orderItem.quantity}x ${orderItem.name}${labelSuffix}`);
       requiredByIngredient.set(ing.id, existing);
     }
   }
@@ -274,7 +443,7 @@ export function previewWasteDeduction(params: {
     };
   }
 
-  const sheet = menuItem.technicalSheet ?? [];
+  const { sheet } = resolveOrderItemTechnicalSheet(menuItem);
   const agg = new Map<string, number>();
   for (const line of sheet) {
     const ing = ingredients.find((i) => i.id === line.ingredientId);
@@ -302,11 +471,18 @@ export function previewWasteDeduction(params: {
     });
   }
 
+  const finalCost =
+    totalCost > 0
+      ? totalCost
+      : hasMenuItemDirectCost(menuItem)
+        ? (menuItem.directCost as number) * quantity
+        : 0;
+
   return {
     targetName: menuItem.name,
     unitLabel: quantity === 1 ? 'porção' : 'porções',
     affectedIngredients,
-    estimatedCost: Number(totalCost.toFixed(2)),
+    estimatedCost: Number(finalCost.toFixed(2)),
   };
 }
 

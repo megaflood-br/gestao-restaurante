@@ -8,7 +8,10 @@ import {
   findPaymentMethodConfig,
   getStorePaymentMethods,
 } from '@/lib/delivery-pricing';
-import { calculateItemCmv } from '@/lib/stock-engine';
+import {
+  calculateSheetCmv,
+  resolveOrderItemTechnicalSheet,
+} from '@/lib/stock-engine';
 import { DEFAULT_STORE_TIMEZONE } from '@/lib/store-hours';
 import type {
   DeliveryStoreState,
@@ -189,8 +192,16 @@ function getOrderEstimatedCmv(
   let cmv = 0;
   for (const item of order.items) {
     const dish = menuItems.find((m) => m.id === item.menuItemId);
-    if (dish && dish.technicalSheet && dish.technicalSheet.length > 0) {
-      cmv += calculateItemCmv(dish, ingredients) * item.quantity;
+    const { sheet } = resolveOrderItemTechnicalSheet(dish, item.selectedAddons);
+    if (sheet.length > 0) {
+      cmv += calculateSheetCmv(sheet, ingredients) * item.quantity;
+    } else if (
+      dish &&
+      typeof dish.directCost === 'number' &&
+      Number.isFinite(dish.directCost) &&
+      dish.directCost > 0
+    ) {
+      cmv += dish.directCost * item.quantity;
     } else {
       cmv += item.totalPrice * 0.32;
     }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth-server';
-import { getDeliveryStore } from '@/lib/server-store';
+import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import { convertStockUnit, getCompatibleUnits } from '@/lib/stock-engine';
 import { withTenantHandler } from '@/lib/tenant-request';
 import type {
@@ -98,6 +98,7 @@ async function handlePOST(request: NextRequest) {
         db.stockMovements = [movement, ...db.stockMovements];
       }
 
+      persistDeliveryStore();
       return NextResponse.json(
         { ok: true, ingredient, movement },
         { status: 201 },
@@ -147,6 +148,7 @@ async function handlePOST(request: NextRequest) {
       };
 
       db.stockMovements = [movement, ...db.stockMovements];
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, ingredient: ing, movement });
     }
 
@@ -287,6 +289,7 @@ async function handlePOST(request: NextRequest) {
         }
       }
 
+      persistDeliveryStore();
       return NextResponse.json(
         {
           ok: true,
@@ -315,9 +318,11 @@ async function handlePOST(request: NextRequest) {
 async function handlePATCH(request: NextRequest) {
   try {
     const body = (await request.json()) as {
-      action: 'update_technical_sheet' | 'update_ingredient';
+      action: 'update_technical_sheet' | 'update_ingredient' | 'update_direct_cost';
       menuItemId?: string;
+      variantOptionId?: string | null;
       technicalSheet?: TechnicalSheetIngredient[];
+      directCost?: number | null;
       id?: string;
       updates?: Partial<StockIngredient>;
     };
@@ -326,21 +331,127 @@ async function handlePATCH(request: NextRequest) {
     const now = new Date().toISOString();
 
     if (body.action === 'update_technical_sheet' && body.menuItemId) {
+      const nextSheet = Array.isArray(body.technicalSheet)
+        ? body.technicalSheet
+        : [];
+      const variantId =
+        typeof body.variantOptionId === 'string' && body.variantOptionId.trim()
+          ? body.variantOptionId.trim()
+          : null;
+
+      db.menuItems = db.menuItems.map((item) => {
+        if (item.id !== body.menuItemId) return item;
+        if (variantId) {
+          const nextVariants = { ...(item.variantTechnicalSheets ?? {}) };
+          if (nextSheet.length > 0) {
+            nextVariants[variantId] = nextSheet;
+          } else {
+            delete nextVariants[variantId];
+          }
+          return {
+            ...item,
+            variantTechnicalSheets:
+              Object.keys(nextVariants).length > 0 ? nextVariants : undefined,
+          };
+        }
+        return { ...item, technicalSheet: nextSheet };
+      });
+      persistDeliveryStore();
+      return NextResponse.json({ ok: true, menuItems: db.menuItems });
+    }
+
+    if (body.action === 'update_direct_cost' && body.menuItemId) {
+      const rawCost = Number(body.directCost);
+      const cleanDirectCost =
+        Number.isFinite(rawCost) && rawCost > 0
+          ? Number(rawCost.toFixed(4))
+          : undefined;
       db.menuItems = db.menuItems.map((item) =>
         item.id === body.menuItemId
-          ? { ...item, technicalSheet: body.technicalSheet ?? [] }
+          ? { ...item, directCost: cleanDirectCost }
           : item,
       );
+      persistDeliveryStore();
       return NextResponse.json({ ok: true, menuItems: db.menuItems });
     }
 
     if (body.action === 'update_ingredient' && body.id && body.updates) {
+      const existing = db.ingredients.find((ing) => ing.id === body.id);
+      if (!existing) {
+        return NextResponse.json(
+          { ok: false, error: 'Insumo não encontrado.' },
+          { status: 404 },
+        );
+      }
+
+      const validUnits: StockUnit[] = ['kg', 'g', 'L', 'ml', 'un'];
+      const nextName =
+        typeof body.updates.name === 'string' && body.updates.name.trim()
+          ? body.updates.name.trim()
+          : existing.name;
+      const nextCategory =
+        typeof body.updates.category === 'string' && body.updates.category.trim()
+          ? body.updates.category.trim()
+          : existing.category;
+      const nextUnit: StockUnit =
+        body.updates.unit && validUnits.includes(body.updates.unit)
+          ? body.updates.unit
+          : existing.unit;
+      const nextCurrentQty =
+        typeof body.updates.currentQty === 'number' &&
+        Number.isFinite(body.updates.currentQty)
+          ? Math.max(0, Number(body.updates.currentQty.toFixed(4)))
+          : existing.currentQty;
+      const nextMinQty =
+        typeof body.updates.minQty === 'number' &&
+        Number.isFinite(body.updates.minQty)
+          ? Math.max(0, Number(body.updates.minQty.toFixed(4)))
+          : existing.minQty;
+      const nextUnitCost =
+        typeof body.updates.unitCost === 'number' &&
+        Number.isFinite(body.updates.unitCost)
+          ? Math.max(0, Number(body.updates.unitCost.toFixed(4)))
+          : existing.unitCost;
+
+      const updatedIngredient: StockIngredient = {
+        ...existing,
+        name: nextName,
+        category: nextCategory,
+        unit: nextUnit,
+        currentQty: nextCurrentQty,
+        minQty: nextMinQty,
+        unitCost: nextUnitCost,
+        updatedAt: now,
+      };
+
       db.ingredients = db.ingredients.map((ing) =>
-        ing.id === body.id
-          ? { ...ing, ...body.updates, updatedAt: now }
-          : ing,
+        ing.id === body.id ? updatedIngredient : ing,
       );
-      return NextResponse.json({ ok: true, ingredients: db.ingredients });
+
+      let movement: StockMovement | null = null;
+      if (Math.abs(nextCurrentQty - existing.currentQty) > 0.0001) {
+        movement = {
+          id: `mov-edit-${Date.now()}`,
+          ingredientId: updatedIngredient.id,
+          ingredientName: updatedIngredient.name,
+          type: 'ajuste',
+          quantity: Number(Math.abs(nextCurrentQty - existing.currentQty).toFixed(4)),
+          unit: updatedIngredient.unit,
+          previousQty: existing.currentQty,
+          newQty: nextCurrentQty,
+          reason: 'Edição cadastral do insumo',
+          createdAt: now,
+        };
+        db.stockMovements = [movement, ...db.stockMovements];
+      }
+
+      persistDeliveryStore();
+      return NextResponse.json({
+        ok: true,
+        ingredient: updatedIngredient,
+        ingredients: db.ingredients,
+        movement,
+      });
     }
 
     return NextResponse.json(
@@ -355,7 +466,67 @@ async function handlePATCH(request: NextRequest) {
   }
 }
 
+async function handleDELETE(request: NextRequest) {
+  try {
+    const body = (await request.json()) as { id?: string };
+    const id = body.id?.trim();
+    if (!id) {
+      return NextResponse.json(
+        { ok: false, error: 'Informe o ID do insumo.' },
+        { status: 400 },
+      );
+    }
+
+    const db = getDeliveryStore();
+    const exists = db.ingredients.some((ing) => ing.id === id);
+    if (!exists) {
+      return NextResponse.json(
+        { ok: false, error: 'Insumo não encontrado.' },
+        { status: 404 },
+      );
+    }
+
+    db.ingredients = db.ingredients.filter((ing) => ing.id !== id);
+    db.menuItems = db.menuItems.map((item) => {
+      const nextSheet = item.technicalSheet
+        ? item.technicalSheet.filter((line) => line.ingredientId !== id)
+        : item.technicalSheet;
+
+      let nextVariants = item.variantTechnicalSheets;
+      if (item.variantTechnicalSheets) {
+        const cleaned: Record<string, TechnicalSheetIngredient[]> = {};
+        for (const [optId, sheet] of Object.entries(item.variantTechnicalSheets)) {
+          const filtered = sheet.filter((line) => line.ingredientId !== id);
+          if (filtered.length > 0) {
+            cleaned[optId] = filtered;
+          }
+        }
+        nextVariants = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+      }
+
+      return {
+        ...item,
+        technicalSheet: nextSheet,
+        variantTechnicalSheets: nextVariants,
+      };
+    });
+
+    persistDeliveryStore();
+    return NextResponse.json({
+      ok: true,
+      ingredients: db.ingredients,
+      menuItems: db.menuItems,
+    });
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: 'Erro ao excluir insumo.' },
+      { status: 400 },
+    );
+  }
+}
+
 export const GET = withTenantHandler(handleGET);
 export const POST = withTenantHandler(handlePOST);
 export const PATCH = withTenantHandler(handlePATCH);
+export const DELETE = withTenantHandler(handleDELETE);
 

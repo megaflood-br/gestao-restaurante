@@ -1,4 +1,7 @@
-import { calculateItemCmv } from '@/lib/stock-engine';
+import {
+  calculateSheetCmv,
+  resolveOrderItemTechnicalSheet,
+} from '@/lib/stock-engine';
 import type {
   DeliveryStoreState,
   FinancialCategory,
@@ -79,9 +82,20 @@ export function computeCashFlowSummary(
   for (const order of validOrders) {
     for (const orderItem of order.items) {
       const menuItem = state.menuItems.find((m) => m.id === orderItem.menuItemId);
-      if (menuItem && menuItem.technicalSheet && menuItem.technicalSheet.length > 0) {
-        const unitCmv = calculateItemCmv(menuItem, state.ingredients);
+      const { sheet } = resolveOrderItemTechnicalSheet(
+        menuItem,
+        orderItem.selectedAddons,
+      );
+      if (sheet.length > 0) {
+        const unitCmv = calculateSheetCmv(sheet, state.ingredients);
         estimatedOrdersCmv += unitCmv * orderItem.quantity;
+      } else if (
+        menuItem &&
+        typeof menuItem.directCost === 'number' &&
+        Number.isFinite(menuItem.directCost) &&
+        menuItem.directCost > 0
+      ) {
+        estimatedOrdersCmv += menuItem.directCost * orderItem.quantity;
       } else {
         // Fallback 32% food cost estimate when a dish has no technical sheet yet
         estimatedOrdersCmv += orderItem.totalPrice * 0.32;
