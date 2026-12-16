@@ -784,7 +784,10 @@ export function FinancialReportsSection({
                   Faturamento por Canal de Venda
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Distribuição entre Cardápio Online, Atendimento WhatsApp e Balcão nos últimos {monthlyWindow} meses
+                  Distribuição por canal de venda nos últimos {monthlyWindow} meses
+                  {reports.totalPlatformFees > 0
+                    ? ` · Descontos de plataformas: −${formatCurrencyBRL(reports.totalPlatformFees)}`
+                    : ''}
                 </p>
               </div>
               <div className="space-y-3">
@@ -801,6 +804,16 @@ export function FinancialReportsSection({
                         {formatCurrencyBRL(ch.revenue)} · {ch.sharePct}%
                       </span>
                     </div>
+                    {ch.platformFeeTotal > 0 && (
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular">
+                        <span className="text-red-600 dark:text-red-400">
+                          Descontos plataforma: −{formatCurrencyBRL(ch.platformFeeTotal)}
+                        </span>
+                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                          Líquido: {formatCurrencyBRL(ch.netRevenue)}
+                        </span>
+                      </div>
+                    )}
                     <div className="h-2 w-full bg-slate-100 dark:bg-slate-800 rounded-md overflow-hidden">
                       <div
                         style={{ width: `${Math.max(ch.revenue > 0 ? 4 : 0, Math.round(ch.sharePct))}%` }}
@@ -822,6 +835,9 @@ export function FinancialReportsSection({
                     Consolidado dos pedidos nos últimos {monthlyWindow} meses
                     {reports.totalPaymentFees > 0
                       ? ` · Taxas de pagamento: −${formatCurrencyBRL(reports.totalPaymentFees)}`
+                      : ''}
+                    {reports.totalPlatformFees > 0
+                      ? ` · Descontos de plataformas: −${formatCurrencyBRL(reports.totalPlatformFees)}`
                       : ''}
                   </p>
                 </div>

@@ -10,6 +10,7 @@ import {
   History,
   Minus,
   Navigation,
+  Percent,
   Plus,
   Search,
   SlidersHorizontal,
@@ -17,7 +18,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { formatCurrencyBRL } from '@/lib/formatters';
+import { formatCurrencyBRL, ORDER_SOURCE_LABEL } from '@/lib/formatters';
 import { authFetch } from '@/lib/auth-client';
 import {
   calculateDeliveryQuote,
@@ -171,6 +172,9 @@ export function ManualOrderModal({
   const [retroCourierId, setRetroCourierId] = useState<string>('');
   const [retroNote, setRetroNote] = useState<string>('');
   const [deductStock, setDeductStock] = useState<boolean>(false);
+  const [platformFeeMode, setPlatformFeeMode] = useState<'fixed' | 'percent'>('fixed');
+  const [platformFeeInput, setPlatformFeeInput] = useState<string>('');
+  const [platformFeeNote, setPlatformFeeNote] = useState<string>('');
 
   const [source, setSource] = useState<OrderSource>('balcao');
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('entrega');
@@ -244,6 +248,9 @@ export function ManualOrderModal({
         setRetroTime('12:30');
         setRetroStatus('finalizado');
         setDeductStock(false);
+        setPlatformFeeMode('fixed');
+        setPlatformFeeInput('');
+        setPlatformFeeNote('');
       }
     }
   }, [open, initialRetroactive]);
@@ -395,6 +402,31 @@ export function ManualOrderModal({
     findPaymentMethodConfig(state.store, paymentMethod);
   const paymentFeeCalc = computePaymentFee(baseTotal, selectedPaymentConfig);
   const total = Number((baseTotal + paymentFeeCalc.customerSurcharge).toFixed(2));
+  const isMarketplaceSource =
+    source === 'ifood' || source === '99food' || source === 'outra_plataforma';
+  const parsedPlatformFeeValue = Number(
+    platformFeeInput.replace(',', '.').trim(),
+  );
+  const hasValidPlatformFee =
+    (isRetroactive || isMarketplaceSource) &&
+    Number.isFinite(parsedPlatformFeeValue) &&
+    parsedPlatformFeeValue > 0;
+  const platformFeePercent =
+    hasValidPlatformFee && platformFeeMode === 'percent'
+      ? Math.min(100, Number(parsedPlatformFeeValue.toFixed(2)))
+      : undefined;
+  const platformFeeAmount = hasValidPlatformFee
+    ? Math.min(
+        total,
+        platformFeeMode === 'percent'
+          ? Number(((baseTotal * (platformFeePercent ?? 0)) / 100).toFixed(2))
+          : Number(parsedPlatformFeeValue.toFixed(2)),
+      )
+    : 0;
+  const netTotalForStore = Math.max(
+    0,
+    Number((paymentFeeCalc.netTotal - platformFeeAmount).toFixed(2)),
+  );
 
   const handleAddOrderItem = (newItem: OrderItem) => {
     const newSig = getCartItemSignature(newItem);
@@ -609,6 +641,13 @@ export function ManualOrderModal({
               : undefined,
           notes,
           items: selectedItems,
+          ...(platformFeeAmount > 0
+            ? {
+                platformFeeAmount,
+                platformFeePercent,
+                platformFeeNote: platformFeeNote.trim() || undefined,
+              }
+            : {}),
           ...(isRetroactive
             ? {
                 retroactive: true,
@@ -668,6 +707,9 @@ export function ManualOrderModal({
       setTableNumber('');
       setRetroNote('');
       setRetroCourierId('');
+      setPlatformFeeMode('fixed');
+      setPlatformFeeInput('');
+      setPlatformFeeNote('');
       setPaymentStatus('pendente');
       onClose();
     } catch {
@@ -862,13 +904,17 @@ export function ManualOrderModal({
                         htmlFor="retro-note"
                         className="block text-[11px] font-medium text-amber-950 dark:text-amber-200 mb-1"
                       >
-                        Nº / Ref. Comanda Física (opcional)
+                        Nº / Ref. Comanda ou Pedido (opcional)
                       </label>
                       <input
                         id="retro-note"
                         value={retroNote}
                         onChange={(e) => setRetroNote(e.target.value)}
-                        placeholder="Ex.: Comanda papel #14 · Turno Almoço"
+                        placeholder={
+                          isMarketplaceSource
+                            ? `Ex.: Pedido ${ORDER_SOURCE_LABEL[source]} #4821`
+                            : 'Ex.: Comanda papel #14 · Turno Almoço'
+                        }
                         className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-lg text-slate-900 dark:text-slate-100"
                       />
                     </div>
@@ -895,6 +941,144 @@ export function ManualOrderModal({
                           ))}
                         </select>
                       </div>
+                    )}
+                  </div>
+
+                  {/* Platform & marketplace discount/commission */}
+                  <div className="p-3 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-amber-200/90 dark:border-amber-800/70 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-amber-950 dark:text-amber-200 inline-flex items-center gap-1.5">
+                        <Percent className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+                        <span>Plataforma &amp; Descontos Cobrados (iFood, 99Food, etc.)</span>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(
+                          [
+                            { id: 'balcao', label: 'Balcão' },
+                            { id: 'ifood', label: 'iFood' },
+                            { id: '99food', label: '99Food' },
+                            { id: 'outra_plataforma', label: 'Outra' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setSource(opt.id);
+                              if (
+                                (opt.id === 'ifood' ||
+                                  opt.id === '99food' ||
+                                  opt.id === 'outra_plataforma') &&
+                                deliveryMode === 'salao'
+                              ) {
+                                setDeliveryMode('entrega');
+                              }
+                            }}
+                            className={`px-2 py-0.5 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                              source === opt.id
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-white dark:bg-slate-950 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-4">
+                        <label
+                          htmlFor="retro-platform-fee-mode"
+                          className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Tipo de Desconto
+                        </label>
+                        <div
+                          id="retro-platform-fee-mode"
+                          className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setPlatformFeeMode('fixed')}
+                            className={`py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                              platformFeeMode === 'fixed'
+                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            Valor (R$)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPlatformFeeMode('percent')}
+                            className={`py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                              platformFeeMode === 'percent'
+                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            Percentual (%)
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="sm:col-span-4">
+                        <label
+                          htmlFor="retro-platform-fee"
+                          className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          {platformFeeMode === 'percent'
+                            ? 'Comissão / Taxa (%)'
+                            : 'Desconto Cobrado (R$)'}
+                        </label>
+                        <input
+                          id="retro-platform-fee"
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          max={platformFeeMode === 'percent' ? 100 : undefined}
+                          step="0.01"
+                          value={platformFeeInput}
+                          onChange={(e) => setPlatformFeeInput(e.target.value)}
+                          placeholder={
+                            platformFeeMode === 'percent' ? 'Ex.: 23,00' : 'Ex.: 12,50'
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-white dark:bg-slate-950 border border-amber-200 dark:border-amber-800 rounded-lg text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-4">
+                        <label
+                          htmlFor="retro-platform-fee-note"
+                          className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          Detalhe (opcional)
+                        </label>
+                        <input
+                          id="retro-platform-fee-note"
+                          value={platformFeeNote}
+                          onChange={(e) => setPlatformFeeNote(e.target.value)}
+                          placeholder="Ex.: Comissão + cupom"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-amber-200 dark:border-amber-800 rounded-lg text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+
+                    {platformFeeAmount > 0 ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-200/70 dark:border-amber-800/60 text-[11px] font-mono-tabular">
+                        <span className="text-red-700 dark:text-red-400 font-semibold">
+                          Desconto {ORDER_SOURCE_LABEL[source]}: −{formatCurrencyBRL(platformFeeAmount)}
+                          {platformFeePercent ? ` (${platformFeePercent}%)` : ''}
+                        </span>
+                        <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                          Líquido loja: {formatCurrencyBRL(netTotalForStore)}
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Informe o total retido pela plataforma (comissão, taxa de pagamento online, subsídio de cupom) para descontar automaticamente do líquido nos relatórios financeiros e fluxo de caixa.
+                      </p>
                     )}
                   </div>
 
@@ -1016,6 +1200,9 @@ export function ManualOrderModal({
                   <option value="balcao">Balcão / Telefone</option>
                   <option value="salao">Salão / Mesa (Almoço no Local)</option>
                   <option value="whatsapp">WhatsApp (Atendimento Manual)</option>
+                  <option value="ifood">iFood</option>
+                  <option value="99food">99Food</option>
+                  <option value="outra_plataforma">Outra Plataforma (Rappi, Aiqfome, etc.)</option>
                 </select>
               </div>
               <div>
@@ -1818,7 +2005,15 @@ export function ManualOrderModal({
                 <p className="text-[11px] font-mono-tabular text-amber-700 dark:text-amber-400">
                   {paymentFeeCalc.passedToCustomer
                     ? `Inclui taxa de pagamento repassada (+${formatCurrencyBRL(paymentFeeCalc.customerSurcharge)})`
-                    : `Taxa operadora: -${formatCurrencyBRL(paymentFeeCalc.feeAmount)} · Líquido loja: ${formatCurrencyBRL(paymentFeeCalc.netTotal)}`}
+                    : `Taxa operadora: -${formatCurrencyBRL(paymentFeeCalc.feeAmount)}${platformFeeAmount === 0 ? ` · Líquido loja: ${formatCurrencyBRL(paymentFeeCalc.netTotal)}` : ''}`}
+                </p>
+              )}
+              {platformFeeAmount > 0 && (
+                <p className="text-[11px] font-mono-tabular text-red-700 dark:text-red-400 font-semibold">
+                  Desconto plataforma ({ORDER_SOURCE_LABEL[source]}): −{formatCurrencyBRL(platformFeeAmount)} · Líquido loja:{' '}
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    {formatCurrencyBRL(netTotalForStore)}
+                  </span>
                 </p>
               )}
             </div>

@@ -88,6 +88,9 @@ interface CreateOrderPayload {
   retroactiveDate?: string;
   retroactiveStatus?: OrderStatus;
   retroactiveNote?: string;
+  platformFeeAmount?: number;
+  platformFeePercent?: number;
+  platformFeeNote?: string;
   courierId?: string;
   deductStock?: boolean;
   skipWhatsappNotification?: boolean;
@@ -190,6 +193,9 @@ async function handlePOST(request: NextRequest) {
     const isInHouseChannel =
       body.source === 'balcao' ||
       body.source === 'salao' ||
+      body.source === 'ifood' ||
+      body.source === '99food' ||
+      body.source === 'outra_plataforma' ||
       body.deliveryMode === 'salao';
 
     const availability = getStoreAvailability(db.store);
@@ -392,6 +398,34 @@ async function handlePOST(request: NextRequest) {
     );
     const feeCalc = computePaymentFee(baseOrderTotal, paymentMethodConfig);
     const total = Number((baseOrderTotal + feeCalc.customerSurcharge).toFixed(2));
+
+    const rawPlatformFeePercent =
+      typeof body.platformFeePercent === 'number' &&
+      Number.isFinite(body.platformFeePercent) &&
+      body.platformFeePercent > 0
+        ? Math.min(100, Number(body.platformFeePercent.toFixed(2)))
+        : undefined;
+    const rawPlatformFeeAmount =
+      typeof body.platformFeeAmount === 'number' &&
+      Number.isFinite(body.platformFeeAmount) &&
+      body.platformFeeAmount > 0
+        ? Number(body.platformFeeAmount.toFixed(2))
+        : rawPlatformFeePercent
+          ? Number(((baseOrderTotal * rawPlatformFeePercent) / 100).toFixed(2))
+          : 0;
+    const resolvedPlatformFeeAmount = Math.min(
+      total,
+      Math.max(0, rawPlatformFeeAmount),
+    );
+    const resolvedPlatformFeeNote =
+      resolvedPlatformFeeAmount > 0
+        ? body.platformFeeNote?.trim().slice(0, 120) || undefined
+        : undefined;
+    const finalNetTotal = Math.max(
+      0,
+      Number((feeCalc.netTotal - resolvedPlatformFeeAmount).toFixed(2)),
+    );
+
     const maxOrderNum = db.orders.reduce(
       (max, item) => Math.max(max, item.orderNumber),
       1040,
@@ -454,7 +488,11 @@ async function handlePOST(request: NextRequest) {
       paymentFeeFixed: feeCalc.feeFixed || undefined,
       paymentFeeAmount: feeCalc.feeAmount || undefined,
       paymentFeePassedToCustomer: feeCalc.passedToCustomer || undefined,
-      netTotal: feeCalc.netTotal,
+      platformFeeAmount: resolvedPlatformFeeAmount || undefined,
+      platformFeePercent:
+        resolvedPlatformFeeAmount > 0 ? rawPlatformFeePercent : undefined,
+      platformFeeNote: resolvedPlatformFeeNote,
+      netTotal: finalNetTotal,
       paymentStatus:
         body.paymentStatus === 'pago' || body.paymentStatus === 'pendente'
           ? body.paymentStatus

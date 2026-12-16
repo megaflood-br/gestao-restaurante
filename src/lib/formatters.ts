@@ -100,6 +100,9 @@ export const ORDER_SOURCE_LABEL: Record<OrderSource, string> = {
   whatsapp: 'WhatsApp Bot',
   balcao: 'Balcão / Telefone',
   salao: 'Salão / Mesa',
+  ifood: 'iFood',
+  '99food': '99Food',
+  outra_plataforma: 'Outra Plataforma',
 };
 
 export const DELIVERY_MODE_LABEL: Record<DeliveryMode, string> = {

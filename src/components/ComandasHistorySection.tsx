@@ -324,15 +324,25 @@ export function ComandasHistorySection({
       'Situacao Pagamento',
       'Itens',
       'Subtotal',
-      'Taxa',
+      'Taxa Entrega',
       'Desconto',
-      'Total',
+      'Total Bruto',
+      'Desconto Plataforma',
+      'Liquido Loja',
     ];
     const rows = visibleOrders.map((order) => {
       const payStatus =
         order.status === 'cancelado'
           ? 'Cancelado'
           : PAYMENT_STATUS_META[resolveOrderPaymentStatus(order)].label;
+      const platformFee =
+        typeof order.platformFeeAmount === 'number' && order.platformFeeAmount > 0
+          ? order.platformFeeAmount
+          : 0;
+      const netTotal =
+        typeof order.netTotal === 'number' && Number.isFinite(order.netTotal)
+          ? order.netTotal
+          : Math.max(0, order.total - platformFee);
       return [
         `#${order.orderNumber}`,
         formatDateTimeBR(order.createdAt),
@@ -352,6 +362,8 @@ export function ComandasHistorySection({
         order.deliveryFee.toFixed(2),
         order.discount.toFixed(2),
         order.total.toFixed(2),
+        platformFee.toFixed(2),
+        netTotal.toFixed(2),
       ]
         .map(csvCell)
         .join(';');
@@ -640,6 +652,9 @@ export function ComandasHistorySection({
             <option value="whatsapp">WhatsApp</option>
             <option value="balcao">Balcão / Telefone</option>
             <option value="salao">Salão / Mesa</option>
+            <option value="ifood">iFood</option>
+            <option value="99food">99Food</option>
+            <option value="outra_plataforma">Outra Plataforma</option>
           </select>
 
           <select
@@ -779,8 +794,20 @@ export function ComandasHistorySection({
                         </span>
                       </td>
 
-                      <td className="py-3 px-3 text-right font-mono-tabular font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                        {formatCurrencyBRL(order.total)}
+                      <td className="py-3 px-3 text-right font-mono-tabular whitespace-nowrap">
+                        <div className="font-bold text-slate-900 dark:text-white">
+                          {formatCurrencyBRL(order.total)}
+                        </div>
+                        {typeof order.platformFeeAmount === 'number' &&
+                          order.platformFeeAmount > 0 && (
+                            <div className="text-[10px] font-medium text-red-600 dark:text-red-400">
+                              −{formatCurrencyBRL(order.platformFeeAmount)} plat. · Líq.{' '}
+                              {formatCurrencyBRL(
+                                order.netTotal ??
+                                  Math.max(0, order.total - order.platformFeeAmount),
+                              )}
+                            </div>
+                          )}
                       </td>
 
                       <td

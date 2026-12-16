@@ -131,6 +131,15 @@ export function CostsFinanceSection({
         amount: summary.estimatedOrdersCmv,
         hint: 'Baixa por ficha técnica',
       },
+      ...(summary.totalPlatformFees > 0
+        ? [
+            {
+              label: 'Descontos / Taxas de Plataformas (iFood, 99)',
+              amount: summary.totalPlatformFees,
+              hint: 'Retido nas comandas',
+            },
+          ]
+        : []),
       ...(Object.keys(FINANCIAL_CATEGORY_LABEL) as FinancialCategory[])
         .filter((cat) => cat !== 'vendas_extras')
         .map((cat) => ({
@@ -152,6 +161,7 @@ export function CostsFinanceSection({
   }, [
     state.financialEntries,
     summary.estimatedOrdersCmv,
+    summary.totalPlatformFees,
     summary.pendingRecurringTotal,
     summary.pendingRecurringCount,
   ]);

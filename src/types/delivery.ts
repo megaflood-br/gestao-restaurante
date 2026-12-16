@@ -27,7 +27,14 @@ export type OrderStatus =
 
 export type OrderPriority = 'normal' | 'prioritario';
 
-export type OrderSource = 'cardapio' | 'whatsapp' | 'balcao' | 'salao';
+export type OrderSource =
+  | 'cardapio'
+  | 'whatsapp'
+  | 'balcao'
+  | 'salao'
+  | 'ifood'
+  | '99food'
+  | 'outra_plataforma';
 
 export type PaymentMethodKind =
   | 'pix'
@@ -332,6 +339,12 @@ export interface Order {
   paymentFeeFixed?: number;
   paymentFeeAmount?: number;
   paymentFeePassedToCustomer?: boolean;
+  /** Desconto / comissão / taxa retida por plataformas como iFood e 99Food em R$ */
+  platformFeeAmount?: number;
+  /** Percentual opcional usado para calcular o desconto da plataforma */
+  platformFeePercent?: number;
+  /** Observação opcional sobre o desconto da plataforma */
+  platformFeeNote?: string;
   netTotal?: number;
   paymentStatus?: OrderPaymentStatus;
   paidAt?: string;

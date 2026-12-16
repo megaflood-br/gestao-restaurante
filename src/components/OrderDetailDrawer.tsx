@@ -199,7 +199,31 @@ export function OrderDetailDrawer({
                   <p className="mt-0.5 text-[11px] font-mono-tabular text-amber-700 dark:text-amber-400">
                     {order.paymentFeePassedToCustomer
                       ? `Taxa repassada ao cliente: +${formatCurrencyBRL(order.paymentFeeAmount)}`
-                      : `Taxa operadora: -${formatCurrencyBRL(order.paymentFeeAmount)} · Líquido: ${formatCurrencyBRL(order.netTotal ?? Math.max(0, order.total - order.paymentFeeAmount))}`}
+                      : `Taxa operadora: -${formatCurrencyBRL(order.paymentFeeAmount)}${
+                          !(typeof order.platformFeeAmount === 'number' && order.platformFeeAmount > 0)
+                            ? ` · Líquido: ${formatCurrencyBRL(order.netTotal ?? Math.max(0, order.total - order.paymentFeeAmount))}`
+                            : ''
+                        }`}
+                  </p>
+                )}
+              {typeof order.platformFeeAmount === 'number' &&
+                order.platformFeeAmount > 0 && (
+                  <p className="mt-0.5 text-[11px] font-mono-tabular text-red-700 dark:text-red-400">
+                    Desconto {ORDER_SOURCE_LABEL[order.source]}: −
+                    {formatCurrencyBRL(order.platformFeeAmount)}
+                    {order.platformFeePercent ? ` (${order.platformFeePercent}%)` : ''}
+                    {order.platformFeeNote ? ` · ${order.platformFeeNote}` : ''} · Líquido:{' '}
+                    {formatCurrencyBRL(
+                      order.netTotal ??
+                        Math.max(
+                          0,
+                          order.total -
+                            order.platformFeeAmount -
+                            (!order.paymentFeePassedToCustomer && order.paymentFeeAmount
+                              ? order.paymentFeeAmount
+                              : 0),
+                        ),
+                    )}
                   </p>
                 )}
             </div>
@@ -448,6 +472,24 @@ export function OrderDetailDrawer({
                 <span>TOTAL</span>
                 <span>{formatCurrencyBRL(order.total)}</span>
               </div>
+              {typeof order.platformFeeAmount === 'number' &&
+                order.platformFeeAmount > 0 && (
+                  <>
+                    <div className="flex justify-between text-[11px] text-red-700 dark:text-red-400">
+                      <span>DESC. PLATAFORMA ({ORDER_SOURCE_LABEL[order.source]})</span>
+                      <span>-{formatCurrencyBRL(order.platformFeeAmount)}</span>
+                    </div>
+                    <div className="flex justify-between text-[11px] font-semibold">
+                      <span>LÍQUIDO LOJA</span>
+                      <span>
+                        {formatCurrencyBRL(
+                          order.netTotal ??
+                            Math.max(0, order.total - order.platformFeeAmount),
+                        )}
+                      </span>
+                    </div>
+                  </>
+                )}
               <p className="pt-1">
                 PGTO: {getOrderPaymentLabel(order, store)}
               </p>

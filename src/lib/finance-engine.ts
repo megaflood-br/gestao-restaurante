@@ -40,6 +40,7 @@ export interface CashFlowSummary {
   validOrdersCount: number;
   ordersRevenue: number;
   estimatedOrdersCmv: number;
+  totalPlatformFees: number;
   manualInflows: number;
   manualOutflows: number;
   totalRealizedInflows: number;
@@ -89,6 +90,21 @@ export function computeCashFlowSummary(
   }
   estimatedOrdersCmv = Number(estimatedOrdersCmv.toFixed(2));
 
+  const totalPlatformFees = Number(
+    validOrders
+      .reduce(
+        (sum, o) =>
+          sum +
+          (typeof o.platformFeeAmount === 'number' &&
+          Number.isFinite(o.platformFeeAmount) &&
+          o.platformFeeAmount > 0
+            ? o.platformFeeAmount
+            : 0),
+        0,
+      )
+      .toFixed(2),
+  );
+
   const manualInflows = Number(
     state.financialEntries
       .filter((e) => e.type === 'entrada')
@@ -105,7 +121,7 @@ export function computeCashFlowSummary(
 
   const totalRealizedInflows = Number((ordersRevenue + manualInflows).toFixed(2));
   const totalRealizedOutflows = Number(
-    (estimatedOrdersCmv + manualOutflows).toFixed(2),
+    (estimatedOrdersCmv + totalPlatformFees + manualOutflows).toFixed(2),
   );
   const realizedNetBalance = Number(
     (totalRealizedInflows - totalRealizedOutflows).toFixed(2),
@@ -207,6 +223,7 @@ export function computeCashFlowSummary(
     validOrdersCount,
     ordersRevenue,
     estimatedOrdersCmv,
+    totalPlatformFees,
     manualInflows,
     manualOutflows,
     totalRealizedInflows,

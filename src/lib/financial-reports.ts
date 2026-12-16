@@ -61,6 +61,8 @@ export interface ChannelMixPoint {
   label: string;
   ordersCount: number;
   revenue: number;
+  platformFeeTotal: number;
+  netRevenue: number;
   sharePct: number;
 }
 
@@ -85,6 +87,7 @@ export interface FinancialReportsBundle {
   channelMix: ChannelMixPoint[];
   paymentMix: PaymentMixPoint[];
   totalPaymentFees: number;
+  totalPlatformFees: number;
 }
 
 const MONTH_SHORT_PT = [
@@ -344,7 +347,13 @@ export function buildFinancialReportsData(
         state.menuItems,
         state.ingredients,
       );
-      return { order, dateKey, weekKey, monthKey, cmv };
+      const platformFee =
+        typeof order.platformFeeAmount === 'number' &&
+        Number.isFinite(order.platformFeeAmount) &&
+        order.platformFeeAmount > 0
+          ? order.platformFeeAmount
+          : 0;
+      return { order, dateKey, weekKey, monthKey, cmv, platformFee };
     })
     .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
@@ -385,7 +394,7 @@ export function buildFinancialReportsData(
     const bucket = dailyMap.get(item.dateKey);
     if (!bucket) continue;
     bucket.ordersRevenue += item.order.total;
-    bucket.costsTotal += item.cmv;
+    bucket.costsTotal += item.cmv + item.platformFee;
     bucket.ordersCount += 1;
     if (item.order.source === 'cardapio') bucket.cardapioRevenue += item.order.total;
     else if (item.order.source === 'whatsapp') bucket.whatsappRevenue += item.order.total;
@@ -431,7 +440,7 @@ export function buildFinancialReportsData(
     const bucket = weeklyMap.get(item.weekKey);
     if (!bucket) continue;
     bucket.ordersRevenue += item.order.total;
-    bucket.costsTotal += item.cmv;
+    bucket.costsTotal += item.cmv + item.platformFee;
     bucket.ordersCount += 1;
     if (item.order.source === 'cardapio') bucket.cardapioRevenue += item.order.total;
     else if (item.order.source === 'whatsapp') bucket.whatsappRevenue += item.order.total;
@@ -482,7 +491,7 @@ export function buildFinancialReportsData(
     const bucket = monthlyMap.get(item.monthKey);
     if (!bucket) continue;
     bucket.ordersRevenue += item.order.total;
-    bucket.costsTotal += item.cmv;
+    bucket.costsTotal += item.cmv + item.platformFee;
     bucket.ordersCount += 1;
     if (item.order.source === 'cardapio') bucket.cardapioRevenue += item.order.total;
     else if (item.order.source === 'whatsapp') bucket.whatsappRevenue += item.order.total;
@@ -509,15 +518,37 @@ export function buildFinancialReportsData(
 
   const totalWindowOrdersRev = windowOrders.reduce((sum, o) => sum + o.total, 0);
 
-  const channelList: OrderSource[] = ['cardapio', 'whatsapp', 'balcao', 'salao'];
+  const coreChannels: OrderSource[] = ['cardapio', 'whatsapp', 'balcao', 'salao'];
+  const marketplaceChannels: OrderSource[] = ['ifood', '99food', 'outra_plataforma'];
+  const channelList: OrderSource[] = [
+    ...coreChannels,
+    ...marketplaceChannels.filter((source) =>
+      windowOrders.some((o) => o.source === source),
+    ),
+  ];
   const channelMix: ChannelMixPoint[] = channelList.map((source) => {
     const matching = windowOrders.filter((o) => o.source === source);
     const revenue = round2(matching.reduce((sum, o) => sum + o.total, 0));
+    const platformFeeTotal = round2(
+      matching.reduce(
+        (sum, o) =>
+          sum +
+          (typeof o.platformFeeAmount === 'number' &&
+          Number.isFinite(o.platformFeeAmount) &&
+          o.platformFeeAmount > 0
+            ? o.platformFeeAmount
+            : 0),
+        0,
+      ),
+    );
+    const netRevenue = round2(Math.max(0, revenue - platformFeeTotal));
     return {
       source,
       label: ORDER_SOURCE_LABEL[source],
       ordersCount: matching.length,
       revenue,
+      platformFeeTotal,
+      netRevenue,
       sharePct:
         totalWindowOrdersRev > 0
           ? round2((revenue / totalWindowOrdersRev) * 100)
@@ -576,6 +607,18 @@ export function buildFinancialReportsData(
   const totalPaymentFees = round2(
     paymentMix.reduce((sum, pm) => sum + pm.feeTotal, 0),
   );
+  const totalPlatformFees = round2(
+    windowOrders.reduce(
+      (sum, o) =>
+        sum +
+        (typeof o.platformFeeAmount === 'number' &&
+        Number.isFinite(o.platformFeeAmount) &&
+        o.platformFeeAmount > 0
+          ? o.platformFeeAmount
+          : 0),
+      0,
+    ),
+  );
 
   return {
     referenceDateKey: latestDataKey,
@@ -588,5 +631,6 @@ export function buildFinancialReportsData(
     channelMix,
     paymentMix,
     totalPaymentFees,
+    totalPlatformFees,
   };
 }
