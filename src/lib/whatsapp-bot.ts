@@ -350,6 +350,76 @@ function formatDishMenuLine(item: MenuItem): string {
   return [header, ...groupLines].join('\n');
 }
 
+const GENERIC_ADDON_WORDS = new Set([
+  'tamanho',
+  'opcao',
+  'opcoes',
+  'adicional',
+  'adicionais',
+  'extra',
+  'extras',
+  'marmita',
+  'prato',
+  'porcao',
+  'sabor',
+  'recheio',
+  'acompanhamento',
+  'com',
+  'sem',
+  'para',
+  'mais',
+]);
+
+function extractDistinctiveAddonWords(normText: string): string[] {
+  return normText
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !GENERIC_ADDON_WORDS.has(w));
+}
+
+function addonWordsMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  // Allow single-char typo/suffix difference on longer words (e.g. "strogonof" vs "strogonoff")
+  if (a.length >= 5 && b.length >= 5) {
+    const shorter = a.length <= b.length ? a : b;
+    const longer = a.length <= b.length ? b : a;
+    if (longer.startsWith(shorter) && longer.length - shorter.length <= 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scoreAddonWordOverlap(optionName: string, normText: string): number {
+  const normOpt = normalizeForMatch(optionName).replace(/\([^)]*\)/g, ' ').trim();
+  const optWords = extractDistinctiveAddonWords(normOpt);
+  const textWords = extractDistinctiveAddonWords(normText);
+  if (optWords.length === 0 || textWords.length === 0) return 0;
+
+  let matchedOptWords = 0;
+  for (const ow of optWords) {
+    if (textWords.some((tw) => addonWordsMatch(ow, tw))) {
+      matchedOptWords += 1;
+    }
+  }
+  if (matchedOptWords === 0) return 0;
+
+  const optCoverage = matchedOptWords / optWords.length;
+  const textCoverage = matchedOptWords / textWords.length;
+
+  // Reject weak single-word cross-matches (e.g. "strogonoff de frango" vs "frango grelhado")
+  if (
+    matchedOptWords === 1 &&
+    optWords.length >= 2 &&
+    textWords.length >= 2 &&
+    (optCoverage < 0.6 || textCoverage < 0.6)
+  ) {
+    return 0;
+  }
+
+  return Math.round(optCoverage * 60 + textCoverage * 40 + matchedOptWords * 12);
+}
+
 function matchAddonOptionInText(
   group: AddonGroup,
   text: string,
@@ -438,7 +508,7 @@ function matchAddonOptionInText(
     }
   }
 
-  // 4. When answering a direct prompt for this group, allow numeric choice ("1", "2") or distinctive keyword
+  // 4. When answering a direct prompt for this group, allow numeric choice ("1", "2") or best-score overlap
   if (!strictMode) {
     const numOnly = normText.match(/^(?:opcao\s*)?(\d+)$/);
     if (numOnly) {
@@ -447,24 +517,120 @@ function matchAddonOptionInText(
         return activeOptions[idx];
       }
     }
-    const genericWords = new Set([
-      'tamanho',
-      'opcao',
-      'adicional',
-      'extra',
-      'marmita',
-      'prato',
-      'com',
-      'sem',
-    ]);
-    for (const opt of sortedByLength) {
-      const words = normalizeForMatch(opt.name)
-        .replace(/[^a-z0-9\s]/g, ' ')
-        .split(/\s+/)
-        .filter((w) => w.length >= 4 && !genericWords.has(w));
-      if (words.some((w) => normText.includes(w))) {
-        return opt;
+
+    let bestOpt: AddonOption | null = null;
+    let bestScore = 0;
+    let tied = false;
+    for (const opt of activeOptions) {
+      const score = scoreAddonWordOverlap(opt.name, normText);
+      if (score > bestScore) {
+        bestScore = score;
+        bestOpt = opt;
+        tied = false;
+      } else if (score > 0 && score === bestScore) {
+        tied = true;
       }
+    }
+    if (bestOpt && bestScore >= 55 && !tied) {
+      return bestOpt;
+    }
+  }
+
+  return null;
+}
+
+function resolveBestAddonAcrossGroups(
+  groups: AddonGroup[],
+  rawText: string,
+): { group: AddonGroup; option: AddonOption } | null {
+  const normRaw = normalizeForMatch(rawText);
+  if (!normRaw) return null;
+
+  // Prioritize required & variation groups before optional side groups
+  const orderedGroups = [...groups].sort((a, b) => {
+    const rank = (g: AddonGroup) =>
+      g.required ? 0 : isSizeOrVariationGroup(g) ? 1 : 2;
+    return rank(a) - rank(b);
+  });
+
+  // Pass 1: Exact ID or exact normalized option name across ALL groups
+  for (const group of orderedGroups) {
+    const active = getActiveGroupOptions(group);
+    const direct = active.find(
+      (o) =>
+        o.id === rawText ||
+        normalizeForMatch(o.name) === normRaw ||
+        normalizeForMatch(o.name).replace(/\([^)]*\)/g, '').trim() === normRaw,
+    );
+    if (direct) {
+      return { group, option: direct };
+    }
+  }
+
+  // Pass 2: Full option name substring match across ALL groups (longest option name wins)
+  let bestFullMatch: {
+    group: AddonGroup;
+    option: AddonOption;
+    len: number;
+    requiredBonus: number;
+  } | null = null;
+  for (const group of orderedGroups) {
+    for (const opt of getActiveGroupOptions(group)) {
+      const normOpt = normalizeForMatch(opt.name);
+      const baseOpt = normOpt.replace(/\([^)]*\)/g, '').trim();
+      const matchedLen =
+        normOpt.length >= 2 && normRaw.includes(normOpt)
+          ? normOpt.length
+          : baseOpt.length >= 4 && normRaw.includes(baseOpt)
+            ? baseOpt.length
+            : 0;
+      if (matchedLen > 0) {
+        const reqBonus = group.required ? 1 : 0;
+        if (
+          !bestFullMatch ||
+          matchedLen > bestFullMatch.len ||
+          (matchedLen === bestFullMatch.len &&
+            reqBonus > bestFullMatch.requiredBonus)
+        ) {
+          bestFullMatch = {
+            group,
+            option: opt,
+            len: matchedLen,
+            requiredBonus: reqBonus,
+          };
+        }
+      }
+    }
+  }
+  if (bestFullMatch) {
+    return { group: bestFullMatch.group, option: bestFullMatch.option };
+  }
+
+  // Pass 3: Best scored word overlap across ALL groups (prevents weak cross-group hijacking)
+  let bestScored: {
+    group: AddonGroup;
+    option: AddonOption;
+    score: number;
+  } | null = null;
+  for (const group of orderedGroups) {
+    for (const opt of getActiveGroupOptions(group)) {
+      const baseScore = scoreAddonWordOverlap(opt.name, normRaw);
+      if (baseScore <= 0) continue;
+      const totalScore = baseScore + (group.required ? 8 : 0);
+      if (!bestScored || totalScore > bestScored.score) {
+        bestScored = { group, option: opt, score: totalScore };
+      }
+    }
+  }
+  if (bestScored && bestScored.score >= 55) {
+    return { group: bestScored.group, option: bestScored.option };
+  }
+
+  // Pass 4: Fallback to size/weight/number matching per group (required groups first)
+  for (const group of orderedGroups) {
+    const fuzzy = matchAddonOptionInText(group, rawText, false);
+    if (fuzzy) {
+      return { group, option: fuzzy };
     }
   }
 
@@ -474,15 +640,33 @@ function matchAddonOptionInText(
 function resolveSelectedAddonsForMenuItem(
   menuItem: MenuItem,
   requested?: Array<SelectedAddon | string>,
+  targetGroups?: AddonGroup[],
 ): SelectedAddon[] {
   if (!requested || requested.length === 0) return [];
+  const groups = targetGroups ?? menuItem.addonGroups ?? [];
+  if (groups.length === 0) return [];
+
   const resolved: SelectedAddon[] = [];
   const usedOptionIds = new Set<string>();
 
+  const pushMatch = (group: AddonGroup, opt: AddonOption) => {
+    if (usedOptionIds.has(opt.id)) return;
+    usedOptionIds.add(opt.id);
+    resolved.push({
+      groupId: group.id,
+      groupTitle: group.title,
+      optionId: opt.id,
+      optionName: opt.name,
+      price: opt.price,
+    });
+  };
+
   for (const entry of requested) {
     if (typeof entry === 'object' && entry !== null) {
-      const group = (menuItem.addonGroups ?? []).find(
-        (g) => g.id === entry.groupId || normalizeForMatch(g.title) === normalizeForMatch(entry.groupTitle || ''),
+      const group = groups.find(
+        (g) =>
+          g.id === entry.groupId ||
+          normalizeForMatch(g.title) === normalizeForMatch(entry.groupTitle || ''),
       );
       const opt = group
         ? getActiveGroupOptions(group).find(
@@ -491,49 +675,34 @@ function resolveSelectedAddonsForMenuItem(
               normalizeForMatch(o.name) === normalizeForMatch(entry.optionName || ''),
           )
         : undefined;
-      if (group && opt && !usedOptionIds.has(opt.id)) {
-        usedOptionIds.add(opt.id);
-        resolved.push({
-          groupId: group.id,
-          groupTitle: group.title,
-          optionId: opt.id,
-          optionName: opt.name,
-          price: opt.price,
-        });
+      if (group && opt) {
+        pushMatch(group, opt);
       }
       continue;
     }
 
     const rawText = String(entry || '').trim();
     if (!rawText) continue;
-    const normRaw = normalizeForMatch(rawText);
 
-    let matched: { group: AddonGroup; option: AddonOption } | null = null;
-    for (const group of menuItem.addonGroups ?? []) {
-      const active = getActiveGroupOptions(group);
-      const direct = active.find(
-        (o) => o.id === rawText || normalizeForMatch(o.name) === normRaw,
-      );
-      if (direct) {
-        matched = { group, option: direct };
-        break;
-      }
-      const fuzzy = matchAddonOptionInText(group, rawText, false);
-      if (fuzzy) {
-        matched = { group, option: fuzzy };
-        break;
-      }
+    // First try resolving the full entry string cleanly across all groups
+    const wholeMatch = resolveBestAddonAcrossGroups(groups, rawText);
+    if (wholeMatch) {
+      pushMatch(wholeMatch.group, wholeMatch.option);
+      continue;
     }
 
-    if (matched && !usedOptionIds.has(matched.option.id)) {
-      usedOptionIds.add(matched.option.id);
-      resolved.push({
-        groupId: matched.group.id,
-        groupTitle: matched.group.title,
-        optionId: matched.option.id,
-        optionName: matched.option.name,
-        price: matched.option.price,
-      });
+    // If the model packed multiple selections into one string (e.g. "Sabor: X, Arroz"), split & resolve each piece
+    const parts = rawText
+      .split(/[,;+|/\n]+/)
+      .map((p) => p.replace(/^(?:sabor|tamanho|opcao|adicional|acompanhamento)\s*:\s*/i, '').trim())
+      .filter(Boolean);
+    if (parts.length > 1) {
+      for (const part of parts) {
+        const partMatch = resolveBestAddonAcrossGroups(groups, part);
+        if (partMatch) {
+          pushMatch(partMatch.group, partMatch.option);
+        }
+      }
     }
   }
 
@@ -611,31 +780,46 @@ function createOrderFromBot(params: {
       continue;
     }
 
-    let resolvedAddons = resolveSelectedAddonsForMenuItem(
+    const resolvedAddons = resolveSelectedAddonsForMenuItem(
       found,
       reqItem.selectedAddons,
     );
-    // Fallback: also try matching addon from reqItem.notes if OpenAI put the size inside notes
-    if (resolvedAddons.length === 0 && reqItem.notes?.trim()) {
-      resolvedAddons = resolveSelectedAddonsForMenuItem(found, [reqItem.notes]);
+
+    // Fallback: if any required group is still unselected, try extracting it from item notes, menuItemId text, or order notes
+    const findUnselectedRequired = () =>
+      (found.addonGroups ?? []).filter(
+        (g) =>
+          g.required &&
+          getActiveGroupOptions(g).length > 0 &&
+          !resolvedAddons.some((a) => a.groupId === g.id),
+      );
+    let unselectedRequired = findUnselectedRequired();
+    if (unselectedRequired.length > 0) {
+      const fallbackTexts = [reqItem.notes, reqItem.menuItemId, args.notes]
+        .map((v) => (typeof v === 'string' ? v.trim() : ''))
+        .filter(Boolean);
+      if (fallbackTexts.length > 0) {
+        const extraResolved = resolveSelectedAddonsForMenuItem(
+          found,
+          fallbackTexts,
+          unselectedRequired,
+        );
+        for (const extra of extraResolved) {
+          if (!resolvedAddons.some((a) => a.optionId === extra.optionId)) {
+            resolvedAddons.push(extra);
+          }
+        }
+        unselectedRequired = findUnselectedRequired();
+      }
     }
 
     const basePrice = found.promoPrice ?? found.price;
-    const unselectedRequiredOrSize = (found.addonGroups ?? []).filter(
-      (g) =>
-        isSizeOrVariationGroup(g) &&
-        getActiveGroupOptions(g).length > 0 &&
-        !resolvedAddons.some((a) => a.groupId === g.id),
-    );
-    if (
-      unselectedRequiredOrSize.length > 0 &&
-      unselectedRequiredOrSize.some((g) => g.required)
-    ) {
-      const missingText = unselectedRequiredOrSize
+    if (unselectedRequired.length > 0) {
+      const missingText = unselectedRequired
         .map(
           (g) =>
-            `${g.title} (${getActiveGroupOptions(g)
-              .map((o) => `${o.name}: ${formatCurrencyBRL(basePrice + o.price)}`)
+            `${g.title} (opções válidas para selectedAddons: ${getActiveGroupOptions(g)
+              .map((o) => `"${o.name}" (${formatCurrencyBRL(basePrice + o.price)})`)
               .join(' | ')})`,
         )
         .join('; ');
@@ -665,7 +849,7 @@ function createOrderFromBot(params: {
     return {
       ok: false,
       stockMovements: [],
-      error: `Antes de registrar o pedido, pergunte ao cliente as opções: ${missingVariations.join(' | ')}.`,
+      error: `Opção obrigatória não preenchida em selectedAddons: ${missingVariations.join(' | ')}. Se o cliente JÁ escolheu essa opção nas mensagens anteriores, chame "create_whatsapp_order" novamente enviando o nome EXATO da opção dentro de items[].selectedAddons (NÃO pergunte novamente ao cliente!). Só pergunte ao cliente se ele ainda não tiver escolhido.`,
     };
   }
 
@@ -1201,7 +1385,7 @@ function buildStoreContextPrompt(
       : evo.allowAiOrderCreation !== false
         ? recurringBilling
           ? `8. CLIENTE FATURADO (${recurringBillingLabel.toUpperCase()}): Assim que o cliente informar ou confirmar o endereço de entrega, SEMPRE chame "calculate_delivery_fee" com o endereço REAL DO CLIENTE (nunca o endereço da loja!), o subtotal dos itens e os IDs/nomes dos pratos escolhidos. NÃO PERGUNTE FORMA DE PAGAMENTO para este cliente! Assim que os pratos (com tamanho/opções) e a entrega/retirada (+ endereço real se entrega) estiverem definidos, chame "create_whatsapp_order" imediatamente SEM perguntar forma de pagamento, e confirme o número do pedido, subtotal, frete, total, tempo total estimado (preparo + entrega) e que o pedido foi lançado na ${recurringBillingLabel} dele.`
-          : `8. Assim que o cliente informar ou confirmar o endereço REAL DE ENTREGA dele (NUNCA o endereço do restaurante!), SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado, o subtotal dos itens e os IDs/nomes dos pratos escolhidos para obter a distância real (em km), o valor exato do frete e o tempo total (preparo + entrega), e INFORME o valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/opções) em qualquer mensagem anterior desta conversa, entrega/retirada e pagamento (ACEITE APENAS as formas de pagamento habilitadas da loja abaixo!), chame "create_whatsapp_order" preenchendo "selectedAddons" e o endereço exato do cliente (use "useSavedAddress": false quando o cliente informar um novo endereço ou não tiver endereço salvo!). Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis), o total final exato (formattedTotal) e o tempo total estimado (estimatedMinutes, que já soma o preparo + entrega) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
+          : `8. Assim que o cliente informar ou confirmar o endereço REAL DE ENTREGA dele (NUNCA o endereço do restaurante!), SEMPRE chame primeiro a função "calculate_delivery_fee" com o endereço informado, o subtotal dos itens e os IDs/nomes dos pratos escolhidos para obter a distância real (em km), o valor exato do frete e o tempo total (preparo + entrega), e INFORME o valor do frete e o total previsto ao cliente antes ou junto da pergunta de forma de pagamento. Quando o cliente já tiver confirmado os pratos (com tamanho/sabor/opções) em qualquer mensagem anterior desta conversa, entrega/retirada e pagamento (ACEITE APENAS as formas de pagamento habilitadas da loja abaixo!), chame "create_whatsapp_order" preenchendo "selectedAddons" com os nomes exatos das opções escolhidas e o endereço exato do cliente (use "useSavedAddress": false quando o cliente informar um novo endereço ou não tiver endereço salvo!). NUNCA diga que o pedido foi registrado, confirmado ou está pronto se "create_whatsapp_order" não tiver retornado ok: true com orderNumber. Ao confirmar o pedido, SEMPRE mostre o número do pedido, o valor dos itens (formattedSubtotal), o valor do frete (formattedDeliveryFee ou Frete grátis), o total final exato (formattedTotal) e o tempo total estimado (estimatedMinutes, que já soma o preparo + entrega) retornados pela função — NUNCA omita o frete nem informe o subtotal como total.`
         : appUrl
           ? `8. Quando o cliente quiser finalizar um pedido, envie o link do cardápio digital (${appUrl}).`
           : `8. Quando o cliente quiser finalizar um pedido, anote os itens, tamanho/opções, endereço e forma de pagamento para encaminhar à equipe.`,
@@ -2880,35 +3064,48 @@ export async function generateBrendiBotReply(params: {
           : []),
       ];
 
-      const messagesPayload = [
+      const conversationMessages: Array<Record<string, unknown>> = [
         { role: 'system', content: systemPrompt },
         ...recentTurns,
         { role: 'user', content: userMessage },
       ];
 
-      const firstRes = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${openAiCfg.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: openAiCfg.model,
-          temperature: 0.35,
-          max_tokens: 480,
-          messages: messagesPayload,
-          tools: tools.length > 0 ? tools : undefined,
-        }),
-        signal: AbortSignal.timeout(20_000),
-      });
+      for (let round = 0; round < 3; round++) {
+        const allowToolsThisRound =
+          round < 2 && tools.length > 0 && !createdOrder && !handoffTriggered;
 
-      if (firstRes.ok) {
-        const json = (await firstRes.json()) as {
+        const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openAiCfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: openAiCfg.model,
+            temperature: round === 0 ? 0.35 : 0.4,
+            max_tokens: round === 0 ? 480 : 380,
+            messages: conversationMessages,
+            tools: allowToolsThisRound ? tools : undefined,
+          }),
+          signal: AbortSignal.timeout(20_000),
+        });
+
+        if (!aiRes.ok) {
+          console.warn(
+            '[whatsapp-bot] OpenAI HTTP error, using local assistant:',
+            aiRes.status,
+          );
+          break;
+        }
+
+        const json = (await aiRes.json()) as {
           choices?: Array<{
             message?: {
+              role?: string;
               content?: string | null;
               tool_calls?: Array<{
                 id: string;
+                type?: string;
                 function: { name: string; arguments: string };
               }>;
             };
@@ -2918,304 +3115,275 @@ export async function generateBrendiBotReply(params: {
         const msgChoice = json.choices?.[0]?.message;
         const toolCalls = msgChoice?.tool_calls;
 
-        if (toolCalls && toolCalls.length > 0) {
-          const toolResults: Array<{
-            role: 'tool';
-            tool_call_id: string;
-            content: string;
-          }> = [];
+        if (!toolCalls || toolCalls.length === 0) {
+          if (msgChoice?.content?.trim()) {
+            reply = msgChoice.content.trim();
+            engine = 'openai';
+          }
+          break;
+        }
 
-          for (const tc of toolCalls) {
-            if (tc.function.name === 'calculate_delivery_fee') {
-              const feeArgs = JSON.parse(tc.function.arguments || '{}') as {
-                address?: string;
-                neighborhood?: string;
-                subtotal?: number;
-                menuItemIds?: string[];
-              };
-              const crmForFee = findCustomerByPhone(state.customers, phone);
-              const savedFeeAddr =
-                crmForFee?.address &&
-                isValidCustomerDeliveryAddress(
-                  crmForFee.address,
-                  state.store.address,
-                )
-                  ? crmForFee.address.trim()
-                  : '';
-              const rawFeeAddr = feeArgs.address?.trim() || savedFeeAddr;
-              if (
-                !isValidCustomerDeliveryAddress(rawFeeAddr, state.store.address)
-              ) {
-                toolResults.push({
-                  role: 'tool',
-                  tool_call_id: tc.id,
-                  content: JSON.stringify({
-                    ok: false,
-                    needsCustomerAddress: true,
-                    error:
-                      'O endereço informado está vazio ou é o endereço do próprio restaurante! Peça ao cliente o endereço DELE (rua, número e bairro) antes de calcular o frete.',
-                  }),
-                });
-                continue;
-              }
-              const targetAddr = rawFeeAddr;
-              const targetNeighborhood =
-                feeArgs.neighborhood?.trim() || crmForFee?.neighborhood;
-              const estSubtotal = Math.max(0, Number(feeArgs.subtotal) || 0);
-              const calc = await resolveServerDeliveryQuote({
-                store: state.store,
-                subtotal: estSubtotal,
-                deliveryMode: 'entrega',
-                destinationAddress: targetAddr,
-                neighborhood: targetNeighborhood,
-              });
-              const matchedPrepTimes = (feeArgs.menuItemIds ?? [])
-                .map((idOrName) =>
-                  state.menuItems.find(
-                    (m) =>
-                      m.id === idOrName ||
-                      normalizeForMatch(m.name).includes(
-                        normalizeForMatch(idOrName),
-                      ),
-                  ),
-                )
-                .filter((m): m is MenuItem => Boolean(m && m.prepMinutes > 0))
-                .map((m) => m.prepMinutes);
-              const eta = computeOrderEstimatedMinutes({
-                itemsPrepMinutes: matchedPrepTimes,
-                deliveryMode: 'entrega',
-                deliveryTravelMinutes: calc.quote.estimatedMinutes,
-                storeDefaultMinutes: state.store.estimatedMinutes,
-              });
-              const estimatedTotal = Number(
-                (estSubtotal + calc.quote.deliveryFee).toFixed(2),
-              );
+        const toolResults: Array<{
+          role: 'tool';
+          tool_call_id: string;
+          content: string;
+        }> = [];
+
+        for (const tc of toolCalls) {
+          if (tc.function.name === 'calculate_delivery_fee') {
+            const feeArgs = JSON.parse(tc.function.arguments || '{}') as {
+              address?: string;
+              neighborhood?: string;
+              subtotal?: number;
+              menuItemIds?: string[];
+            };
+            const crmForFee = findCustomerByPhone(state.customers, phone);
+            const savedFeeAddr =
+              crmForFee?.address &&
+              isValidCustomerDeliveryAddress(
+                crmForFee.address,
+                state.store.address,
+              )
+                ? crmForFee.address.trim()
+                : '';
+            const rawFeeAddr = feeArgs.address?.trim() || savedFeeAddr;
+            if (
+              !isValidCustomerDeliveryAddress(rawFeeAddr, state.store.address)
+            ) {
               toolResults.push({
                 role: 'tool',
                 tool_call_id: tc.id,
                 content: JSON.stringify({
-                  ok: !calc.quote.cityBlocked && !calc.quote.outOfRange,
-                  address: targetAddr,
-                  distanceKm: calc.distanceKm,
-                  deliveryFee: calc.quote.deliveryFee,
-                  formattedDeliveryFee: calc.quote.freeDeliveryApplied
-                    ? 'Frete grátis'
-                    : formatCurrencyBRL(calc.quote.deliveryFee),
-                  freeDeliveryApplied: calc.quote.freeDeliveryApplied,
-                  matchedRuleLabel: calc.quote.matchedRuleLabel,
-                  prepMinutes: eta.prepMinutes,
-                  deliveryMinutes: eta.deliveryMinutes,
-                  estimatedMinutes: eta.totalEstimatedMinutes,
-                  outOfRange: calc.quote.outOfRange,
-                  cityBlocked: Boolean(calc.quote.cityBlocked),
-                  cityBlockedReason: calc.quote.cityBlockedReason ?? null,
-                  subtotal: estSubtotal,
-                  formattedSubtotal: formatCurrencyBRL(estSubtotal),
-                  estimatedTotal,
-                  formattedEstimatedTotal: formatCurrencyBRL(estimatedTotal),
-                  warning: calc.apiError ?? null,
+                  ok: false,
+                  needsCustomerAddress: true,
+                  error:
+                    'O endereço informado está vazio ou é o endereço do próprio restaurante! Peça ao cliente o endereço DELE (rua, número e bairro) antes de calcular o frete.',
                 }),
               });
-            } else if (tc.function.name === 'create_whatsapp_order') {
-              const args = JSON.parse(
-                tc.function.arguments || '{}',
-              ) as CreateWhatsappOrderArgs;
-              const crmForOrder = findCustomerByPhone(state.customers, phone);
-              const effectiveMode: DeliveryMode =
-                args.deliveryMode === 'retirada'
-                  ? 'retirada'
-                  : args.deliveryMode === 'salao'
-                    ? 'salao'
-                    : 'entrega';
-              const savedOrderAddr =
-                crmForOrder?.address &&
-                isValidCustomerDeliveryAddress(
-                  crmForOrder.address,
-                  state.store.address,
-                )
-                  ? crmForOrder.address.trim()
-                  : undefined;
-              const argOrderAddr =
-                args.address?.trim() &&
-                isValidCustomerDeliveryAddress(args.address, state.store.address)
-                  ? args.address.trim()
-                  : undefined;
-              const targetAddr =
-                effectiveMode === 'entrega'
-                  ? args.useSavedAddress && savedOrderAddr
-                    ? savedOrderAddr
-                    : argOrderAddr || savedOrderAddr
-                  : undefined;
-              const targetNeighborhood =
-                effectiveMode === 'entrega'
-                  ? args.neighborhood?.trim() || crmForOrder?.neighborhood
-                  : undefined;
-
-              let resolvedDistanceKm: number | null = null;
-              if (
-                effectiveMode === 'entrega' &&
-                (state.store.deliveryFeeMode ?? 'fixa') === 'distancia' &&
-                targetAddr
-              ) {
-                const distanceRes = await resolveServerDeliveryQuote({
-                  store: state.store,
-                  subtotal: 0,
-                  deliveryMode: 'entrega',
-                  destinationAddress: targetAddr,
-                  neighborhood: targetNeighborhood,
-                });
-                resolvedDistanceKm = distanceRes.distanceKm;
-              }
-
-              const result = createOrderFromBot({
-                state,
-                customerPhone: phone,
-                customerName: resolvedCustomerName,
-                args,
-                distanceKm: resolvedDistanceKm,
-              });
-              if (result.ok && result.order) {
-                createdOrder = result.order;
-                stockMovements = result.stockMovements;
-                const isRecurring = isRecurringBillingCustomer(crmForOrder);
-                const orderPmConfig = findPaymentMethodConfig(
-                  state.store,
-                  result.order.paymentMethod,
-                );
-                const isPixMethod =
-                  result.order.paymentMethod === 'pix' ||
-                  orderPmConfig?.kind === 'pix';
-                toolResults.push({
-                  role: 'tool',
-                  tool_call_id: tc.id,
-                  content: JSON.stringify({
-                    ok: true,
-                    orderNumber: result.order.orderNumber,
-                    status: result.order.status,
-                    autoAccepted: result.order.status === 'preparo',
-                    recurringBilling: isRecurring,
-                    billingCycleLabel: isRecurring
-                      ? getBillingCycleLabel(crmForOrder?.billingCycle)
-                      : null,
-                    subtotal: result.order.subtotal,
-                    formattedSubtotal: formatCurrencyBRL(result.order.subtotal),
-                    deliveryFee: result.order.deliveryFee,
-                    formattedDeliveryFee:
-                      result.order.deliveryMode === 'entrega'
-                        ? result.order.deliveryFee > 0
-                          ? formatCurrencyBRL(result.order.deliveryFee)
-                          : 'Frete grátis'
-                        : 'Sem taxa',
-                    distanceKm: result.order.distanceKm ?? null,
-                    deliveryRuleLabel: result.deliveryRuleLabel ?? null,
-                    discount: result.order.discount,
-                    formattedDiscount:
-                      result.order.discount > 0
-                        ? formatCurrencyBRL(result.order.discount)
-                        : null,
-                    paymentFeeAmount: result.order.paymentFeeAmount ?? 0,
-                    paymentFeePassedToCustomer: Boolean(
-                      result.order.paymentFeePassedToCustomer,
+              continue;
+            }
+            const targetAddr = rawFeeAddr;
+            const targetNeighborhood =
+              feeArgs.neighborhood?.trim() || crmForFee?.neighborhood;
+            const estSubtotal = Math.max(0, Number(feeArgs.subtotal) || 0);
+            const calc = await resolveServerDeliveryQuote({
+              store: state.store,
+              subtotal: estSubtotal,
+              deliveryMode: 'entrega',
+              destinationAddress: targetAddr,
+              neighborhood: targetNeighborhood,
+            });
+            const matchedPrepTimes = (feeArgs.menuItemIds ?? [])
+              .map((idOrName) =>
+                state.menuItems.find(
+                  (m) =>
+                    m.id === idOrName ||
+                    normalizeForMatch(m.name).includes(
+                      normalizeForMatch(idOrName),
                     ),
-                    formattedPaymentFee:
-                      result.order.paymentFeePassedToCustomer &&
-                      result.order.paymentFeeAmount
-                        ? formatCurrencyBRL(result.order.paymentFeeAmount)
-                        : null,
-                    total: result.order.total,
-                    formattedTotal: formatCurrencyBRL(result.order.total),
-                    address: result.order.address,
-                    deliveryMode: result.order.deliveryMode,
-                    paymentMethod: isRecurring
-                      ? getBillingCycleLabel(crmForOrder?.billingCycle)
-                      : getOrderPaymentLabel(result.order, state.store),
-                    prepMinutes: result.prepMinutes ?? null,
-                    deliveryMinutes: result.deliveryMinutes ?? null,
-                    estimatedMinutes:
-                      result.estimatedMinutes ?? state.store.estimatedMinutes,
-                    pointsEarned: result.pointsEarned ?? 0,
-                    newPointsBalance: result.newPointsBalance ?? null,
-                    appliedRewardTitle: result.order.loyaltyRewardTitle ?? null,
-                    ...(!isRecurring &&
-                    isPixMethod &&
-                    state.store.pixKey?.trim()
-                      ? {
-                          pixKey: state.store.pixKey.trim(),
-                          pixKeyType: state.store.pixKeyType
-                            ? PIX_KEY_TYPE_LABEL[state.store.pixKeyType]
-                            : undefined,
-                          pixRecipientName:
-                            state.store.pixRecipientName?.trim() ||
-                            state.store.name,
-                          pixBankName: state.store.pixBankName?.trim() || undefined,
-                          pixInstructions:
-                            state.store.pixInstructions?.trim() ||
-                            'Envie o comprovante por aqui para confirmarmos seu pedido.',
-                        }
-                      : {}),
-                  }),
-                });
-              } else {
-                toolResults.push({
-                  role: 'tool',
-                  tool_call_id: tc.id,
-                  content: JSON.stringify({ ok: false, error: result.error }),
-                });
-              }
-            } else if (tc.function.name === 'request_human_handoff') {
-              handoffTriggered = true;
-              const currentList = state.store.evolution.humanHandoffPhones ?? [];
-              if (!currentList.some((p) => p.replace(/\D/g, '').endsWith(cleanPhone.slice(-8)))) {
-                state.store.evolution.humanHandoffPhones = [
-                  ...currentList,
-                  cleanPhone,
-                ];
-              }
+                ),
+              )
+              .filter((m): m is MenuItem => Boolean(m && m.prepMinutes > 0))
+              .map((m) => m.prepMinutes);
+            const eta = computeOrderEstimatedMinutes({
+              itemsPrepMinutes: matchedPrepTimes,
+              deliveryMode: 'entrega',
+              deliveryTravelMinutes: calc.quote.estimatedMinutes,
+              storeDefaultMinutes: state.store.estimatedMinutes,
+            });
+            const estimatedTotal = Number(
+              (estSubtotal + calc.quote.deliveryFee).toFixed(2),
+            );
+            toolResults.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify({
+                ok: !calc.quote.cityBlocked && !calc.quote.outOfRange,
+                address: targetAddr,
+                distanceKm: calc.distanceKm,
+                deliveryFee: calc.quote.deliveryFee,
+                formattedDeliveryFee: calc.quote.freeDeliveryApplied
+                  ? 'Frete grátis'
+                  : formatCurrencyBRL(calc.quote.deliveryFee),
+                freeDeliveryApplied: calc.quote.freeDeliveryApplied,
+                matchedRuleLabel: calc.quote.matchedRuleLabel,
+                prepMinutes: eta.prepMinutes,
+                deliveryMinutes: eta.deliveryMinutes,
+                estimatedMinutes: eta.totalEstimatedMinutes,
+                outOfRange: calc.quote.outOfRange,
+                cityBlocked: Boolean(calc.quote.cityBlocked),
+                cityBlockedReason: calc.quote.cityBlockedReason ?? null,
+                subtotal: estSubtotal,
+                formattedSubtotal: formatCurrencyBRL(estSubtotal),
+                estimatedTotal,
+                formattedEstimatedTotal: formatCurrencyBRL(estimatedTotal),
+                warning: calc.apiError ?? null,
+              }),
+            });
+          } else if (tc.function.name === 'create_whatsapp_order') {
+            const args = JSON.parse(
+              tc.function.arguments || '{}',
+            ) as CreateWhatsappOrderArgs;
+            const crmForOrder = findCustomerByPhone(state.customers, phone);
+            const effectiveMode: DeliveryMode =
+              args.deliveryMode === 'retirada'
+                ? 'retirada'
+                : args.deliveryMode === 'salao'
+                  ? 'salao'
+                  : 'entrega';
+            const savedOrderAddr =
+              crmForOrder?.address &&
+              isValidCustomerDeliveryAddress(
+                crmForOrder.address,
+                state.store.address,
+              )
+                ? crmForOrder.address.trim()
+                : undefined;
+            const argOrderAddr =
+              args.address?.trim() &&
+              isValidCustomerDeliveryAddress(args.address, state.store.address)
+                ? args.address.trim()
+                : undefined;
+            const targetAddr =
+              effectiveMode === 'entrega'
+                ? args.useSavedAddress && savedOrderAddr
+                  ? savedOrderAddr
+                  : argOrderAddr || savedOrderAddr
+                : undefined;
+            const targetNeighborhood =
+              effectiveMode === 'entrega'
+                ? args.neighborhood?.trim() || crmForOrder?.neighborhood
+                : undefined;
+
+            let resolvedDistanceKm: number | null = null;
+            if (
+              effectiveMode === 'entrega' &&
+              (state.store.deliveryFeeMode ?? 'fixa') === 'distancia' &&
+              targetAddr
+            ) {
+              const distanceRes = await resolveServerDeliveryQuote({
+                store: state.store,
+                subtotal: 0,
+                deliveryMode: 'entrega',
+                destinationAddress: targetAddr,
+                neighborhood: targetNeighborhood,
+              });
+              resolvedDistanceKm = distanceRes.distanceKm;
+            }
+
+            const result = createOrderFromBot({
+              state,
+              customerPhone: phone,
+              customerName: resolvedCustomerName,
+              args,
+              distanceKm: resolvedDistanceKm,
+            });
+            if (result.ok && result.order) {
+              createdOrder = result.order;
+              stockMovements = result.stockMovements;
+              const isRecurring = isRecurringBillingCustomer(crmForOrder);
+              const orderPmConfig = findPaymentMethodConfig(
+                state.store,
+                result.order.paymentMethod,
+              );
+              const isPixMethod =
+                result.order.paymentMethod === 'pix' ||
+                orderPmConfig?.kind === 'pix';
               toolResults.push({
                 role: 'tool',
                 tool_call_id: tc.id,
-                content: JSON.stringify({ ok: true, transferred: true }),
+                content: JSON.stringify({
+                  ok: true,
+                  orderNumber: result.order.orderNumber,
+                  status: result.order.status,
+                  autoAccepted: result.order.status === 'preparo',
+                  recurringBilling: isRecurring,
+                  billingCycleLabel: isRecurring
+                    ? getBillingCycleLabel(crmForOrder?.billingCycle)
+                    : null,
+                  subtotal: result.order.subtotal,
+                  formattedSubtotal: formatCurrencyBRL(result.order.subtotal),
+                  deliveryFee: result.order.deliveryFee,
+                  formattedDeliveryFee:
+                    result.order.deliveryMode === 'entrega'
+                      ? result.order.deliveryFee > 0
+                        ? formatCurrencyBRL(result.order.deliveryFee)
+                        : 'Frete grátis'
+                      : 'Sem taxa',
+                  distanceKm: result.order.distanceKm ?? null,
+                  deliveryRuleLabel: result.deliveryRuleLabel ?? null,
+                  discount: result.order.discount,
+                  formattedDiscount:
+                    result.order.discount > 0
+                      ? formatCurrencyBRL(result.order.discount)
+                      : null,
+                  paymentFeeAmount: result.order.paymentFeeAmount ?? 0,
+                  paymentFeePassedToCustomer: Boolean(
+                    result.order.paymentFeePassedToCustomer,
+                  ),
+                  formattedPaymentFee:
+                    result.order.paymentFeePassedToCustomer &&
+                    result.order.paymentFeeAmount
+                      ? formatCurrencyBRL(result.order.paymentFeeAmount)
+                      : null,
+                  total: result.order.total,
+                  formattedTotal: formatCurrencyBRL(result.order.total),
+                  address: result.order.address,
+                  deliveryMode: result.order.deliveryMode,
+                  paymentMethod: isRecurring
+                    ? getBillingCycleLabel(crmForOrder?.billingCycle)
+                    : getOrderPaymentLabel(result.order, state.store),
+                  prepMinutes: result.prepMinutes ?? null,
+                  deliveryMinutes: result.deliveryMinutes ?? null,
+                  estimatedMinutes:
+                    result.estimatedMinutes ?? state.store.estimatedMinutes,
+                  pointsEarned: result.pointsEarned ?? 0,
+                  newPointsBalance: result.newPointsBalance ?? null,
+                  appliedRewardTitle: result.order.loyaltyRewardTitle ?? null,
+                  ...(!isRecurring &&
+                  isPixMethod &&
+                  state.store.pixKey?.trim()
+                    ? {
+                        pixKey: state.store.pixKey.trim(),
+                        pixKeyType: state.store.pixKeyType
+                          ? PIX_KEY_TYPE_LABEL[state.store.pixKeyType]
+                          : undefined,
+                        pixRecipientName:
+                          state.store.pixRecipientName?.trim() ||
+                          state.store.name,
+                        pixBankName: state.store.pixBankName?.trim() || undefined,
+                        pixInstructions:
+                          state.store.pixInstructions?.trim() ||
+                          'Envie o comprovante por aqui para confirmarmos seu pedido.',
+                      }
+                    : {}),
+                }),
+              });
+            } else {
+              toolResults.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: JSON.stringify({ ok: false, error: result.error }),
               });
             }
-          }
-
-          const secondRes = await fetch(
-            'https://api.openai.com/v1/chat/completions',
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${openAiCfg.apiKey}`,
-              },
-              body: JSON.stringify({
-                model: openAiCfg.model,
-                temperature: 0.45,
-                max_tokens: 340,
-                messages: [...messagesPayload, msgChoice, ...toolResults],
-              }),
-              signal: AbortSignal.timeout(20_000),
-            },
-          );
-
-          if (secondRes.ok) {
-            const secondJson = (await secondRes.json()) as {
-              choices?: Array<{ message?: { content?: string } }>;
-            };
-            const finalContent = secondJson.choices?.[0]?.message?.content?.trim();
-            if (finalContent) {
-              reply = finalContent;
-              engine = 'openai';
+          } else if (tc.function.name === 'request_human_handoff') {
+            handoffTriggered = true;
+            const currentList = state.store.evolution.humanHandoffPhones ?? [];
+            if (!currentList.some((p) => p.replace(/\D/g, '').endsWith(cleanPhone.slice(-8)))) {
+              state.store.evolution.humanHandoffPhones = [
+                ...currentList,
+                cleanPhone,
+              ];
             }
+            toolResults.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify({ ok: true, transferred: true }),
+            });
           }
-        } else if (msgChoice?.content?.trim()) {
-          reply = msgChoice.content.trim();
-          engine = 'openai';
         }
-      } else {
-        console.warn(
-          '[whatsapp-bot] OpenAI HTTP error, using local assistant:',
-          firstRes.status,
-        );
+
+        conversationMessages.push(msgChoice, ...toolResults);
       }
     } catch (err) {
       console.warn(
