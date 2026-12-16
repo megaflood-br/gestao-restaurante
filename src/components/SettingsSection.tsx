@@ -727,6 +727,9 @@ export function SettingsSection({
     withGoogleLinkCount: number;
     withoutGoogleLinkCount: number;
     alreadySentTodayCount: number;
+    statusReason?: string;
+    schedulerActive?: boolean;
+    lastSchedulerTickAt?: string | null;
     window: {
       targetDateKey: string;
       scheduledToday: boolean;
@@ -734,6 +737,7 @@ export function SettingsSection({
       triggerTimeLabel: string | null;
       currentTimeLabel: string;
       isDueNow: boolean;
+      closingSource?: 'schedule' | 'manual';
     };
   } | null>(null);
 
@@ -1533,7 +1537,11 @@ export function SettingsSection({
     }
   };
 
-  const handleSavePostClosingReview = async () => {
+  const handleSavePostClosingReview = async (overrideEnabled?: boolean) => {
+    const effectiveEnabled =
+      typeof overrideEnabled === 'boolean'
+        ? overrideEnabled
+        : postClosingEnabled;
     setBusyAction('save_post_closing_review');
     setFeedback(null);
     try {
@@ -1543,7 +1551,7 @@ export function SettingsSection({
         body: JSON.stringify({
           action: 'update_config',
           postClosingReview: {
-            enabled: postClosingEnabled,
+            enabled: effectiveEnabled,
             delayMinutesAfterClosing: postClosingDelayMin,
             googleReviewUrl: googleReviewUrl.trim(),
             messageWithGoogleLink: reviewMsgWithGoogle,
@@ -1564,11 +1572,14 @@ export function SettingsSection({
         }
         setFeedback({
           type: 'ok',
-          message: postClosingEnabled
+          message: effectiveEnabled
             ? `Avaliação pós-fechamento salva e ativada (${postClosingDelayMin} min após o fechamento).`
             : 'Configuração de avaliação pós-fechamento salva (disparo automático desativado).',
         });
       } else {
+        if (typeof overrideEnabled === 'boolean') {
+          setPostClosingEnabled(!effectiveEnabled);
+        }
         setFeedback({
           type: 'error',
           message:
@@ -5399,9 +5410,14 @@ export function SettingsSection({
 
                   <button
                     type="button"
-                    onClick={() => setPostClosingEnabled((prev) => !prev)}
+                    disabled={busyAction === 'save_post_closing_review'}
+                    onClick={() => {
+                      const nextEnabled = !postClosingEnabled;
+                      setPostClosingEnabled(nextEnabled);
+                      void handleSavePostClosingReview(nextEnabled);
+                    }}
                     aria-pressed={postClosingEnabled}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors shrink-0 ${
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors shrink-0 disabled:opacity-60 ${
                       postClosingEnabled
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                         : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
@@ -5424,11 +5440,20 @@ export function SettingsSection({
                     </p>
                     <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white font-mono-tabular">
                       {postClosingStatus?.window?.closingTimeLabel
-                        ? `Fecha ${postClosingStatus.window.closingTimeLabel} → Dispara ${postClosingStatus.window.triggerTimeLabel}`
+                        ? `Fecha ${postClosingStatus.window.closingTimeLabel}${
+                            postClosingStatus.window.closingSource === 'manual'
+                              ? ' (manual)'
+                              : ''
+                          } → Dispara ${postClosingStatus.window.triggerTimeLabel}`
                         : 'Sem fechamento previsto hoje'}
                     </p>
                     <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      Baseado nos horários em Configurações → Horários
+                      {postClosingStatus?.window?.currentTimeLabel
+                        ? `Agora na loja: ${postClosingStatus.window.currentTimeLabel} · `
+                        : ''}
+                      {postClosingStatus?.window?.closingSource === 'manual'
+                        ? 'Usando horário de fechamento manual'
+                        : 'Horários em Configurações → Horários'}
                     </p>
                   </div>
 
@@ -5453,12 +5478,21 @@ export function SettingsSection({
                     <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white font-mono-tabular">
                       {postClosingStatus?.alreadySentTodayCount ?? 0} enviado(s)
                     </p>
-                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 break-words">
                       {evolution.postClosingReview?.lastRunSummary ||
                         'Nenhum disparo registrado ainda'}
                     </p>
                   </div>
                 </div>
+
+                {postClosingStatus?.statusReason ? (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                      Status do agendador:{' '}
+                    </span>
+                    {postClosingStatus.statusReason}
+                  </div>
+                ) : null}
 
                 {/* Timing & Google Review URL */}
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-4">

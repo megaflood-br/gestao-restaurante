@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDeliveryStore } from '@/lib/server-store';
+import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import { sendEvolutionText } from '@/lib/evolution-client';
 import { formatCurrencyBRL } from '@/lib/formatters';
 import { withTenantHandler } from '@/lib/tenant-request';
@@ -17,6 +17,7 @@ function buildReceiptText(params: {
   date: string;
   deliveriesCount: number;
   orderNumbers: number[];
+  orderBreakdown?: Array<{ orderNumber: number; fee: number }>;
   deliveryFeesTotal: number;
   fixedDailyPay: number;
   bonusAmount: number;
@@ -28,6 +29,15 @@ function buildReceiptText(params: {
   settlementCode: string;
 }): string {
   const formattedDate = params.date.split('-').reverse().join('/');
+  const orderLine =
+    params.orderBreakdown && params.orderBreakdown.length > 0
+      ? `• Pedidos: ${params.orderBreakdown
+          .map((item) => `#${item.orderNumber} (${formatCurrencyBRL(item.fee)})`)
+          .join(', ')}`
+      : params.orderNumbers.length > 0
+        ? `• Pedidos: ${params.orderNumbers.map((n) => `#${n}`).join(', ')}`
+        : null;
+
   const lines = [
     `*RECIBO DE FECHAMENTO DIÁRIO — ${params.storeName}*`,
     `Recibo Nº: ${params.settlementCode}`,
@@ -35,9 +45,7 @@ function buildReceiptText(params: {
     `Entregador: ${params.courierName} (${params.vehicle} · ${params.plate})`,
     ``,
     `• Entregas no dia: ${params.deliveriesCount}`,
-    params.orderNumbers.length > 0
-      ? `• Pedidos: ${params.orderNumbers.map((n) => `#${n}`).join(', ')}`
-      : null,
+    orderLine,
     `• Taxas de entrega: ${formatCurrencyBRL(params.deliveryFeesTotal)}`,
     params.fixedDailyPay > 0
       ? `• Diária fixa: ${formatCurrencyBRL(params.fixedDailyPay)}`
@@ -83,6 +91,7 @@ async function handlePOST(request: NextRequest) {
       date?: string;
       deliveriesCount?: number;
       orderNumbers?: number[];
+      orderBreakdown?: Array<{ orderNumber: number; fee: number }>;
       deliveryFeesTotal?: number;
       fixedDailyPay?: number;
       bonusAmount?: number;
@@ -157,6 +166,7 @@ async function handlePOST(request: NextRequest) {
             }
           : s,
       );
+      persistDeliveryStore();
 
       const updated = db.courierSettlements.find((s) => s.id === existing.id);
       return NextResponse.json({
@@ -198,6 +208,20 @@ async function handlePOST(request: NextRequest) {
     const paymentMethod = body.paymentMethod?.trim() || 'Pix';
     const pixKey = body.pixKey?.trim() || courier?.pixKey || undefined;
     const orderNumbers = Array.isArray(body.orderNumbers) ? body.orderNumbers : [];
+    const orderBreakdown = Array.isArray(body.orderBreakdown)
+      ? body.orderBreakdown
+          .filter(
+            (item) =>
+              item &&
+              typeof item.orderNumber === 'number' &&
+              typeof item.fee === 'number' &&
+              Number.isFinite(item.fee),
+          )
+          .map((item) => ({
+            orderNumber: item.orderNumber,
+            fee: Math.max(0, Number(item.fee.toFixed(2))),
+          }))
+      : undefined;
 
     const settlementId = `set-${Date.now()}`;
     const settlementCode = `REC-${date.replace(/-/g, '')}-${String(
@@ -212,6 +236,7 @@ async function handlePOST(request: NextRequest) {
       date,
       deliveriesCount,
       orderNumbers,
+      orderBreakdown,
       deliveryFeesTotal,
       fixedDailyPay,
       bonusAmount,
@@ -298,6 +323,8 @@ async function handlePOST(request: NextRequest) {
       };
       db.financialEntries = [financialEntry, ...db.financialEntries];
     }
+
+    persistDeliveryStore();
 
     return NextResponse.json(
       {

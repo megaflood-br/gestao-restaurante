@@ -169,6 +169,8 @@ export interface StoreSettings {
   segment: string;
   description: string;
   isOpen: boolean;
+  /** ISO timestamp registrado quando a loja é fechada manualmente pelo painel (limpo ao reabrir) */
+  manualClosedAt?: string;
   openingHours: string;
   openingSchedule?: StoreWeeklySchedule;
   autoScheduleEnabled?: boolean;
@@ -389,6 +391,8 @@ export interface CourierLiveLocation {
   offline?: boolean;
 }
 
+export type CourierFeeMode = 'taxa_entrega' | 'valor_fixo';
+
 export interface Courier {
   id: string;
   name: string;
@@ -399,6 +403,8 @@ export interface Courier {
   active: boolean;
   deliveriesToday: number;
   pixKey?: string;
+  /** 'taxa_entrega' repassa o frete real de cada pedido (padrão); 'valor_fixo' usa feePerDelivery fixo */
+  feeMode?: CourierFeeMode;
   feePerDelivery?: number;
   fixedDailyPay?: number;
   lastLocation?: CourierLiveLocation;

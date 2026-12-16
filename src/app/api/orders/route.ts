@@ -39,6 +39,7 @@ import {
   getActivePriorityOrders,
 } from '@/lib/realtime-bus';
 import { authenticateRequest, getRolePolicy } from '@/lib/auth-server';
+import { ensurePostClosingReviewSchedulerStarted } from '@/lib/review-campaign';
 import type {
   DeliveryMode,
   Order,
@@ -93,6 +94,7 @@ interface CreateOrderPayload {
 }
 
 async function handleGET(request: NextRequest) {
+  ensurePostClosingReviewSchedulerStarted();
   const db = getDeliveryStore();
   const { searchParams } = new URL(request.url);
   const orderNumberParam = searchParams.get('orderNumber');
@@ -113,6 +115,7 @@ async function handleGET(request: NextRequest) {
 }
 
 async function handlePOST(request: NextRequest) {
+  ensurePostClosingReviewSchedulerStarted();
   try {
     const body = (await request.json()) as CreateOrderPayload;
     const db = getDeliveryStore();

@@ -22,8 +22,17 @@ import {
   getOrderPaymentLabel,
   ORDER_STATUS_META,
 } from '@/lib/formatters';
+import {
+  calculateCourierDeliveryFeesTotal,
+  getCourierDeliveredOrdersForDate,
+  getCourierFallbackUnitFee,
+  getEffectiveCourierFeeMode,
+  getOrderCourierFee,
+  getStoreDateKey,
+} from '@/lib/courier-payout';
 import type {
   Courier,
+  CourierFeeMode,
   CourierSettlement,
   CourierStatus,
   DeliveryStoreState,
@@ -61,9 +70,15 @@ export function CourierProfileView({
   onAddFinancialEntry,
   onAppendWhatsappLogs,
 }: CourierProfileViewProps) {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const storeTimezone = state.store.timezone;
+  const todayIso = useMemo(
+    () => getStoreDateKey(new Date(), storeTimezone),
+    [storeTimezone],
+  );
   const [activeTab, setActiveTab] = useState<ProfileTab>('fechamento');
-  const [selectedDate, setSelectedDate] = useState(todayIso);
+  const [selectedDate, setSelectedDate] = useState(() =>
+    getStoreDateKey(new Date(), state.store.timezone),
+  );
 
   const courierOrders = useMemo(
     () =>
@@ -75,12 +90,13 @@ export function CourierProfileView({
 
   const deliveredOnDate = useMemo(
     () =>
-      courierOrders.filter(
-        (o) =>
-          o.status === 'finalizado' &&
-          o.createdAt.slice(0, 10) === selectedDate,
+      getCourierDeliveredOrdersForDate(
+        courierOrders,
+        courier.id,
+        selectedDate,
+        storeTimezone,
       ),
-    [courierOrders, selectedDate],
+    [courierOrders, courier.id, selectedDate, storeTimezone],
   );
 
   const activeInRouteOrders = useMemo(
@@ -91,15 +107,19 @@ export function CourierProfileView({
     [courierOrders],
   );
 
-  const defaultFee = courier.feePerDelivery ?? state.store.deliveryFee;
+  const defaultFeeMode = getEffectiveCourierFeeMode(courier);
+  const defaultFee = getCourierFallbackUnitFee(courier, state.store);
   const defaultFixedPay = courier.fixedDailyPay ?? 0;
 
   const isSelectedToday = selectedDate === todayIso;
-  const suggestedDeliveriesCount = isSelectedToday
-    ? Math.max(deliveredOnDate.length, courier.deliveriesToday)
-    : deliveredOnDate.length;
+  const hasAnyCourierOrder = courierOrders.length > 0;
+  const suggestedDeliveriesCount =
+    isSelectedToday && !hasAnyCourierOrder
+      ? Math.max(deliveredOnDate.length, courier.deliveriesToday)
+      : deliveredOnDate.length;
 
   // Daily settlement form state
+  const [feeModeInput, setFeeModeInput] = useState<CourierFeeMode>(defaultFeeMode);
   const [deliveriesCountInput, setDeliveriesCountInput] = useState(
     String(suggestedDeliveriesCount),
   );
@@ -137,6 +157,7 @@ export function CourierProfileView({
   const [editVehicle, setEditVehicle] = useState(courier.vehicle);
   const [editPlate, setEditPlate] = useState(courier.plate);
   const [editPixKey, setEditPixKey] = useState(courier.pixKey ?? '');
+  const [editFeeMode, setEditFeeMode] = useState<CourierFeeMode>(defaultFeeMode);
   const [editFeePerDelivery, setEditFeePerDelivery] = useState(
     String(defaultFee),
   );
@@ -149,16 +170,20 @@ export function CourierProfileView({
   }, [suggestedDeliveriesCount]);
 
   useEffect(() => {
-    setFeePerDeliveryInput(String(courier.feePerDelivery ?? state.store.deliveryFee));
+    const nextMode = getEffectiveCourierFeeMode(courier);
+    const nextFallbackFee = getCourierFallbackUnitFee(courier, state.store);
+    setFeeModeInput(nextMode);
+    setFeePerDeliveryInput(String(nextFallbackFee));
     setFixedDailyInput(String(courier.fixedDailyPay ?? 0));
     setEditName(courier.name);
     setEditPhone(courier.phone);
     setEditVehicle(courier.vehicle);
     setEditPlate(courier.plate);
     setEditPixKey(courier.pixKey ?? '');
-    setEditFeePerDelivery(String(courier.feePerDelivery ?? state.store.deliveryFee));
+    setEditFeeMode(nextMode);
+    setEditFeePerDelivery(String(nextFallbackFee));
     setEditFixedDaily(String(courier.fixedDailyPay ?? 0));
-  }, [courier, state.store.deliveryFee]);
+  }, [courier, state.store]);
 
   const courierSettlements = useMemo(
     () =>
@@ -175,7 +200,20 @@ export function CourierProfileView({
 
   const deliveriesQty = Math.max(0, Math.round(Number(deliveriesCountInput) || 0));
   const unitFee = Math.max(0, Number(feePerDeliveryInput) || 0);
-  const deliveryFeesTotal = Number((deliveriesQty * unitFee).toFixed(2));
+  const deliveryFeesTotal = useMemo(
+    () =>
+      calculateCourierDeliveryFeesTotal({
+        orders: deliveredOnDate,
+        deliveriesCount: deliveriesQty,
+        courier,
+        store: state.store,
+        overrideMode: feeModeInput,
+        overrideFixedUnitFee: unitFee,
+      }),
+    [deliveredOnDate, deliveriesQty, courier, state.store, feeModeInput, unitFee],
+  );
+  const averageFeePerDelivery =
+    deliveriesQty > 0 ? Number((deliveryFeesTotal / deliveriesQty).toFixed(2)) : 0;
   const fixedDailyAmount = Math.max(0, Number(fixedDailyInput) || 0);
   const bonusAmount = Math.max(0, Number(bonusInput) || 0);
   const discountAmount = Math.max(0, Number(discountInput) || 0);
@@ -228,19 +266,42 @@ export function CourierProfileView({
     [courierSettlements],
   );
 
+  const orderBreakdownForReceipt = useMemo(() => {
+    if (deliveredOnDate.length === 0) return [];
+    const slice = deliveredOnDate.slice(0, Math.max(0, deliveriesQty));
+    return slice.map((o) => ({
+      orderNumber: o.orderNumber,
+      fee: getOrderCourierFee(o, courier, state.store, {
+        mode: feeModeInput,
+        fixedUnitFee: unitFee,
+      }),
+    }));
+  }, [deliveredOnDate, deliveriesQty, courier, state.store, feeModeInput, unitFee]);
+
   const receiptPreviewText = useMemo(() => {
     const formattedDate = selectedDate.split('-').reverse().join('/');
     const orderNums = deliveredOnDate.map((o) => o.orderNumber);
+    const ordersLine =
+      feeModeInput === 'taxa_entrega' && orderBreakdownForReceipt.length > 0
+        ? `• Pedidos: ${orderBreakdownForReceipt
+            .map((item) => `#${item.orderNumber} (${formatCurrencyBRL(item.fee)})`)
+            .join(', ')}`
+        : orderNums.length > 0
+          ? `• Pedidos registrados: ${orderNums.map((n) => `#${n}`).join(', ')}`
+          : null;
+    const feeLine =
+      feeModeInput === 'taxa_entrega'
+        ? `• Taxas de entrega (valor real por pedido): ${formatCurrencyBRL(deliveryFeesTotal)}`
+        : `• Taxas (${deliveriesQty} × ${formatCurrencyBRL(unitFee)}): ${formatCurrencyBRL(deliveryFeesTotal)}`;
+
     return [
       `*RECIBO DE FECHAMENTO DIÁRIO — ${state.store.name}*`,
       `Data: ${formattedDate}`,
       `Entregador: ${courier.name} (${courier.vehicle} · ${courier.plate})`,
       ``,
       `• Entregas no dia: ${deliveriesQty}`,
-      orderNums.length > 0
-        ? `• Pedidos registrados: ${orderNums.map((n) => `#${n}`).join(', ')}`
-        : null,
-      `• Taxas (${deliveriesQty} × ${formatCurrencyBRL(unitFee)}): ${formatCurrencyBRL(deliveryFeesTotal)}`,
+      ordersLine,
+      feeLine,
       fixedDailyAmount > 0
         ? `• Diária fixa: ${formatCurrencyBRL(fixedDailyAmount)}`
         : null,
@@ -264,6 +325,8 @@ export function CourierProfileView({
   }, [
     selectedDate,
     deliveredOnDate,
+    orderBreakdownForReceipt,
+    feeModeInput,
     state.store.name,
     courier.name,
     courier.vehicle,
@@ -320,6 +383,8 @@ export function CourierProfileView({
           date: selectedDate,
           deliveriesCount: deliveriesQty,
           orderNumbers,
+          orderBreakdown:
+            feeModeInput === 'taxa_entrega' ? orderBreakdownForReceipt : undefined,
           deliveryFeesTotal,
           fixedDailyPay: fixedDailyAmount,
           bonusAmount,
@@ -429,6 +494,7 @@ export function CourierProfileView({
       vehicle: editVehicle.trim() || courier.vehicle,
       plate: editPlate.trim().toUpperCase() || courier.plate,
       pixKey: editPixKey.trim() || undefined,
+      feeMode: editFeeMode,
       feePerDelivery: Math.max(0, Number(editFeePerDelivery) || 0),
       fixedDailyPay: Math.max(0, Number(editFixedDaily) || 0),
     });
@@ -591,7 +657,11 @@ export function CourierProfileView({
             {deliveriesQty}
           </p>
           <p className="mt-1 text-[11px] font-mono-tabular text-slate-500">
-            Taxa un.: {formatCurrencyBRL(unitFee)}
+            {feeModeInput === 'taxa_entrega'
+              ? deliveriesQty > 0
+                ? `Taxa real · Média ${formatCurrencyBRL(averageFeePerDelivery)}`
+                : 'Taxa real de cada pedido'
+              : `Taxa fixa: ${formatCurrencyBRL(unitFee)}`}
           </p>
         </div>
 
@@ -766,6 +836,56 @@ export function CourierProfileView({
             </div>
 
             <form onSubmit={handleCloseDayAndSend} className="space-y-4">
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Cálculo das Taxas de Entrega
+                  </span>
+                  <div className="inline-flex items-center gap-1 p-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg self-start sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={() => setFeeModeInput('taxa_entrega')}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                        feeModeInput === 'taxa_entrega'
+                          ? 'bg-brand-600 text-white'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Taxa real por pedido
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFeeModeInput('valor_fixo')}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                        feeModeInput === 'valor_fixo'
+                          ? 'bg-brand-600 text-white'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Valor fixo por entrega
+                    </button>
+                  </div>
+                </div>
+
+                {feeModeInput === 'taxa_entrega' && deliveredOnDate.length > 0 && (
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                    {deliveredOnDate.map((ord) => {
+                      const fee = getOrderCourierFee(ord, courier, state.store, {
+                        mode: 'taxa_entrega',
+                      });
+                      return (
+                        <span key={ord.id} className="font-mono-tabular">
+                          <strong className="text-slate-800 dark:text-slate-200">
+                            #{ord.orderNumber}
+                          </strong>{' '}
+                          {formatCurrencyBRL(fee)}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
                   <label
@@ -788,7 +908,9 @@ export function CourierProfileView({
                     htmlFor="set-fee"
                     className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                   >
-                    Taxa p/ Entrega (R$)
+                    {feeModeInput === 'taxa_entrega'
+                      ? 'Taxa p/ Entrega Extra (R$)'
+                      : 'Taxa Fixa p/ Entrega (R$)'}
                   </label>
                   <input
                     id="set-fee"
@@ -1097,81 +1219,126 @@ export function CourierProfileView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredHistoryOrders.map((order) => (
-                    <tr
-                      key={order.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="py-3.5 px-5 font-mono-tabular font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                        #{order.orderNumber}
-                      </td>
-                      <td className="py-3.5 px-4 font-mono-tabular text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        {formatDateTimeBR(order.createdAt)}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <p className="font-semibold text-slate-900 dark:text-white">
-                          {order.customerName}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {order.address} · {order.neighborhood}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {getOrderPaymentLabel(order, state.store)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-900 dark:text-white whitespace-nowrap">
-                        {formatCurrencyBRL(order.total)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                        {formatCurrencyBRL(unitFee)}
-                      </td>
-                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                        {order.status === 'entrega' || order.status === 'pronto' ? (
-                          confirmDeliverOrderId === order.id ? (
-                            <div className="inline-flex items-center gap-1.5 justify-end">
+                  {filteredHistoryOrders.map((order) => {
+                    const orderCourierFee = getOrderCourierFee(
+                      order,
+                      courier,
+                      state.store,
+                      { mode: feeModeInput, fixedUnitFee: unitFee },
+                    );
+                    return (
+                      <tr
+                        key={order.id}
+                        className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="py-3.5 px-5 font-mono-tabular font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                          #{order.orderNumber}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono-tabular text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {formatDateTimeBR(order.createdAt)}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <p className="font-semibold text-slate-900 dark:text-white">
+                            {order.customerName}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {order.address}
+                            {order.neighborhood ? ` · ${order.neighborhood}` : ''}
+                            {typeof order.distanceKm === 'number'
+                              ? ` · ${order.distanceKm.toFixed(1)} km`
+                              : ''}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {getOrderPaymentLabel(order, state.store)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular text-slate-900 dark:text-white whitespace-nowrap">
+                          {formatCurrencyBRL(order.total)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                          {formatCurrencyBRL(orderCourierFee)}
+                          {feeModeInput === 'taxa_entrega' &&
+                            orderCourierFee === 0 && (
+                              <span className="block text-[10px] font-normal text-slate-400">
+                                Frete grátis
+                              </span>
+                            )}
+                        </td>
+                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                          {order.status === 'entrega' || order.status === 'pronto' ? (
+                            confirmDeliverOrderId === order.id ? (
+                              <div className="inline-flex items-center gap-1.5 justify-end">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setConfirmDeliverOrderId(null);
+                                    await onUpdateOrderStatus(
+                                      order.id,
+                                      'finalizado',
+                                      courier.id,
+                                    );
+                                  }}
+                                  className="px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
+                                >
+                                  Confirmar?
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeliverOrderId(null)}
+                                  className="px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  setConfirmDeliverOrderId(null);
-                                  await onUpdateOrderStatus(
-                                    order.id,
-                                    'finalizado',
-                                    courier.id,
-                                  );
-                                }}
-                                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
+                                onClick={() => setConfirmDeliverOrderId(order.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
                               >
-                                Confirmar?
+                                <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                                <span>Confirmar Entrega</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeliverOrderId(null)}
-                                className="px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md"
-                              >
-                                Não
-                              </button>
-                            </div>
+                            )
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeliverOrderId(order.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
+                            <span
+                              className={`font-semibold ${ORDER_STATUS_META[order.status].textClass}`}
                             >
-                              <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                              <span>Confirmar Entrega</span>
-                            </button>
-                          )
-                        ) : (
-                          <span
-                            className={`font-semibold ${ORDER_STATUS_META[order.status].textClass}`}
-                          >
-                            {ORDER_STATUS_META[order.status].label}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                              {ORDER_STATUS_META[order.status].label}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
+                <tfoot>
+                  <tr className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 font-semibold text-slate-900 dark:text-white">
+                    <td colSpan={4} className="py-3 px-5">
+                      Total ({filteredHistoryOrders.length}{' '}
+                      {filteredHistoryOrders.length === 1 ? 'entrega' : 'entregas'})
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono-tabular whitespace-nowrap">
+                      {formatCurrencyBRL(
+                        filteredHistoryOrders.reduce((sum, o) => sum + o.total, 0),
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono-tabular text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                      {formatCurrencyBRL(
+                        filteredHistoryOrders.reduce(
+                          (sum, o) =>
+                            sum +
+                            getOrderCourierFee(o, courier, state.store, {
+                              mode: feeModeInput,
+                              fixedUnitFee: unitFee,
+                            }),
+                          0,
+                        ),
+                      )}
+                    </td>
+                    <td className="py-3 px-5" />
+                  </tr>
+                </tfoot>
               </table>
             </div>
           )}
@@ -1347,13 +1514,39 @@ export function CourierProfileView({
                 />
               </div>
 
+              <div>
+                <label
+                  htmlFor="prof-fee-mode"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Regra de Repasse das Taxas
+                </label>
+                <select
+                  id="prof-fee-mode"
+                  value={editFeeMode}
+                  onChange={(e) =>
+                    setEditFeeMode(e.target.value as CourierFeeMode)
+                  }
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                >
+                  <option value="taxa_entrega">
+                    Taxa real da entrega de cada pedido (padrão)
+                  </option>
+                  <option value="valor_fixo">
+                    Valor fixo por entrega
+                  </option>
+                </select>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label
                     htmlFor="prof-fee"
                     className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                   >
-                    Taxa por Entrega (R$)
+                    {editFeeMode === 'taxa_entrega'
+                      ? 'Taxa p/ Entrega Extra (R$)'
+                      : 'Taxa Fixa por Entrega (R$)'}
                   </label>
                   <input
                     id="prof-fee"

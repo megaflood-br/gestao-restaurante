@@ -58,6 +58,12 @@ import {
   LEDGER_TYPE_LABEL,
   ORDER_STATUS_META,
 } from '@/lib/formatters';
+import {
+  getCourierFallbackUnitFee,
+  getCourierTodaySummary,
+  getEffectiveCourierFeeMode,
+  getOrderCourierFee,
+} from '@/lib/courier-payout';
 import { formatDateBRFromYMD } from '@/lib/staff-engine';
 import {
   authFetch,
@@ -1258,14 +1264,22 @@ export function CourierAppPage({
   const courierFirstName = activeCourier
     ? activeCourier.name.trim().split(/\s+/)[0]
     : '';
-  const unitFee = activeCourier
-    ? activeCourier.feePerDelivery ?? state.store.deliveryFee
-    : state.store.deliveryFee;
-  const estimatedTodayFees = activeCourier
-    ? activeCourier.deliveriesToday * unitFee
-    : 0;
+  const activeCourierFeeMode = getEffectiveCourierFeeMode(activeCourier);
+  const unitFee = getCourierFallbackUnitFee(activeCourier, state.store);
+  const todayCourierSummary = useMemo(() => {
+    if (!activeCourier) {
+      return { deliveriesCount: 0, feesTotal: 0 };
+    }
+    return getCourierTodaySummary({
+      courier: activeCourier,
+      orders: state.orders,
+      store: state.store,
+    });
+  }, [activeCourier, state.orders, state.store]);
+  const todayDeliveriesCount = todayCourierSummary.deliveriesCount;
+  const estimatedTodayFees = todayCourierSummary.feesTotal;
   const estimatedTodayTotal = activeCourier
-    ? estimatedTodayFees + (activeCourier.fixedDailyPay ?? 0)
+    ? Number((estimatedTodayFees + (activeCourier.fixedDailyPay ?? 0)).toFixed(2))
     : 0;
   const totalReceivedHistory = useMemo(
     () =>
@@ -1472,6 +1486,12 @@ export function CourierAppPage({
             <span className="font-mono-tabular text-slate-400">
               · {formatTimeBR(order.createdAt)}
             </span>
+            <span className="font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400">
+              · Taxa:{' '}
+              {formatCurrencyBRL(
+                getOrderCourierFee(order, activeCourier, state.store),
+              )}
+            </span>
           </p>
           {order.notes && (
             <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/35 px-2.5 py-1.5 rounded-lg mt-1.5">
@@ -1662,7 +1682,7 @@ export function CourierAppPage({
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight">
               {activeCourier
-                ? `${activeCourier.deliveriesToday} hoje · ${formatCurrencyBRL(estimatedTodayTotal)}`
+                ? `${todayDeliveriesCount} hoje · ${formatCurrencyBRL(estimatedTodayTotal)}`
                 : 'Portal do Motoboy'}
             </p>
           </div>
@@ -2038,7 +2058,8 @@ export function CourierAppPage({
                           {formatCurrencyBRL(estimatedTodayTotal)}
                         </p>
                         <p className="text-[11px] font-mono-tabular text-slate-500 mt-0.5">
-                          {activeCourier.deliveriesToday} entregas
+                          {todayDeliveriesCount}{' '}
+                          {todayDeliveriesCount === 1 ? 'entrega' : 'entregas'}
                         </p>
                       </div>
 
@@ -2062,8 +2083,10 @@ export function CourierAppPage({
                           {activeCourier.pixKey || 'Pix não cadastrado'}
                         </p>
                         <p className="text-[11px] font-mono-tabular text-slate-500 mt-0.5">
-                          {formatCurrencyBRL(unitFee)} / entrega · Diária{' '}
-                          {formatCurrencyBRL(activeCourier.fixedDailyPay ?? 0)}
+                          {activeCourierFeeMode === 'taxa_entrega'
+                            ? 'Taxa real por entrega'
+                            : `${formatCurrencyBRL(unitFee)} / entrega`}{' '}
+                          · Diária {formatCurrencyBRL(activeCourier.fixedDailyPay ?? 0)}
                         </p>
                       </div>
                     </div>

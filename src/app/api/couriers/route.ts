@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import { normalizePhoneDigits, phonesMatch } from '@/lib/crm-engine';
 import { withTenantHandler } from '@/lib/tenant-request';
-import type { Courier, CourierStatus } from '@/types/delivery';
+import type { Courier, CourierFeeMode, CourierStatus } from '@/types/delivery';
 
 async function handleGET() {
   const db = getDeliveryStore();
@@ -18,6 +18,7 @@ async function handlePOST(request: NextRequest) {
       vehicle?: string;
       plate?: string;
       pixKey?: string;
+      feeMode?: CourierFeeMode;
       feePerDelivery?: number;
       fixedDailyPay?: number;
     };
@@ -81,6 +82,9 @@ async function handlePOST(request: NextRequest) {
       );
     }
 
+    const feeMode: CourierFeeMode =
+      body.feeMode === 'valor_fixo' ? 'valor_fixo' : 'taxa_entrega';
+
     const courier: Courier = {
       id: `cour-${Date.now()}`,
       name: body.name.trim(),
@@ -91,6 +95,7 @@ async function handlePOST(request: NextRequest) {
       active: true,
       deliveriesToday: 0,
       pixKey: body.pixKey?.trim() || undefined,
+      feeMode,
       feePerDelivery:
         typeof body.feePerDelivery === 'number' && body.feePerDelivery >= 0
           ? body.feePerDelivery
@@ -123,6 +128,10 @@ async function handlePATCH(request: NextRequest) {
         plate?: string;
         status?: CourierStatus;
         active?: boolean;
+        pixKey?: string;
+        feeMode?: CourierFeeMode;
+        feePerDelivery?: number;
+        fixedDailyPay?: number;
       };
     };
     const db = getDeliveryStore();
@@ -168,6 +177,7 @@ async function handleDELETE(request: NextRequest) {
     db.orders = db.orders.map((order) =>
       order.courierId === id ? { ...order, courierId: undefined } : order,
     );
+    persistDeliveryStore();
 
     return NextResponse.json({ ok: true, couriers: db.couriers });
   } catch {

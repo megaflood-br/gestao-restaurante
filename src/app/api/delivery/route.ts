@@ -8,6 +8,7 @@ import {
 } from '@/lib/server-store';
 import { getRolePolicy, requireAuth } from '@/lib/auth-server';
 import { withTenantHandler } from '@/lib/tenant-request';
+import { ensurePostClosingReviewSchedulerStarted } from '@/lib/review-campaign';
 import {
   ALL_PAYMENT_METHODS,
   VALID_PAYMENT_METHOD_KINDS,
@@ -20,6 +21,7 @@ import type {
 } from '@/types/delivery';
 
 async function handleGET() {
+  ensurePostClosingReviewSchedulerStarted();
   return NextResponse.json(getDeliveryStore());
 }
 
@@ -64,10 +66,15 @@ async function handlePATCH(request: NextRequest) {
       }
     }
 
+    ensurePostClosingReviewSchedulerStarted();
     const db = getDeliveryStore();
 
     if (body.action === 'toggle_store') {
-      db.store.isOpen = !db.store.isOpen;
+      const nextIsOpen = !db.store.isOpen;
+      db.store.isOpen = nextIsOpen;
+      db.store.manualClosedAt = nextIsOpen
+        ? undefined
+        : new Date().toISOString();
       persistDeliveryStore();
       return NextResponse.json({ ok: true, store: db.store });
     }
@@ -273,10 +280,20 @@ async function handlePATCH(request: NextRequest) {
           rawCols === 32 || rawCols === 42 || rawCols === 48 ? rawCols : 48;
       }
 
+      const nextManualClosedAt =
+        typeof body.updates.isOpen === 'boolean'
+          ? body.updates.isOpen
+            ? undefined
+            : db.store.isOpen !== false
+              ? new Date().toISOString()
+              : db.store.manualClosedAt
+          : db.store.manualClosedAt;
+
       db.store = {
         ...db.store,
         ...body.updates,
         ...sanitizedPixUpdates,
+        manualClosedAt: nextManualClosedAt,
         name: nextName,
         evolution: nextEvolution,
       };

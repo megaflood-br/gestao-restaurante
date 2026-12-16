@@ -7,11 +7,13 @@ import {
   type OrderRealtimeEvent,
 } from '@/lib/realtime-bus';
 import { withTenantHandler } from '@/lib/tenant-request';
+import { ensurePostClosingReviewSchedulerStarted } from '@/lib/review-campaign';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 async function handleGET(request: NextRequest) {
+  ensurePostClosingReviewSchedulerStarted();
   const encoder = new TextEncoder();
   let cleanup: (() => void) | null = null;
 

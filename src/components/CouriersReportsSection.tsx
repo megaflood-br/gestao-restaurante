@@ -19,6 +19,10 @@ import {
   ORDER_SOURCE_LABEL,
 } from '@/lib/formatters';
 import { getStorePaymentMethods } from '@/lib/delivery-pricing';
+import {
+  getCourierTodaySummary,
+  getStoreDateKey,
+} from '@/lib/courier-payout';
 import { CourierProfileView } from '@/components/CourierProfileView';
 import { LiveFleetMap } from '@/components/LiveFleetMap';
 import type {
@@ -290,11 +294,52 @@ export function CouriersReportsSection({
   const inRouteCouriersCount = state.couriers.filter(
     (c) => c.active && c.status === 'em_rota',
   ).length;
-  const totalDeliveriesToday = state.couriers.reduce(
-    (sum, c) => sum + c.deliveriesToday,
-    0,
+
+  const storeTodayKey = useMemo(
+    () => getStoreDateKey(new Date(), state.store.timezone),
+    [state.store.timezone],
   );
-  const estimatedFleetFees = totalDeliveriesToday * state.store.deliveryFee;
+
+  const courierTodaySummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      ReturnType<typeof getCourierTodaySummary>
+    >();
+    for (const courier of state.couriers) {
+      map.set(
+        courier.id,
+        getCourierTodaySummary({
+          courier,
+          orders: state.orders,
+          store: state.store,
+          todayKey: storeTodayKey,
+        }),
+      );
+    }
+    return map;
+  }, [state.couriers, state.orders, state.store, storeTodayKey]);
+
+  const totalDeliveriesToday = useMemo(
+    () =>
+      state.couriers.reduce(
+        (sum, c) =>
+          sum + (courierTodaySummaries.get(c.id)?.deliveriesCount ?? 0),
+        0,
+      ),
+    [state.couriers, courierTodaySummaries],
+  );
+  const estimatedFleetFees = useMemo(
+    () =>
+      Number(
+        state.couriers
+          .reduce(
+            (sum, c) => sum + (courierTodaySummaries.get(c.id)?.feesTotal ?? 0),
+            0,
+          )
+          .toFixed(2),
+      ),
+    [state.couriers, courierTodaySummaries],
+  );
 
   const handleCreateCourier = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -898,8 +943,10 @@ export function CouriersReportsSection({
                       o.courierId === courier.id &&
                       (o.status === 'entrega' || o.status === 'pronto'),
                   );
-                  const unitFee = courier.feePerDelivery ?? state.store.deliveryFee;
-                  const feePayout = courier.deliveriesToday * unitFee;
+                  const todaySummary = courierTodaySummaries.get(courier.id);
+                  const courierDeliveriesToday =
+                    todaySummary?.deliveriesCount ?? 0;
+                  const feePayout = todaySummary?.feesTotal ?? 0;
                   const confirmingDelete = confirmDeleteId === courier.id;
 
                   return (
@@ -939,7 +986,9 @@ export function CouriersReportsSection({
                           <div className="text-xs text-right mr-1">
                             <span className="text-slate-500">Hoje: </span>
                             <strong className="font-mono-tabular text-slate-900 dark:text-white">
-                              {courier.deliveriesToday} entregas · {formatCurrencyBRL(feePayout)}
+                              {courierDeliveriesToday}{' '}
+                              {courierDeliveriesToday === 1 ? 'entrega' : 'entregas'}{' '}
+                              · {formatCurrencyBRL(feePayout)}
                             </strong>
                           </div>
                           <a
