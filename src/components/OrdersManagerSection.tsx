@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
+  Calendar,
   Columns3,
   Flame,
   History,
@@ -90,6 +91,34 @@ function playPendingChime(): void {
   }
 }
 
+const DEFAULT_TZ = 'America/Sao_Paulo';
+
+function getDateKeyInTimezone(
+  input: Date | string,
+  timeZone: string = DEFAULT_TZ,
+): string {
+  const date = typeof input === 'string' ? new Date(input) : input;
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const year = parts.find((p) => p.type === 'year')?.value;
+    const month = parts.find((p) => p.type === 'month')?.value;
+    const day = parts.find((p) => p.type === 'day')?.value;
+    if (year && month && day) return `${year}-${month}-${day}`;
+  } catch {
+    // Fallback to local browser timezone below
+  }
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function OrdersManagerSection({
   state,
   preselectedCustomer,
@@ -100,6 +129,13 @@ export function OrdersManagerSection({
   onUpdateOrderPaymentStatus,
   onDeleteOrder,
 }: OrdersManagerSectionProps) {
+  const storeTimezone = state.store.timezone || DEFAULT_TZ;
+  const [todayKey, setTodayKey] = useState<string>(() =>
+    getDateKeyInTimezone(new Date(), storeTimezone),
+  );
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() =>
+    getDateKeyInTimezone(new Date(), storeTimezone),
+  );
   const [viewMode, setViewMode] = useState<'kanban' | 'lista'>('kanban');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'todos' | OrderStatus>('todos');
@@ -113,7 +149,33 @@ export function OrdersManagerSection({
     null,
   );
 
-  const pendingCount = state.orders.filter((o) => o.status === 'pendente').length;
+  // Keep "Hoje" synced automatically if the panel stays open past midnight
+  useEffect(() => {
+    const syncToday = () => {
+      const nextToday = getDateKeyInTimezone(new Date(), storeTimezone);
+      setTodayKey((prevToday) => {
+        if (nextToday !== prevToday) {
+          setSelectedDateKey((curSelected) =>
+            curSelected === prevToday ? nextToday : curSelected,
+          );
+        }
+        return nextToday;
+      });
+    };
+    syncToday();
+    const timer = setInterval(syncToday, 60_000);
+    return () => clearInterval(timer);
+  }, [storeTimezone]);
+
+  const isViewingToday = selectedDateKey === todayKey;
+
+  const dayOrders = useMemo(() => {
+    return state.orders.filter(
+      (order) => getDateKeyInTimezone(order.createdAt, storeTimezone) === selectedDateKey,
+    );
+  }, [state.orders, selectedDateKey, storeTimezone]);
+
+  const pendingCount = dayOrders.filter((o) => o.status === 'pendente').length;
   const prevPendingRef = useRef(pendingCount);
 
   useEffect(() => {
@@ -132,7 +194,7 @@ export function OrdersManagerSection({
 
   const filteredOrders = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return state.orders
+    return dayOrders
       .filter((order) => {
         if (viewMode === 'lista' && statusFilter !== 'todos' && order.status !== statusFilter) {
           return false;
@@ -159,18 +221,18 @@ export function OrdersManagerSection({
         if (aPrio !== bPrio) return bPrio - aPrio;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [state.orders, viewMode, statusFilter, search]);
+  }, [dayOrders, viewMode, statusFilter, search]);
 
   const activeSelectedOrder = useMemo(() => {
     if (!selectedOrder) return null;
     return state.orders.find((o) => o.id === selectedOrder.id) ?? selectedOrder;
   }, [selectedOrder, state.orders]);
 
-  const inPrepCount = state.orders.filter((o) => o.status === 'preparo').length;
-  const inTransitCount = state.orders.filter(
+  const inPrepCount = dayOrders.filter((o) => o.status === 'preparo').length;
+  const inTransitCount = dayOrders.filter(
     (o) => o.status === 'pronto' || o.status === 'entrega',
   ).length;
-  const revenueToday = state.orders
+  const revenueToday = dayOrders
     .filter((o) => o.status !== 'cancelado')
     .reduce((sum, o) => sum + o.total, 0);
 
@@ -307,7 +369,9 @@ export function OrdersManagerSection({
           </p>
         </div>
         <div className="p-4 sm:p-5">
-          <p className="text-xs text-slate-500 dark:text-slate-400">Faturamento do Turno</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {isViewingToday ? 'Faturamento do Turno (Hoje)' : 'Faturamento do Dia'}
+          </p>
           <p className="mt-1 text-2xl font-bold font-mono-tabular text-emerald-700 dark:text-emerald-400">
             {formatCurrencyBRL(revenueToday)}
           </p>
@@ -332,6 +396,29 @@ export function OrdersManagerSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+            <Calendar className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
+            <input
+              type="date"
+              value={selectedDateKey}
+              max={todayKey}
+              onChange={(e) => {
+                if (e.target.value) setSelectedDateKey(e.target.value);
+              }}
+              aria-label="Filtrar pedidos por data"
+              className="text-xs font-medium text-slate-700 dark:text-slate-200 bg-transparent outline-none font-mono-tabular"
+            />
+            {!isViewingToday && (
+              <button
+                type="button"
+                onClick={() => setSelectedDateKey(todayKey)}
+                className="ml-1 px-2 py-0.5 text-[11px] font-semibold text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 dark:hover:bg-brand-900/60 rounded transition-colors whitespace-nowrap"
+              >
+                Hoje
+              </button>
+            )}
+          </div>
+
           {viewMode === 'lista' && (
             <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
               {(
