@@ -4,15 +4,26 @@ import {
   persistDeliveryStore,
   syncStoreNameInTemplates,
 } from '@/lib/server-store';
-import { withTenantRequest } from '@/lib/tenant-request';
+import {
+  DEFAULT_TENANT_SLUG,
+  normalizeTenantSlug,
+  runWithTenant,
+  TENANT_HEADER_NAME,
+} from '@/lib/tenant-context';
+import { resolveTenantSlugFromRequest } from '@/lib/tenant-request';
+import { findTenantByHost, getSaasStore } from '@/lib/saas-store';
 import {
   calculateHumanTypingDelayMs,
   getEvolutionEnvConfig,
+  isPhoneOptedOut,
+  isSystemOutboundMessage,
   recordWebhookTelemetry,
   sendEvolutionImage,
+  sendEvolutionPresence,
   sendEvolutionText,
 } from '@/lib/evolution-client';
 import {
+  clearWhatsappBotOrderDraft,
   generateBrendiBotReply,
   resolvePublicOriginFromHeaders,
 } from '@/lib/whatsapp-bot';
@@ -321,21 +332,75 @@ export async function GET() {
   });
 }
 
+function resolveTenantSlugForWebhook(
+  request: NextRequest,
+  body: EvolutionWebhookPayload,
+): string {
+  // 1. Honor explicit tenant routing from header, query string (?tenant=slug), or custom domain
+  const explicitHeader = request.headers.get(TENANT_HEADER_NAME)?.trim();
+  const explicitQuery = request.nextUrl?.searchParams?.get('tenant')?.trim();
+  const host =
+    request.headers.get('x-forwarded-host') || request.headers.get('host');
+  const hostMatch = findTenantByHost(host);
+  if (explicitHeader || explicitQuery || hostMatch) {
+    return resolveTenantSlugFromRequest(request);
+  }
+
+  // 2. Match Evolution `body.instance` against every tenant's configured instanceName or slug
+  const rawInstance = body.instance?.trim();
+  if (rawInstance) {
+    const targetLower = rawInstance.toLowerCase();
+    const targetNormalized = normalizeTenantSlug(rawInstance);
+    const candidateSlugs = Array.from(
+      new Set<string>([
+        DEFAULT_TENANT_SLUG,
+        ...getSaasStore().tenants.map((t) => normalizeTenantSlug(t.slug)),
+      ]),
+    );
+
+    for (const slug of candidateSlugs) {
+      const store = getDeliveryStore(slug);
+      const instName = store.store.evolution.instanceName?.trim().toLowerCase();
+      if (instName && instName === targetLower) {
+        return slug;
+      }
+    }
+
+    const slugMatch = candidateSlugs.find((slug) => slug === targetNormalized);
+    if (slugMatch) {
+      return slugMatch;
+    }
+  }
+
+  return resolveTenantSlugFromRequest(request);
+}
+
 export async function handleEvolutionWebhookPost(
   request: NextRequest,
   forcedEvent?: string,
 ) {
-  return withTenantRequest(request, async () =>
-    handleEvolutionWebhookPostInner(request, forcedEvent),
+  let body: EvolutionWebhookPayload;
+  try {
+    body = (await request.json()) as EvolutionWebhookPayload;
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: 'Payload JSON inválido no webhook da Evolution API.' },
+      { status: 400 },
+    );
+  }
+
+  const tenantSlug = resolveTenantSlugForWebhook(request, body);
+  return runWithTenant(tenantSlug, () =>
+    handleEvolutionWebhookPostInner(request, body, forcedEvent),
   );
 }
 
 async function handleEvolutionWebhookPostInner(
   request: NextRequest,
+  body: EvolutionWebhookPayload,
   forcedEvent?: string,
 ) {
   try {
-    const body = (await request.json()) as EvolutionWebhookPayload;
     const db = getDeliveryStore();
     const env = getEvolutionEnvConfig();
     const now = new Date().toISOString();
@@ -463,16 +528,84 @@ async function handleEvolutionWebhookPostInner(
     const isFromMe = msgItem?.key?.fromMe === true;
     if (isFromMe) {
       if (!body.simulated) {
+        const contact = resolveSenderContact(body, msgItem);
+        const targetInstance =
+          body.instance?.trim() || db.store.evolution.instanceName;
+        const messageId = msgItem?.key?.id;
+        const humanText = (
+          extractMessageText(msgItem?.message) ||
+          msgItem?.text?.trim() ||
+          msgItem?.body?.trim() ||
+          msgItem?.content?.trim() ||
+          ''
+        ).slice(0, 2000);
+
+        const isSystemEcho =
+          !contact.cleanPhone ||
+          isSystemOutboundMessage({
+            instanceName: targetInstance,
+            phone: contact.cleanPhone,
+            text: humanText,
+            messageId,
+          });
+
+        if (
+          !contact.isGroup &&
+          contact.cleanPhone &&
+          humanText &&
+          !isSystemEcho &&
+          !isDuplicateMessageId(messageId)
+        ) {
+          const crmForHuman = findCustomerByPhone(
+            db.customers,
+            contact.cleanPhone,
+          );
+          const humanLog = {
+            id: `wlog-human-${Date.now()}`,
+            direction: 'outbound' as const,
+            phone: contact.cleanPhone,
+            customerName: crmForHuman?.name || 'Cliente WhatsApp',
+            message: humanText,
+            event: 'HUMAN_PHONE_REPLY',
+            status: 'enviada' as const,
+            engine: 'template' as const,
+            timestamp: now,
+          };
+          db.whatsappLogs = [humanLog, ...db.whatsappLogs];
+          clearWhatsappBotOrderDraft(contact.cleanPhone);
+          persistDeliveryStore();
+          broadcastOrderEvent({
+            id: `evt-wa-human-${Date.now()}`,
+            type: 'whatsapp:message',
+            timestamp: now,
+            whatsappLogs: [humanLog],
+          });
+          recordWebhookTelemetry({
+            event: eventName || 'MESSAGES_UPSERT',
+            phone: contact.cleanPhone,
+            fromMe: true,
+            outcome: 'recorded_human_phone_reply',
+            detail: humanText.slice(0, 80),
+          });
+          return NextResponse.json({
+            ok: true,
+            recordedHumanPhoneReply: true,
+            log: humanLog,
+          });
+        }
+
         const jid = msgItem?.key?.remoteJid || '';
-        const phoneDigits = jid
-          ? jid.replace(/[:@].*/, '').replace(/\D/g, '')
-          : undefined;
+        const phoneDigits =
+          contact.cleanPhone ||
+          (jid ? jid.replace(/[:@].*/, '').replace(/\D/g, '') : undefined);
         recordWebhookTelemetry({
           event: eventName || 'MESSAGES_UPSERT',
           phone: phoneDigits,
           fromMe: true,
-          outcome: 'ignored_from_me',
-          detail: 'Mensagem enviada pelo próprio número conectado (use outro celular para testar).',
+          outcome: isSystemEcho ? 'ignored_system_echo' : 'ignored_from_me',
+          detail: isSystemEcho
+            ? 'Eco de mensagem enviada pelo próprio sistema.'
+            : 'Mensagem enviada pelo próprio número conectado (use outro celular para testar).',
         });
         logWebhookDebug({
           event: eventName || 'MESSAGES_UPSERT',
@@ -481,7 +614,7 @@ async function handleEvolutionWebhookPostInner(
           remoteJid: jid,
           remoteJidAlt: msgItem?.key?.remoteJidAlt,
           phone: phoneDigits,
-          outcome: 'ignored_from_me',
+          outcome: isSystemEcho ? 'ignored_system_echo' : 'ignored_from_me',
         });
       }
       return NextResponse.json({ ok: true, ignored: 'fromMe' });
@@ -614,6 +747,49 @@ async function handleEvolutionWebhookPostInner(
       });
     }
 
+    const targetInstance =
+      body.instance?.trim() || db.store.evolution.instanceName;
+    const presenceTarget = replyTarget || cleanPhone;
+    const isContactPaused =
+      Boolean(crmCustomer?.aiDisabled) ||
+      (cleanPhone.length >= 8 &&
+        (db.store.evolution.humanHandoffPhones ?? []).some((p) =>
+          p.replace(/\D/g, '').endsWith(cleanPhone.slice(-8)),
+        ));
+    const shouldShowEarlyTyping =
+      !body.simulated &&
+      env.isConfigured &&
+      db.store.evolution.typingPresenceEnabled !== false &&
+      !isContactPaused &&
+      !isPhoneOptedOut(db.store.evolution, cleanPhone);
+
+    // Emit "digitando..." IMMEDIATELY while the AI is thinking (and refresh periodically for tool calls)
+    let typingStartedAt: number | undefined;
+    let presenceRefreshTimer: ReturnType<typeof setInterval> | undefined;
+    if (shouldShowEarlyTyping) {
+      typingStartedAt = Date.now();
+      void sendEvolutionPresence(
+        targetInstance,
+        presenceTarget,
+        'composing',
+        10_000,
+      ).catch(() => {});
+      let refreshTicks = 0;
+      presenceRefreshTimer = setInterval(() => {
+        refreshTicks += 1;
+        if (refreshTicks > 5) {
+          if (presenceRefreshTimer) clearInterval(presenceRefreshTimer);
+          return;
+        }
+        void sendEvolutionPresence(
+          targetInstance,
+          presenceTarget,
+          'composing',
+          8_000,
+        ).catch(() => {});
+      }, 4_500);
+    }
+
     const requestOrigin = resolvePublicOriginFromHeaders(request.headers);
     let botRes: Awaited<ReturnType<typeof generateBrendiBotReply>>;
     try {
@@ -625,6 +801,15 @@ async function handleEvolutionWebhookPostInner(
         requestOrigin,
       });
     } catch (err) {
+      if (presenceRefreshTimer) clearInterval(presenceRefreshTimer);
+      if (shouldShowEarlyTyping) {
+        void sendEvolutionPresence(
+          targetInstance,
+          presenceTarget,
+          'paused',
+          1000,
+        ).catch(() => {});
+      }
       const errMsg =
         err instanceof Error ? err.message : 'Erro interno ao gerar resposta IA';
       if (!body.simulated) {
@@ -642,9 +827,21 @@ async function handleEvolutionWebhookPostInner(
         autoReplied: false,
         sendError: errMsg,
       });
+    } finally {
+      if (presenceRefreshTimer) {
+        clearInterval(presenceRefreshTimer);
+      }
     }
 
     if (botRes.pausedForHuman) {
+      if (shouldShowEarlyTyping) {
+        void sendEvolutionPresence(
+          targetInstance,
+          presenceTarget,
+          'paused',
+          1000,
+        ).catch(() => {});
+      }
       if (!body.simulated) {
         recordWebhookTelemetry({
           event: eventName || 'MESSAGES_UPSERT',
@@ -671,17 +868,16 @@ async function handleEvolutionWebhookPostInner(
     let sendError: string | undefined;
     let sentAsImage = Boolean(botRes.mediaImage);
     if (!body.simulated && env.isConfigured) {
-      const targetInstance =
-        body.instance?.trim() || db.store.evolution.instanceName;
       if (botRes.mediaImage) {
         const imgRes = await sendEvolutionImage(
           targetInstance,
-          replyTarget || cleanPhone,
+          presenceTarget,
           botRes.mediaImage.media,
           botRes.mediaImage.caption,
           {
             fileName: botRes.mediaImage.fileName,
             delayMs: typingDelayMs,
+            alreadyTypingSinceMs: typingStartedAt,
           },
         );
         if (imgRes.ok) {
@@ -691,9 +887,9 @@ async function handleEvolutionWebhookPostInner(
           sentAsImage = false;
           const fallbackRes = await sendEvolutionText(
             targetInstance,
-            replyTarget || cleanPhone,
+            presenceTarget,
             botRes.mediaImage.fallbackText,
-            { delayMs: 600 },
+            { delayMs: 600, alreadyTypingSinceMs: typingStartedAt },
           );
           outboundStatus = fallbackRes.ok ? 'enviada' : 'erro';
           if (!fallbackRes.ok) {
@@ -703,11 +899,12 @@ async function handleEvolutionWebhookPostInner(
       } else {
         const sendRes = await sendEvolutionText(
           targetInstance,
-          replyTarget || cleanPhone,
+          presenceTarget,
           botRes.reply,
           {
             delayMs: typingDelayMs,
             bypassOptOut: Boolean(botRes.optOutTriggered),
+            alreadyTypingSinceMs: typingStartedAt,
           },
         );
         outboundStatus = sendRes.ok ? 'enviada' : 'erro';

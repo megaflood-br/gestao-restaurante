@@ -254,6 +254,7 @@ export function WhatsappEvolutionSection({
           (l) =>
             l.status === 'simulada' &&
             l.event !== 'MANUAL_SEND_TEXT' &&
+            l.event !== 'HUMAN_PHONE_REPLY' &&
             l.event !== 'RECOVERY_MESSAGE' &&
             l.event !== 'LOYALTY_REWARD_OFFER',
         );
@@ -1362,7 +1363,9 @@ export function WhatsappEvolutionSection({
                         formatPhoneBR(selectedPhone)
                       : item.event === 'MANUAL_SEND_TEXT'
                         ? 'Atendente (Você)'
-                        : item.event === 'RECOVERY_MESSAGE'
+                        : item.event === 'HUMAN_PHONE_REPLY'
+                          ? 'Atendente (WhatsApp)'
+                          : item.event === 'RECOVERY_MESSAGE'
                           ? 'Recuperação de Venda'
                           : item.event === 'POST_CLOSING_REVIEW'
                             ? 'Avaliação Pós-Fechamento'

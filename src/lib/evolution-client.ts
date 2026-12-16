@@ -27,9 +27,117 @@ export interface WebhookTelemetry {
   recentEvents: WebhookTelemetryEvent[];
 }
 
+type EvolutionPresenceVariant = 'flat' | 'options' | 'jid_flat' | 'jid_options';
+
+interface SystemOutboundFingerprint {
+  key: string;
+  at: number;
+}
+
 declare global {
   var __evolutionLastDispatchAt: Record<string, number> | undefined;
   var __evolutionWebhookTelemetry: WebhookTelemetry | undefined;
+  var __evolutionPresenceVariant: EvolutionPresenceVariant | undefined;
+  var __evolutionSystemOutboundIds: Map<string, number> | undefined;
+  var __evolutionSystemOutboundFingerprints: SystemOutboundFingerprint[] | undefined;
+}
+
+function normalizeOutboundFingerprint(
+  instanceName: string,
+  phone: string,
+  text: string,
+): string {
+  const inst = instanceName.trim().toLowerCase();
+  const digits = phone.replace(/[:@].*/, '').replace(/\D/g, '');
+  const tail = digits.length >= 8 ? digits.slice(-8) : digits;
+  const snippet = text.trim().replace(/\s+/g, ' ').slice(0, 120).toLowerCase();
+  return `${inst}|${tail}|${snippet}`;
+}
+
+export function rememberSystemOutboundMessage(params: {
+  instanceName: string;
+  phone: string;
+  text?: string;
+  messageId?: string;
+}): void {
+  const now = Date.now();
+  const ttlMs = 120_000;
+
+  if (params.messageId?.trim()) {
+    if (!globalThis.__evolutionSystemOutboundIds) {
+      globalThis.__evolutionSystemOutboundIds = new Map();
+    }
+    const idMap = globalThis.__evolutionSystemOutboundIds;
+    idMap.set(params.messageId.trim(), now);
+    if (idMap.size > 400) {
+      for (const [k, ts] of idMap.entries()) {
+        if (now - ts > ttlMs || idMap.size > 300) {
+          idMap.delete(k);
+        }
+      }
+    }
+  }
+
+  if (params.text?.trim()) {
+    if (!globalThis.__evolutionSystemOutboundFingerprints) {
+      globalThis.__evolutionSystemOutboundFingerprints = [];
+    }
+    const list = globalThis.__evolutionSystemOutboundFingerprints;
+    const key = normalizeOutboundFingerprint(
+      params.instanceName,
+      params.phone,
+      params.text,
+    );
+    list.push({ key, at: now });
+    // Prune expired / excess entries
+    const cutoff = now - ttlMs;
+    while (list.length > 0 && (list[0].at < cutoff || list.length > 300)) {
+      list.shift();
+    }
+  }
+}
+
+export function isSystemOutboundMessage(params: {
+  instanceName: string;
+  phone: string;
+  text?: string;
+  messageId?: string;
+}): boolean {
+  const now = Date.now();
+  const ttlMs = 120_000;
+
+  if (params.messageId?.trim() && globalThis.__evolutionSystemOutboundIds) {
+    const ts = globalThis.__evolutionSystemOutboundIds.get(
+      params.messageId.trim(),
+    );
+    if (typeof ts === 'number' && now - ts <= ttlMs) {
+      return true;
+    }
+  }
+
+  if (params.text?.trim() && globalThis.__evolutionSystemOutboundFingerprints) {
+    const key = normalizeOutboundFingerprint(
+      params.instanceName,
+      params.phone,
+      params.text,
+    );
+    const match = globalThis.__evolutionSystemOutboundFingerprints.find(
+      (entry) => entry.key === key && now - entry.at <= ttlMs,
+    );
+    if (match) return true;
+  }
+
+  return false;
+}
+
+function extractSentMessageId(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const obj = data as {
+    key?: { id?: string };
+    message?: { key?: { id?: string } };
+    id?: string;
+  };
+  return obj.key?.id || obj.message?.key?.id || (typeof obj.id === 'string' ? obj.id : undefined);
 }
 
 export function getWebhookTelemetry(): WebhookTelemetry {
@@ -381,7 +489,8 @@ export async function setEvolutionWebhook(
 
 /**
  * Sends WhatsApp typing/recording presence indicator via Evolution API v2
- * (/chat/sendPresence/{instanceName}) before message dispatch.
+ * (/chat/sendPresence/{instanceName}), automatically adapting to the Evolution
+ * minor version's accepted payload schema (`flat`, `options`, or explicit JID).
  */
 export async function sendEvolutionPresence(
   instanceName: string,
@@ -394,17 +503,72 @@ export async function sendEvolutionPresence(
     return { ok: false, error: 'Número inválido para presença.' };
   }
 
-  return evolutionRequest(
-    `/chat/sendPresence/${encodeURIComponent(instanceName)}`,
-    {
+  const safeDelay = Math.max(500, Math.min(25_000, Math.round(delayMs)));
+  const jidNumber = formattedNumber.includes('@')
+    ? formattedNumber
+    : `${formattedNumber}@s.whatsapp.net`;
+  const path = `/chat/sendPresence/${encodeURIComponent(instanceName)}`;
+
+  const payloadByVariant = (variant: EvolutionPresenceVariant) => {
+    switch (variant) {
+      case 'flat':
+        return { number: formattedNumber, delay: safeDelay, presence };
+      case 'options':
+        return {
+          number: formattedNumber,
+          options: { delay: safeDelay, presence },
+        };
+      case 'jid_flat':
+        return { number: jidNumber, delay: safeDelay, presence };
+      case 'jid_options':
+        return {
+          number: jidNumber,
+          options: { delay: safeDelay, presence },
+        };
+    }
+  };
+
+  const allVariants: EvolutionPresenceVariant[] = [
+    'flat',
+    'options',
+    'jid_flat',
+    'jid_options',
+  ];
+  const preferred = globalThis.__evolutionPresenceVariant;
+  const order: EvolutionPresenceVariant[] = preferred
+    ? [preferred, ...allVariants.filter((v) => v !== preferred)]
+    : allVariants;
+
+  let lastRes: { ok: boolean; data?: unknown; error?: string; status?: number } =
+    { ok: false, error: 'Falha ao enviar presença.' };
+
+  for (const variant of order) {
+    const res = await evolutionRequest(path, {
       method: 'POST',
-      body: {
-        number: formattedNumber,
-        delay: delayMs,
-        presence,
-      },
-    },
+      timeoutMs: 4500,
+      body: payloadByVariant(variant),
+    });
+    if (res.ok) {
+      globalThis.__evolutionPresenceVariant = variant;
+      return res;
+    }
+    lastRes = res;
+    // Only retry alternate schema formats on validation/client errors (400/422)
+    if (res.status && res.status !== 400 && res.status !== 422) {
+      break;
+    }
+  }
+
+  console.warn(
+    '[evolution-presence] failed:',
+    JSON.stringify({
+      instanceName,
+      presence,
+      status: lastRes.status,
+      error: lastRes.error,
+    }),
   );
+  return lastRes;
 }
 
 /**
@@ -412,6 +576,7 @@ export async function sendEvolutionPresence(
  * 1) Checks opt-out list
  * 2) Enforces randomized anti-burst pacing per instance
  * 3) Emits 'composing' presence ("digitando...") and waits human typing duration
+ *    (reusing elapsed thinking time when `alreadyTypingSinceMs` is provided)
  * 4) Sends root-level v2 sendText payload with delay and linkPreview control
  */
 export async function sendEvolutionText(
@@ -421,6 +586,7 @@ export async function sendEvolutionText(
   options?: {
     delayMs?: number;
     bypassOptOut?: boolean;
+    alreadyTypingSinceMs?: number;
   },
 ): Promise<{
   ok: boolean;
@@ -448,15 +614,33 @@ export async function sendEvolutionText(
 
   await enforceAntiBanPacing(instanceName, pacingMs);
 
-  if (evo.typingPresenceEnabled !== false) {
+  let effectiveRemainingMs = typingDelayMs;
+  if (typeof options?.alreadyTypingSinceMs === 'number') {
+    const elapsedMs = Math.max(0, Date.now() - options.alreadyTypingSinceMs);
+    effectiveRemainingMs = Math.max(450, typingDelayMs - elapsedMs);
+  }
+
+  if (evo.typingPresenceEnabled !== false && effectiveRemainingMs > 0) {
     await sendEvolutionPresence(
       instanceName,
       formattedNumber,
       'composing',
-      typingDelayMs,
+      effectiveRemainingMs,
     ).catch(() => {});
-    await sleep(typingDelayMs);
+    await sleep(effectiveRemainingMs);
   }
+
+  // Record fingerprint BEFORE sending so rapid fromMe webhook echoes are never misread as human phone replies
+  rememberSystemOutboundMessage({
+    instanceName,
+    phone: formattedNumber,
+    text,
+  });
+
+  const payloadDelay =
+    evo.typingPresenceEnabled !== false
+      ? Math.min(1200, Math.max(400, Math.round(effectiveRemainingMs * 0.35)))
+      : 0;
 
   const res = await evolutionRequest(
     `/message/sendText/${encodeURIComponent(instanceName)}`,
@@ -465,11 +649,21 @@ export async function sendEvolutionText(
       body: {
         number: formattedNumber,
         text,
-        delay: Math.min(1200, Math.round(typingDelayMs * 0.25)),
+        delay: payloadDelay,
         linkPreview: !(evo.disableLinkPreview !== false),
       },
     },
   );
+
+  const sentId = extractSentMessageId(res.data);
+  if (sentId) {
+    rememberSystemOutboundMessage({
+      instanceName,
+      phone: formattedNumber,
+      text,
+      messageId: sentId,
+    });
+  }
 
   return {
     ...res,
@@ -537,6 +731,7 @@ export async function sendEvolutionImage(
     fileName?: string;
     delayMs?: number;
     bypassOptOut?: boolean;
+    alreadyTypingSinceMs?: number;
   },
 ): Promise<{
   ok: boolean;
@@ -590,15 +785,32 @@ export async function sendEvolutionImage(
 
   await enforceAntiBanPacing(instanceName, pacingMs);
 
-  if (evo.typingPresenceEnabled !== false) {
+  let effectiveRemainingMs = typingDelayMs;
+  if (typeof options?.alreadyTypingSinceMs === 'number') {
+    const elapsedMs = Math.max(0, Date.now() - options.alreadyTypingSinceMs);
+    effectiveRemainingMs = Math.max(400, typingDelayMs - elapsedMs);
+  }
+
+  if (evo.typingPresenceEnabled !== false && effectiveRemainingMs > 0) {
     await sendEvolutionPresence(
       instanceName,
       formattedNumber,
       'composing',
-      typingDelayMs,
+      effectiveRemainingMs,
     ).catch(() => {});
-    await sleep(typingDelayMs);
+    await sleep(effectiveRemainingMs);
   }
+
+  rememberSystemOutboundMessage({
+    instanceName,
+    phone: formattedNumber,
+    text: caption.trim(),
+  });
+
+  const payloadDelay =
+    evo.typingPresenceEnabled !== false
+      ? Math.min(1200, Math.max(400, Math.round(effectiveRemainingMs * 0.35)))
+      : 0;
 
   const res = await evolutionRequest(
     `/message/sendMedia/${encodeURIComponent(instanceName)}`,
@@ -612,10 +824,20 @@ export async function sendEvolutionImage(
         caption: caption.trim(),
         media: mediaPayload,
         fileName,
-        delay: Math.min(1200, Math.round(typingDelayMs * 0.25)),
+        delay: payloadDelay,
       },
     },
   );
+
+  const sentId = extractSentMessageId(res.data);
+  if (sentId) {
+    rememberSystemOutboundMessage({
+      instanceName,
+      phone: formattedNumber,
+      text: caption.trim(),
+      messageId: sentId,
+    });
+  }
 
   return {
     ...res,

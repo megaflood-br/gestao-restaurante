@@ -101,6 +101,14 @@ function getCanonicalPhoneMemoryKey(phone: string): string {
   return `${getCurrentTenantSlug()}:${tail}`;
 }
 
+export function clearWhatsappBotOrderDraft(phone: string): void {
+  const memKey = getCanonicalPhoneMemoryKey(phone);
+  const drafts = getOrderDrafts();
+  if (drafts[memKey]) {
+    delete drafts[memKey];
+  }
+}
+
 const CONVERSATION_HYDRATION_WINDOW_MS = 8 * 60 * 60 * 1000; // 8 hours
 const SYSTEM_STATUS_LOG_EVENTS = new Set([
   'ORDER_CREATED',
@@ -113,6 +121,10 @@ const SYSTEM_STATUS_LOG_EVENTS = new Set([
   'POST_CLOSING_REVIEW',
   'LOYALTY_REWARD_OFFER',
 ]);
+const HUMAN_ATTENDANT_LOG_EVENTS = new Set([
+  'MANUAL_SEND_TEXT',
+  'HUMAN_PHONE_REPLY',
+]);
 
 function hydrateConversationHistoryFromLogs(
   state: DeliveryStoreState,
@@ -124,6 +136,7 @@ function hydrateConversationHistoryFromLogs(
     .filter((log) => {
       if (!phonesMatch(log.phone, phone)) return false;
       if (SYSTEM_STATUS_LOG_EVENTS.has(log.event)) return false;
+      if (log.status === 'erro') return false;
       const ts = new Date(log.timestamp).getTime();
       return Number.isFinite(ts) && ts >= cutoff;
     })
@@ -146,11 +159,17 @@ function hydrateConversationHistoryFromLogs(
     }
   }
 
-  return matching.slice(-20).map((log) => ({
-    role: log.direction === 'inbound' ? 'user' : 'assistant',
-    content: log.message,
-    at: log.timestamp,
-  }));
+  return matching.slice(-26).map((log) => {
+    const isHumanAttendant =
+      log.direction === 'outbound' && HUMAN_ATTENDANT_LOG_EVENTS.has(log.event);
+    return {
+      role: log.direction === 'inbound' ? 'user' : 'assistant',
+      content: isHumanAttendant
+        ? `[Mensagem enviada por um atendente humano da loja]: ${log.message}`
+        : log.message,
+      at: log.timestamp,
+    };
+  });
 }
 
 export function getOpenAiRuntimeConfig(): {
@@ -1197,10 +1216,11 @@ function buildStoreContextPrompt(
     `11. ESTADO DESTA CONVERSA: ${
       isFirstContact
         ? 'ESTA É A PRIMEIRA MENSAGEM DESTE CLIENTE NESTE ATENDIMENTO (você ainda NÃO cumprimentou este cliente nesta conversa).'
-        : 'CONVERSA EM ANDAMENTO (você já cumprimentou este cliente anteriormente neste atendimento — não repita avisos de primeiro contato).'
+        : 'CONVERSA EM ANDAMENTO (você já cumprimentou ou atendeu este cliente anteriormente neste atendimento — não repita saudação nem avisos de primeiro contato).'
     }`,
+    `12. CONTINUIDADE APÓS ATENDIMENTO HUMANO: Se no histórico aparecerem mensagens marcadas com "[Mensagem enviada por um atendente humano da loja]:", significa que um atendente humano da equipe conversou com o cliente recentemente e depois devolveu o atendimento para você. Leia TODAS essas mensagens e as respostas do cliente com atenção máxima, respeite tudo o que o humano já combinou, confirmou ou respondeu (itens, tamanhos, alterações, endereço, frete, pagamento ou combinados especiais) e continue exatamente de onde pararam — NUNCA recomece o pedido do zero nem pergunte de novo algo já definido com o atendente humano!`,
     evo.customInstructions
-      ? `12. INSTRUÇÕES OBRIGATÓRIAS DA LOJA (siga rigorosamente inclusive na saudação): ${evo.customInstructions}`
+      ? `13. INSTRUÇÕES OBRIGATÓRIAS DA LOJA (siga rigorosamente inclusive na saudação): ${evo.customInstructions}`
       : ``,
     ``,
     `Dados atuais da loja (hoje é ${todayLabel}):`,
@@ -2558,24 +2578,29 @@ export async function generateBrendiBotReply(params: {
   const crmCustomer = findCustomerByPhone(state.customers, phone);
   const resolvedCustomerName = crmCustomer?.name || customerName;
 
-  // Anti-Ban Opt-Out compliance: immediately honor STOP/PARAR requests
-  const optOutKeywords = [
-    'parar',
-    'sair',
-    'stop',
-    'descadastrar',
+  // Anti-Ban Opt-Out compliance: immediately honor explicit STOP/PARAR requests
+  // Single-word triggers require an exact match (ignoring punctuation) so ordinary words
+  // like "preparar", "separar", "comparar" or "sair para trabalhar" never cause false opt-outs.
+  const normalizedOptOutText = normalizedMsg
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const exactOptOutKeywords = ['parar', 'sair', 'stop', 'descadastrar'];
+  const phraseOptOutKeywords = [
     'cancelar mensagens',
-    'não quero receber',
     'nao quero receber',
     'pare de mandar',
+    'parar de receber',
+    'nao mande mais',
+    'nao mandar mais',
+    'remover meu numero',
   ];
   const isOptOutRequest =
     evo.optOutEnabled !== false &&
-    optOutKeywords.some(
-      (kw) =>
-        normalizedMsg === kw ||
-        (kw.length > 4 && normalizedMsg.includes(kw)),
-    );
+    (exactOptOutKeywords.includes(normalizedOptOutText) ||
+      phraseOptOutKeywords.some((kw) => normalizedOptOutText.includes(kw)));
 
   if (isOptOutRequest) {
     const currentOptOut = evo.optOutPhones ?? [];
@@ -2627,25 +2652,27 @@ export async function generateBrendiBotReply(params: {
 
   const memory = getSessionMemory();
   const memKey = getCanonicalPhoneMemoryKey(phone);
-  let history = memory[memKey] ?? [];
-  if (history.length === 0) {
-    history = hydrateConversationHistoryFromLogs(state, phone, userMessage);
-    if (history.length > 0) {
-      memory[memKey] = history;
-    }
+  // Always hydrate from persisted whatsappLogs when available so messages sent by human
+  // attendants (via panel OR directly on WhatsApp phone) and customer replies during handoff
+  // are ALWAYS visible to the AI without stale in-memory cache gaps.
+  const hydratedFromLogs = hydrateConversationHistoryFromLogs(
+    state,
+    phone,
+    userMessage,
+  );
+  let history =
+    hydratedFromLogs.length > 0 ? hydratedFromLogs : (memory[memKey] ?? []);
+  if (hydratedFromLogs.length > 0) {
+    memory[memKey] = hydratedFromLogs;
   }
 
   const FIRST_CONTACT_WINDOW_MS = 12 * 60 * 60 * 1000; // 12h
-  const lastAssistantTurn = [...history]
-    .reverse()
-    .find((m) => m.role === 'assistant');
-  const lastAssistantMs = lastAssistantTurn?.at
-    ? new Date(lastAssistantTurn.at).getTime()
-    : 0;
+  const lastTurn = history.length > 0 ? history[history.length - 1] : undefined;
+  const lastTurnMs = lastTurn?.at ? new Date(lastTurn.at).getTime() : 0;
   const isFirstContact =
-    !lastAssistantTurn ||
-    !Number.isFinite(lastAssistantMs) ||
-    Date.now() - lastAssistantMs > FIRST_CONTACT_WINDOW_MS;
+    !lastTurn ||
+    !Number.isFinite(lastTurnMs) ||
+    Date.now() - lastTurnMs > FIRST_CONTACT_WINDOW_MS;
 
   const firstContactNotice =
     isFirstContact &&
@@ -2711,7 +2738,7 @@ export async function generateBrendiBotReply(params: {
   );
   const recentTurns = isFirstContact
     ? []
-    : history.slice(-18).map((m) => ({
+    : history.slice(-24).map((m) => ({
         role: m.role,
         content: m.content,
       }));
@@ -2872,6 +2899,7 @@ export async function generateBrendiBotReply(params: {
           messages: messagesPayload,
           tools: tools.length > 0 ? tools : undefined,
         }),
+        signal: AbortSignal.timeout(20_000),
       });
 
       if (firstRes.ok) {
@@ -3165,6 +3193,7 @@ export async function generateBrendiBotReply(params: {
                 max_tokens: 340,
                 messages: [...messagesPayload, msgChoice, ...toolResults],
               }),
+              signal: AbortSignal.timeout(20_000),
             },
           );
 

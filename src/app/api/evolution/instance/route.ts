@@ -25,6 +25,7 @@ import {
 } from '@/lib/evolution-client';
 import { formatCurrencyBRL } from '@/lib/formatters';
 import {
+  clearWhatsappBotOrderDraft,
   getOpenAiRuntimeConfig,
   resolvePublicMenuUrl,
   resolvePublicOriginFromHeaders,
@@ -216,10 +217,45 @@ async function handleGET(request: NextRequest) {
     }
   }
 
-  const { hasMessagesUpsert, webhookMatchesApp } = evaluateWebhookMatch(
+  // Persist public webhook URL when discovered so background self-healing can restore dropped webhooks
+  if (
+    !isLocalhostUrl(expectedWebhookUrl) &&
+    (!db.store.evolution.webhookUrl ||
+      isLocalhostUrl(db.store.evolution.webhookUrl))
+  ) {
+    db.store.evolution.webhookUrl = expectedWebhookUrl;
+    persistDeliveryStore();
+  }
+
+  let { hasMessagesUpsert, webhookMatchesApp } = evaluateWebhookMatch(
     remoteWebhook,
     expectedWebhookUrl,
   );
+
+  // Self-heal webhook if instance is connected on Evolution API but webhook was dropped/mismatched
+  if (
+    env.isConfigured &&
+    db.store.evolution.instanceName?.trim() &&
+    db.store.evolution.connectionStatus === 'conectado' &&
+    !webhookMatchesApp &&
+    !isLocalhostUrl(expectedWebhookUrl)
+  ) {
+    const inst = db.store.evolution.instanceName.trim();
+    const healRes = await setEvolutionWebhook(inst, expectedWebhookUrl);
+    if (healRes.ok) {
+      db.store.evolution.webhookUrl = expectedWebhookUrl;
+      db.store.evolution.lastSyncAt = new Date().toISOString();
+      persistDeliveryStore();
+      const verify = await fetchEvolutionWebhook(inst);
+      if (verify.ok && verify.webhook) {
+        remoteWebhook = verify.webhook;
+        webhookCheckError = null;
+        const recheck = evaluateWebhookMatch(remoteWebhook, expectedWebhookUrl);
+        hasMessagesUpsert = recheck.hasMessagesUpsert;
+        webhookMatchesApp = recheck.webhookMatchesApp;
+      }
+    }
+  }
 
   return NextResponse.json({
     ok: true,
@@ -540,7 +576,10 @@ async function handlePOST(request: NextRequest) {
       });
     }
 
-    if (body.action === 'configure_webhook') {
+    if (
+      body.action === 'configure_webhook' ||
+      (body.action as string) === 'set_webhook'
+    ) {
       const fullWebhookUrl = resolveFullWebhookUrl(request, body.webhookUrl, true);
       db.store.evolution.webhookUrl = fullWebhookUrl;
       db.store.evolution.lastSyncAt = now;
@@ -800,6 +839,7 @@ async function handlePOST(request: NextRequest) {
 
       db.store.evolution.humanHandoffPhones = updatedList;
       db.store.evolution.lastSyncAt = now;
+      clearWhatsappBotOrderDraft(cleanPhone);
       persistDeliveryStore();
       return NextResponse.json({
         ok: true,
@@ -904,20 +944,26 @@ async function handlePOST(request: NextRequest) {
         );
       }
 
+      const cleanManualPhone = body.phone.replace(/\D/g, '');
       let status: 'enviada' | 'simulada' | 'erro' = 'simulada';
-      if (env.isConfigured && db.store.evolution.connectionStatus === 'conectado') {
+      if (env.isConfigured && instanceName?.trim()) {
         const sendRes = await sendEvolutionText(
           instanceName,
           body.phone,
           body.message,
+          { bypassOptOut: true, delayMs: 400 },
         );
         status = sendRes.ok ? 'enviada' : 'erro';
+        if (sendRes.ok && db.store.evolution.connectionStatus !== 'conectado') {
+          db.store.evolution.connectionStatus = 'conectado';
+          db.store.evolution.lastSyncAt = now;
+        }
       }
 
       const log = {
         id: `wlog-${Date.now()}`,
         direction: 'outbound' as const,
-        phone: body.phone.replace(/\D/g, ''),
+        phone: cleanManualPhone,
         customerName: body.customerName?.trim() || 'Cliente WhatsApp',
         message: body.message.trim(),
         event: 'MANUAL_SEND_TEXT',
@@ -926,6 +972,7 @@ async function handlePOST(request: NextRequest) {
         timestamp: now,
       };
       db.whatsappLogs = [log, ...db.whatsappLogs];
+      clearWhatsappBotOrderDraft(cleanManualPhone);
       persistDeliveryStore();
       broadcastOrderEvent({
         id: `evt-wa-manual-${Date.now()}`,

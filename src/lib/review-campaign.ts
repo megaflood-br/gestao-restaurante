@@ -1,16 +1,26 @@
 import { findCustomerByPhone, normalizePhoneDigits } from '@/lib/crm-engine';
 import {
+  fetchEvolutionConnectionState,
+  fetchEvolutionWebhook,
   getEvolutionEnvConfig,
   isPhoneOptedOut,
   sendEvolutionText,
+  setEvolutionWebhook,
 } from '@/lib/evolution-client';
 import { broadcastOrderEvent } from '@/lib/realtime-bus';
+import { getSaasStore } from '@/lib/saas-store';
 import { getDeliveryStore, persistDeliveryStore } from '@/lib/server-store';
 import {
   DEFAULT_STORE_TIMEZONE,
   getCurrentTimeInTimezone,
   scheduleToParsed,
 } from '@/lib/store-hours';
+import {
+  DEFAULT_TENANT_SLUG,
+  getCurrentTenantSlug,
+  normalizeTenantSlug,
+  runWithTenant,
+} from '@/lib/tenant-context';
 import type {
   DeliveryStoreState,
   EvolutionConfig,
@@ -382,12 +392,29 @@ export function getPostClosingReviewStatusSnapshot(db: DeliveryStoreState) {
 }
 
 declare global {
-  var __postClosingReviewRunning: boolean | undefined;
+  var __postClosingReviewRunningTenants: Set<string> | undefined;
   var __postClosingReviewInterval: ReturnType<typeof setInterval> | undefined;
+  var __evolutionWebhookHealthTickCount: number | undefined;
+}
+
+function getRunningReviewTenants(): Set<string> {
+  if (!globalThis.__postClosingReviewRunningTenants) {
+    globalThis.__postClosingReviewRunningTenants = new Set();
+  }
+  return globalThis.__postClosingReviewRunningTenants;
 }
 
 function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isPublicWebhookUrl(url?: string | null): boolean {
+  const value = (url ?? '').trim();
+  if (!/^https?:\/\//i.test(value)) return false;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(value)) {
+    return false;
+  }
+  return value.includes('/api/evolution/webhook');
 }
 
 export interface RunPostClosingReviewResult {
@@ -406,7 +433,9 @@ export async function runPostClosingReviewCampaign(options?: {
   targetDateKey?: string;
 }): Promise<RunPostClosingReviewResult> {
   const mode = options?.mode ?? 'manual';
-  if (globalThis.__postClosingReviewRunning) {
+  const tenantSlug = getCurrentTenantSlug();
+  const runningTenants = getRunningReviewTenants();
+  if (runningTenants.has(tenantSlug)) {
     return {
       ok: false,
       dateKey: options?.targetDateKey ?? getStoreDateKey(),
@@ -419,7 +448,7 @@ export async function runPostClosingReviewCampaign(options?: {
     };
   }
 
-  globalThis.__postClosingReviewRunning = true;
+  runningTenants.add(tenantSlug);
   try {
     const db = getDeliveryStore();
     const config = getResolvedPostClosingReviewConfig(db.store.evolution);
@@ -459,9 +488,50 @@ export async function runPostClosingReviewCampaign(options?: {
     }
 
     const env = getEvolutionEnvConfig();
-    const isLiveSend =
-      env.isConfigured && db.store.evolution.connectionStatus === 'conectado';
-    const instanceName = db.store.evolution.instanceName;
+    const instanceName = db.store.evolution.instanceName?.trim() || '';
+    let isLiveSend =
+      env.isConfigured &&
+      Boolean(instanceName) &&
+      db.store.evolution.connectionStatus === 'conectado';
+
+    // If Evolution API is configured but local connectionStatus drifted, verify live state before skipping
+    if (!isLiveSend && env.isConfigured && instanceName) {
+      const liveCheck = await fetchEvolutionConnectionState(instanceName).catch(
+        () => ({ ok: false, data: undefined }),
+      );
+      const liveState = (
+        liveCheck.data?.instance?.state ||
+        liveCheck.data?.state ||
+        ''
+      ).toLowerCase();
+      if (liveCheck.ok && liveState === 'open') {
+        db.store.evolution.connectionStatus = 'conectado';
+        db.store.evolution.lastSyncAt = new Date().toISOString();
+        persistDeliveryStore();
+        isLiveSend = true;
+      }
+    }
+
+    // Never burn lastDispatchedDate with simulated logs on an automated scheduled run when WhatsApp is offline
+    if (mode === 'scheduled' && !isLiveSend) {
+      const summary =
+        'Aguardando conexão ativa do WhatsApp (Evolution API) para enviar avaliações pós-fechamento.';
+      db.store.evolution.postClosingReview = {
+        ...config,
+        lastRunSummary: summary,
+      };
+      persistDeliveryStore();
+      return {
+        ok: false,
+        dateKey,
+        sentCount: 0,
+        simulatedCount: 0,
+        errorCount: 0,
+        skippedCount: alreadySentCount,
+        summary,
+        logs: [],
+      };
+    }
 
     let sentCount = 0;
     let simulatedCount = 0;
@@ -533,7 +603,12 @@ export async function runPostClosingReviewCampaign(options?: {
 
     db.store.evolution.postClosingReview = {
       ...config,
-      lastDispatchedDate: dateKey,
+      // Only mark the date as fully dispatched if at least one live message went out (or manual mode)
+      ...(isLiveSend && sentCount > 0
+        ? { lastDispatchedDate: dateKey }
+        : mode === 'manual'
+          ? { lastDispatchedDate: dateKey }
+          : {}),
       lastDispatchedAt: nowIso,
       lastDispatchedCount: totalDelivered,
       lastRunSummary: summary,
@@ -561,47 +636,137 @@ export async function runPostClosingReviewCampaign(options?: {
       logs: createdLogs,
     };
   } finally {
-    globalThis.__postClosingReviewRunning = false;
+    runningTenants.delete(tenantSlug);
+  }
+}
+
+function getAllActiveTenantSlugs(): string[] {
+  const saas = getSaasStore();
+  const slugs = new Set<string>([DEFAULT_TENANT_SLUG]);
+  for (const tenant of saas.tenants) {
+    if (tenant.status === 'canceled' || tenant.status === 'suspended') continue;
+    slugs.add(normalizeTenantSlug(tenant.slug));
+  }
+  return Array.from(slugs);
+}
+
+async function selfHealTenantWebhookIfNeeded(tenantSlug: string): Promise<void> {
+  const db = getDeliveryStore();
+  const env = getEvolutionEnvConfig();
+  const instanceName = db.store.evolution.instanceName?.trim() || '';
+  const savedWebhookUrl = db.store.evolution.webhookUrl?.trim() || '';
+  if (!env.isConfigured || !instanceName || !isPublicWebhookUrl(savedWebhookUrl)) {
+    return;
+  }
+
+  const stateRes = await fetchEvolutionConnectionState(instanceName).catch(
+    () => ({ ok: false, data: undefined }),
+  );
+  const liveState = (
+    stateRes.data?.instance?.state ||
+    stateRes.data?.state ||
+    ''
+  ).toLowerCase();
+  if (!stateRes.ok || liveState !== 'open') return;
+
+  if (db.store.evolution.connectionStatus !== 'conectado') {
+    db.store.evolution.connectionStatus = 'conectado';
+    db.store.evolution.lastSyncAt = new Date().toISOString();
+    persistDeliveryStore();
+  }
+
+  const whRes = await fetchEvolutionWebhook(instanceName).catch(() => ({
+    ok: false,
+    webhook: undefined,
+  }));
+  const wh = whRes.ok ? whRes.webhook : undefined;
+  const hasMessagesUpsert = Boolean(
+    wh?.enabled &&
+      Array.isArray(wh.events) &&
+      wh.events.some(
+        (ev) => ev.toUpperCase().replace(/[.-]/g, '_') === 'MESSAGES_UPSERT',
+      ),
+  );
+  const urlMatches = Boolean(
+    wh?.url && wh.url.replace(/\/+$/, '').includes('/api/evolution/webhook'),
+  );
+
+  if (!hasMessagesUpsert || !urlMatches) {
+    const restoreRes = await setEvolutionWebhook(instanceName, savedWebhookUrl);
+    if (restoreRes.ok) {
+      console.info(
+        '[evolution-self-heal]',
+        JSON.stringify({
+          tenant: tenantSlug,
+          instance: instanceName,
+          restoredWebhookUrl: savedWebhookUrl,
+        }),
+      );
+    }
   }
 }
 
 async function tickPostClosingReviewScheduler(): Promise<void> {
-  try {
-    const db = getDeliveryStore();
-    const config = getResolvedPostClosingReviewConfig(db.store.evolution);
-    if (!config.enabled) return;
+  const tickCount = (globalThis.__evolutionWebhookHealthTickCount ?? 0) + 1;
+  globalThis.__evolutionWebhookHealthTickCount = tickCount;
+  const shouldRunWebhookHealthCheck = tickCount % 5 === 1;
 
-    const windowInfo = getPostClosingScheduleWindow(
-      db.store,
-      config.delayMinutesAfterClosing,
-    );
-    if (!windowInfo.isDueNow) return;
-    if (config.lastDispatchedDate === windowInfo.targetDateKey) return;
+  const tenantSlugs = getAllActiveTenantSlugs();
+  for (const tenantSlug of tenantSlugs) {
+    await runWithTenant(tenantSlug, async () => {
+      try {
+        if (shouldRunWebhookHealthCheck) {
+          await selfHealTenantWebhookIfNeeded(tenantSlug);
+        }
 
-    const result = await runPostClosingReviewCampaign({
-      mode: 'scheduled',
-      targetDateKey: windowInfo.targetDateKey,
+        const db = getDeliveryStore();
+        const config = getResolvedPostClosingReviewConfig(db.store.evolution);
+        if (!config.enabled) return;
+
+        const windowInfo = getPostClosingScheduleWindow(
+          db.store,
+          config.delayMinutesAfterClosing,
+        );
+        if (!windowInfo.isDueNow) return;
+        if (config.lastDispatchedDate === windowInfo.targetDateKey) return;
+
+        const result = await runPostClosingReviewCampaign({
+          mode: 'scheduled',
+          targetDateKey: windowInfo.targetDateKey,
+        });
+        console.info(
+          '[post-closing-review]',
+          JSON.stringify({
+            tenant: tenantSlug,
+            dateKey: result.dateKey,
+            sent: result.sentCount,
+            simulated: result.simulatedCount,
+            errors: result.errorCount,
+            summary: result.summary,
+          }),
+        );
+      } catch (err) {
+        console.error(
+          '[post-closing-review] scheduler error:',
+          tenantSlug,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
     });
-    console.info(
-      '[post-closing-review]',
-      JSON.stringify({
-        dateKey: result.dateKey,
-        sent: result.sentCount,
-        simulated: result.simulatedCount,
-        errors: result.errorCount,
-        summary: result.summary,
-      }),
-    );
-  } catch (err) {
-    console.error(
-      '[post-closing-review] scheduler error:',
-      err instanceof Error ? err.message : String(err),
-    );
   }
 }
 
 export function ensurePostClosingReviewSchedulerStarted(): void {
   if (globalThis.__postClosingReviewInterval) return;
+
+  // Run an initial check shortly after boot so restarts right after closing still dispatch promptly
+  const bootTimer = setTimeout(() => {
+    void tickPostClosingReviewScheduler();
+  }, 10_000);
+  if (typeof bootTimer.unref === 'function') {
+    bootTimer.unref();
+  }
+
   const interval = setInterval(() => {
     void tickPostClosingReviewScheduler();
   }, 60_000);

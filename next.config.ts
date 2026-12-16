@@ -6,6 +6,8 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     optimizePackageImports: ['lucide-react', 'recharts'],
+    turbopackLazyDynamicImports: true,
+    turbopackLazyDynamicImportsSSR: true,
   },
 };
 
