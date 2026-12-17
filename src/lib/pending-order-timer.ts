@@ -104,7 +104,8 @@ export function schedulePendingOrderAutoFinalize(params: {
             log.direction === 'inbound' ||
             log.event === 'MANUAL_SEND_TEXT' ||
             log.event === 'HUMAN_PHONE_REPLY' ||
-            log.event === 'AI_ORDER_CREATED'
+            log.event === 'AI_ORDER_CREATED' ||
+            log.event === 'AI_ORDER_UPDATED'
           );
         });
         if (hasNewerActivity) {

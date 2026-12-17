@@ -30,6 +30,7 @@ import {
 import {
   clearWhatsappBotOrderDraft,
   generateBrendiBotReply,
+  isPausedByRecentHumanPhoneReply,
   resolvePublicOriginFromHeaders,
 } from '@/lib/whatsapp-bot';
 import { findCustomerByPhone } from '@/lib/crm-engine';
@@ -43,6 +44,46 @@ import type { StoreSettings } from '@/types/delivery';
 
 declare global {
   var __evolutionProcessedMessageIds: string[] | undefined;
+  var __evolutionPhoneLocks: Map<string, Promise<unknown>> | undefined;
+}
+
+function getPhoneLocksMap(): Map<string, Promise<unknown>> {
+  if (!globalThis.__evolutionPhoneLocks) {
+    globalThis.__evolutionPhoneLocks = new Map();
+  }
+  return globalThis.__evolutionPhoneLocks;
+}
+
+/**
+ * Serializes inbound message processing for the SAME customer phone within a tenant
+ * so two rapid messages never race through OpenAI simultaneously and create duplicate orders.
+ */
+async function withPhoneWebhookLock<T>(
+  tenantSlug: string,
+  phone: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length < 8) return fn();
+  const key = `${tenantSlug}:${digits.slice(-8)}`;
+  const map = getPhoneLocksMap();
+  const prev = map.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const nextGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const queued = prev.catch(() => {}).then(() => nextGate);
+  map.set(key, queued);
+
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (map.get(key) === queued) {
+      map.delete(key);
+    }
+  }
 }
 
 function isDuplicateMessageId(messageId?: string): boolean {
@@ -759,12 +800,15 @@ async function handleEvolutionWebhookPostInner(
     const targetInstance =
       body.instance?.trim() || db.store.evolution.instanceName;
     const presenceTarget = replyTarget || cleanPhone;
+
+    return await withPhoneWebhookLock(getCurrentTenantSlug(), cleanPhone, async () => {
     const isContactPaused =
       Boolean(crmCustomer?.aiDisabled) ||
       (cleanPhone.length >= 8 &&
         (db.store.evolution.humanHandoffPhones ?? []).some((p) =>
           p.replace(/\D/g, '').endsWith(cleanPhone.slice(-8)),
-        ));
+        )) ||
+      isPausedByRecentHumanPhoneReply(db, cleanPhone);
     const shouldShowEarlyTyping =
       !body.simulated &&
       env.isConfigured &&
@@ -923,6 +967,7 @@ async function handleEvolutionWebhookPostInner(
       }
     }
 
+    const affectedOrder = botRes.createdOrder ?? botRes.updatedOrder;
     const outboundLog = {
       id: `wlog-out-${Date.now() + 1}`,
       direction: 'outbound' as const,
@@ -936,14 +981,16 @@ async function handleEvolutionWebhookPostInner(
         ? 'AI_OPT_OUT'
         : botRes.createdOrder
           ? 'AI_ORDER_CREATED'
-          : botRes.handoffTriggered
-            ? 'AI_HUMAN_HANDOFF'
-            : sentAsImage && botRes.mediaImage
-              ? 'AUTO_REPLY_MENU_IMAGE'
-              : 'AUTO_REPLY_BOT',
+          : botRes.updatedOrder
+            ? 'AI_ORDER_UPDATED'
+            : botRes.handoffTriggered
+              ? 'AI_HUMAN_HANDOFF'
+              : sentAsImage && botRes.mediaImage
+                ? 'AUTO_REPLY_MENU_IMAGE'
+                : 'AUTO_REPLY_BOT',
       status: outboundStatus,
       engine: botRes.engine,
-      orderNumber: botRes.createdOrder?.orderNumber,
+      orderNumber: affectedOrder?.orderNumber,
       delayMs: typingDelayMs,
       timestamp: new Date().toISOString(),
     };
@@ -956,6 +1003,7 @@ async function handleEvolutionWebhookPostInner(
     if (
       !body.simulated &&
       !botRes.createdOrder &&
+      !botRes.updatedOrder &&
       botRes.shouldAutoFinalizeAfterSilence
     ) {
       schedulePendingOrderAutoFinalize({
@@ -1022,6 +1070,16 @@ async function handleEvolutionWebhookPostInner(
           message: `Novo pedido prioritário #${created.orderNumber} via WhatsApp (${created.customerName})`,
         });
       }
+    } else if (botRes.updatedOrder) {
+      const updated = botRes.updatedOrder;
+      const nowIso = new Date().toISOString();
+      broadcastOrderEvent({
+        id: `evt-wa-update-${updated.id}-${Date.now()}`,
+        type: 'order:updated',
+        timestamp: nowIso,
+        order: updated,
+        activePriorityOrders: getActivePriorityOrders(db.orders),
+      });
     }
 
     return NextResponse.json({
@@ -1036,15 +1094,17 @@ async function handleEvolutionWebhookPostInner(
       handoffTriggered: Boolean(botRes.handoffTriggered),
       optOutTriggered: Boolean(botRes.optOutTriggered),
       createdOrder: botRes.createdOrder ?? null,
+      updatedOrder: botRes.updatedOrder ?? null,
       stockMovements: botRes.stockMovements ?? [],
-      ingredients: botRes.createdOrder ? db.ingredients : undefined,
-      customers: botRes.createdOrder ? db.customers : undefined,
+      ingredients: affectedOrder ? db.ingredients : undefined,
+      customers: affectedOrder ? db.customers : undefined,
       loyaltyRewards: botRes.createdOrder ? db.loyaltyRewards : undefined,
       loyaltyTransactions: botRes.createdOrder
         ? db.loyaltyTransactions
         : undefined,
       crmCustomer: crmCustomer ?? null,
       evolution: db.store.evolution,
+    });
     });
   } catch (err) {
     console.error(

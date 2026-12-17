@@ -25,6 +25,7 @@ import {
 } from '@/lib/evolution-client';
 import { formatCurrencyBRL } from '@/lib/formatters';
 import {
+  clearHumanPhonePause,
   clearWhatsappBotOrderDraft,
   getOpenAiRuntimeConfig,
   resolvePublicMenuUrl,
@@ -840,6 +841,9 @@ async function handlePOST(request: NextRequest) {
 
       db.store.evolution.humanHandoffPhones = updatedList;
       db.store.evolution.lastSyncAt = now;
+      if (exists) {
+        clearHumanPhonePause(cleanPhone);
+      }
       clearWhatsappBotOrderDraft(cleanPhone);
       cancelPendingOrderAutoFinalize(cleanPhone);
       persistDeliveryStore();

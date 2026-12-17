@@ -28,7 +28,10 @@ import {
   upsertCustomerAndAwardOrderPoints,
 } from '@/lib/crm-engine';
 import { getRuntimeApiCredentials } from '@/lib/server-store';
-import { applyOrderStockDeduction } from '@/lib/stock-engine';
+import {
+  applyOrderStockDeduction,
+  reverseOrderStockDeduction,
+} from '@/lib/stock-engine';
 import {
   formatMenuItemDaysLabel,
   getStoreAvailability,
@@ -79,6 +82,7 @@ declare global {
     | Record<string, WhatsappSessionMessage[]>
     | undefined;
   var __whatsappOrderDrafts: Record<string, OrderDraftState> | undefined;
+  var __whatsappHumanPauseResumedAt: Record<string, number> | undefined;
 }
 
 function getSessionMemory(): Record<string, WhatsappSessionMessage[]> {
@@ -95,6 +99,13 @@ function getOrderDrafts(): Record<string, OrderDraftState> {
   return globalThis.__whatsappOrderDrafts;
 }
 
+function getHumanPauseResumedAtMap(): Record<string, number> {
+  if (!globalThis.__whatsappHumanPauseResumedAt) {
+    globalThis.__whatsappHumanPauseResumedAt = {};
+  }
+  return globalThis.__whatsappHumanPauseResumedAt;
+}
+
 function getCanonicalPhoneMemoryKey(phone: string): string {
   const digits = phone.replace(/\D/g, '') || 'anonimo';
   const tail = digits.length >= 8 ? digits.slice(-8) : digits;
@@ -107,6 +118,75 @@ export function clearWhatsappBotOrderDraft(phone: string): void {
   if (drafts[memKey]) {
     delete drafts[memKey];
   }
+}
+
+export const HUMAN_PHONE_TAKEOVER_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
+export const RECENT_ACTIVE_ORDER_WINDOW_MS = 25 * 60 * 1000; // 25 minutes
+
+export function clearHumanPhonePause(phone: string): void {
+  const memKey = getCanonicalPhoneMemoryKey(phone);
+  getHumanPauseResumedAtMap()[memKey] = Date.now();
+}
+
+export function isPausedByRecentHumanPhoneReply(
+  state: DeliveryStoreState,
+  phone: string,
+): boolean {
+  const cleanPhone = phone.replace(/\D/g, '');
+  if (cleanPhone.length < 8) return false;
+  const nowMs = Date.now();
+  const cutoffMs = nowMs - HUMAN_PHONE_TAKEOVER_COOLDOWN_MS;
+  const memKey = getCanonicalPhoneMemoryKey(phone);
+  const resumedAtMs = getHumanPauseResumedAtMap()[memKey] ?? 0;
+
+  let latestHumanReplyMs = 0;
+  for (const log of state.whatsappLogs ?? []) {
+    if (log.event !== 'HUMAN_PHONE_REPLY') continue;
+    if (!phonesMatch(log.phone, cleanPhone)) continue;
+    const ts = new Date(log.timestamp).getTime();
+    if (!Number.isFinite(ts) || ts < cutoffMs) continue;
+    if (ts > latestHumanReplyMs) {
+      latestHumanReplyMs = ts;
+    }
+  }
+
+  if (latestHumanReplyMs === 0) return false;
+  return latestHumanReplyMs > resumedAtMs;
+}
+
+export function findRecentActiveWhatsappOrder(
+  state: DeliveryStoreState,
+  customerPhone: string,
+  windowMs = RECENT_ACTIVE_ORDER_WINDOW_MS,
+): Order | undefined {
+  const cleanPhone = customerPhone.replace(/\D/g, '');
+  if (cleanPhone.length < 8) return undefined;
+  const cutoffMs = Date.now() - windowMs;
+
+  return [...state.orders]
+    .filter((o) => {
+      if (o.status !== 'pendente' && o.status !== 'preparo') return false;
+      if (!phonesMatch(o.customerPhone, cleanPhone)) return false;
+      const ts = new Date(o.createdAt).getTime();
+      return Number.isFinite(ts) && ts >= cutoffMs;
+    })
+    .sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    )[0];
+}
+
+function formatOrderItemsSummary(items: OrderItem[]): string {
+  return items
+    .map((i) => {
+      const addons =
+        i.selectedAddons && i.selectedAddons.length > 0
+          ? ` (${i.selectedAddons.map((a) => a.optionName).join(', ')})`
+          : '';
+      const itemNote = i.notes?.trim() ? ` [${i.notes.trim()}]` : '';
+      return `${i.quantity}x ${i.name}${addons}${itemNote}`;
+    })
+    .join(', ');
 }
 
 const CONVERSATION_HYDRATION_WINDOW_MS = 8 * 60 * 60 * 1000; // 8 hours
@@ -726,55 +806,154 @@ interface CreateWhatsappOrderArgs {
   couponCode?: string;
   loyaltyRewardId?: string;
   notes?: string;
+  confirmAdditionalOrder?: boolean;
 }
 
-function createOrderFromBot(params: {
-  state: DeliveryStoreState;
-  customerPhone: string;
-  customerName: string;
-  args: CreateWhatsappOrderArgs;
-  distanceKm?: number | null;
-  forceAutoAccept?: boolean;
-}): {
-  ok: boolean;
-  order?: Order;
-  stockMovements: StockMovement[];
-  pointsEarned?: number;
-  newPointsBalance?: number;
-  deliveryRuleLabel?: string;
-  prepMinutes?: number;
-  deliveryMinutes?: number;
-  estimatedMinutes?: number;
-  error?: string;
-} {
-  const { state, customerPhone, customerName, args, distanceKm } = params;
+interface UpdateWhatsappOrderArgs {
+  orderNumber?: number;
+  items?: Array<{
+    menuItemId: string;
+    quantity: number;
+    selectedAddons?: Array<SelectedAddon | string>;
+    notes?: string;
+  }>;
+  deliveryMode?: DeliveryMode;
+  tableNumber?: string;
+  address?: string;
+  neighborhood?: string;
+  useSavedAddress?: boolean;
+  paymentMethod?: PaymentMethod;
+  changeFor?: number;
+  couponCode?: string;
+  notes?: string;
+}
 
-  const availability = getStoreAvailability(state.store);
-  if (!availability.isOpen) {
-    return {
-      ok: false,
-      stockMovements: [],
-      error:
-        availability.closedReason ||
-        `A loja está fechada no momento. Horário: ${state.store.openingHours}.`,
-    };
+const DISH_MATCH_STOP_WORDS = new Set([
+  'de',
+  'da',
+  'do',
+  'dos',
+  'das',
+  'com',
+  'sem',
+  'para',
+  'marmita',
+  'prato',
+  'tamanho',
+  'tam',
+  'pequena',
+  'pequeno',
+  'media',
+  'medio',
+  'grande',
+  'padrao',
+  'p',
+  'm',
+  'g',
+  'gg',
+  'un',
+  'unidade',
+]);
+
+function findMenuItemForBotRequest(
+  menuItems: MenuItem[],
+  rawIdOrName: string,
+): MenuItem | undefined {
+  const raw = String(rawIdOrName || '').trim();
+  if (!raw) return undefined;
+
+  // 1. Exact ID match
+  const byId = menuItems.find((m) => m.id === raw);
+  if (byId) return byId;
+
+  const normReq = normalizeForMatch(raw);
+  if (!normReq) return undefined;
+
+  // 2. Exact normalized name match
+  const byExactName = menuItems.find(
+    (m) => normalizeForMatch(m.name) === normReq,
+  );
+  if (byExactName) return byExactName;
+
+  // 3. Substring match in EITHER direction (preferring longest dish name so
+  // "Contra Filé Acebolado P" cleanly matches "Contra Filé Acebolado")
+  let bestSubMatch: { item: MenuItem; score: number } | null = null;
+  for (const item of menuItems) {
+    const normName = normalizeForMatch(item.name);
+    if (!normName) continue;
+    if (normName.includes(normReq) || normReq.includes(normName)) {
+      const score = normName.length + (item.available ? 1000 : 0);
+      if (!bestSubMatch || score > bestSubMatch.score) {
+        bestSubMatch = { item, score };
+      }
+    }
+  }
+  if (bestSubMatch) return bestSubMatch.item;
+
+  // 4. Distinctive word overlap fallback (strips trailing size tokens like P/M/G)
+  const reqWords = normReq
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !DISH_MATCH_STOP_WORDS.has(w));
+  if (reqWords.length === 0) return undefined;
+
+  let bestOverlap: { item: MenuItem; score: number } | null = null;
+  for (const item of menuItems) {
+    const itemWords = normalizeForMatch(item.name)
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !DISH_MATCH_STOP_WORDS.has(w));
+    if (itemWords.length === 0) continue;
+    let matched = 0;
+    for (const rw of reqWords) {
+      if (itemWords.some((iw) => addonWordsMatch(rw, iw))) {
+        matched += 1;
+      }
+    }
+    if (matched === 0) continue;
+    const coverage = matched / Math.max(itemWords.length, reqWords.length);
+    if (coverage >= 0.5 || (matched >= 2 && matched / itemWords.length >= 0.6)) {
+      const score = coverage * 100 + matched * 15 + (item.available ? 50 : 0);
+      if (!bestOverlap || score > bestOverlap.score) {
+        bestOverlap = { item, score };
+      }
+    }
   }
 
-  const crmCustomer = findCustomerByPhone(state.customers, customerPhone);
-  const resolvedName = crmCustomer?.name || customerName.trim() || 'Cliente WhatsApp';
+  return bestOverlap?.item;
+}
 
+function resolveBotOrderItems(params: {
+  state: DeliveryStoreState;
+  reqItems: CreateWhatsappOrderArgs['items'];
+  orderNotes?: string;
+  currentDayIndex: number;
+  toolName: 'create_whatsapp_order' | 'update_whatsapp_order';
+}): {
+  ok: boolean;
+  orderItems: OrderItem[];
+  itemsPrepMinutes: number[];
+  error?: string;
+} {
+  const { state, reqItems, orderNotes, currentDayIndex, toolName } = params;
   const orderItems: OrderItem[] = [];
   const itemsPrepMinutes: number[] = [];
   const offDayRejectedNames: string[] = [];
+  const unmatchedItems: string[] = [];
+  const unavailableItems: string[] = [];
   const missingVariations: string[] = [];
-  for (const reqItem of args.items) {
-    const found = state.menuItems.find(
-      (m) =>
-        m.id === reqItem.menuItemId ||
-        normalizeForMatch(m.name).includes(normalizeForMatch(reqItem.menuItemId)),
-    );
-    if (!found || !found.available) continue;
-    if (!isMenuItemAvailableOnDay(found, availability.currentDayIndex)) {
+
+  for (const reqItem of reqItems) {
+    const found = findMenuItemForBotRequest(state.menuItems, reqItem.menuItemId);
+    if (!found) {
+      unmatchedItems.push(String(reqItem.menuItemId || 'item sem nome'));
+      continue;
+    }
+    if (!found.available) {
+      unavailableItems.push(found.name);
+      continue;
+    }
+    if (!isMenuItemAvailableOnDay(found, currentDayIndex)) {
       offDayRejectedNames.push(
         `${found.name} (disponível apenas: ${formatMenuItemDaysLabel(found.availableDays)})`,
       );
@@ -786,7 +965,7 @@ function createOrderFromBot(params: {
       reqItem.selectedAddons,
     );
 
-    // Fallback: if any required group is still unselected, try extracting it from item notes, menuItemId text, or order notes
+    // Fallback: if any required group is still unselected, try extracting it from item notes, menuItemId text (e.g. "Contra Filé Acebolado P"), or order notes
     const findUnselectedRequired = () =>
       (found.addonGroups ?? []).filter(
         (g) =>
@@ -796,7 +975,7 @@ function createOrderFromBot(params: {
       );
     let unselectedRequired = findUnselectedRequired();
     if (unselectedRequired.length > 0) {
-      const fallbackTexts = [reqItem.notes, reqItem.menuItemId, args.notes]
+      const fallbackTexts = [reqItem.notes, reqItem.menuItemId, orderNotes]
         .map((v) => (typeof v === 'string' ? v.trim() : ''))
         .filter(Boolean);
       if (fallbackTexts.length > 0) {
@@ -846,23 +1025,513 @@ function createOrderFromBot(params: {
     });
   }
 
+  if (unmatchedItems.length > 0) {
+    return {
+      ok: false,
+      orderItems: [],
+      itemsPrepMinutes: [],
+      error: `Prato(s) não encontrado(s) no cardápio: ${unmatchedItems.join(', ')}. Use o ID exato ([ID: ...]) listado no cardápio e envie o tamanho/opção em selectedAddons.`,
+    };
+  }
+
+  if (unavailableItems.length > 0) {
+    return {
+      ok: false,
+      orderItems: [],
+      itemsPrepMinutes: [],
+      error: `Os seguintes itens estão esgotados no momento: ${unavailableItems.join(', ')}.`,
+    };
+  }
+
+  if (offDayRejectedNames.length > 0) {
+    return {
+      ok: false,
+      orderItems: [],
+      itemsPrepMinutes: [],
+      error: `Os itens solicitados não estão no cardápio de hoje: ${offDayRejectedNames.join('; ')}.`,
+    };
+  }
+
   if (missingVariations.length > 0) {
     return {
       ok: false,
-      stockMovements: [],
-      error: `Opção obrigatória não preenchida em selectedAddons: ${missingVariations.join(' | ')}. Se o cliente JÁ escolheu essa opção nas mensagens anteriores, chame "create_whatsapp_order" novamente enviando o nome EXATO da opção dentro de items[].selectedAddons (NÃO pergunte novamente ao cliente!). Só pergunte ao cliente se ele ainda não tiver escolhido.`,
+      orderItems: [],
+      itemsPrepMinutes: [],
+      error: `Opção obrigatória não preenchida em selectedAddons: ${missingVariations.join(' | ')}. Se o cliente JÁ escolheu essa opção nas mensagens anteriores, chame "${toolName}" novamente enviando o nome EXATO da opção dentro de items[].selectedAddons (NÃO pergunte novamente ao cliente!). Só pergunte ao cliente se ele ainda não tiver escolhido.`,
     };
   }
 
   if (orderItems.length === 0) {
     return {
       ok: false,
+      orderItems: [],
+      itemsPrepMinutes: [],
+      error: 'Nenhum prato disponível foi identificado no pedido.',
+    };
+  }
+
+  return { ok: true, orderItems, itemsPrepMinutes };
+}
+
+function updateOrderFromBot(params: {
+  state: DeliveryStoreState;
+  customerPhone: string;
+  targetOrder: Order;
+  args: UpdateWhatsappOrderArgs;
+  distanceKm?: number | null;
+}): {
+  ok: boolean;
+  order?: Order;
+  updatedExistingOrder: true;
+  stockMovements: StockMovement[];
+  deliveryRuleLabel?: string;
+  prepMinutes?: number;
+  deliveryMinutes?: number;
+  estimatedMinutes?: number;
+  error?: string;
+} {
+  const { state, customerPhone, targetOrder, args, distanceKm } = params;
+
+  if (targetOrder.status !== 'pendente' && targetOrder.status !== 'preparo') {
+    return {
+      ok: false,
+      updatedExistingOrder: true,
+      stockMovements: [],
+      error: `O pedido #${targetOrder.orderNumber} já está em "${ORDER_STATUS_META[targetOrder.status].label}" e não pode mais ser alterado automaticamente.`,
+    };
+  }
+
+  const availability = getStoreAvailability(state.store);
+  const crmCustomer = findCustomerByPhone(state.customers, customerPhone);
+  const now = new Date().toISOString();
+
+  let nextItems = targetOrder.items;
+  let itemsPrepMinutes = targetOrder.items
+    .map((it) => state.menuItems.find((m) => m.id === it.menuItemId)?.prepMinutes ?? 0)
+    .filter((m) => m > 0);
+  const itemsChanged = Array.isArray(args.items) && args.items.length > 0;
+
+  if (itemsChanged && args.items) {
+    const resolved = resolveBotOrderItems({
+      state,
+      reqItems: args.items,
+      orderNotes: args.notes,
+      currentDayIndex: availability.currentDayIndex,
+      toolName: 'update_whatsapp_order',
+    });
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        updatedExistingOrder: true,
+        stockMovements: [],
+        error: resolved.error,
+      };
+    }
+    nextItems = resolved.orderItems;
+    itemsPrepMinutes = resolved.itemsPrepMinutes;
+  }
+
+  const subtotal = Number(
+    nextItems.reduce((sum, i) => sum + i.totalPrice, 0).toFixed(2),
+  );
+
+  const deliveryMode: DeliveryMode =
+    args.deliveryMode === 'retirada'
+      ? 'retirada'
+      : args.deliveryMode === 'salao'
+        ? 'salao'
+        : args.deliveryMode === 'entrega'
+          ? 'entrega'
+          : targetOrder.deliveryMode;
+
+  const savedValidAddress =
+    crmCustomer?.address &&
+    isValidCustomerDeliveryAddress(crmCustomer.address, state.store.address)
+      ? crmCustomer.address.trim()
+      : undefined;
+  const argValidAddress =
+    args.address?.trim() &&
+    isValidCustomerDeliveryAddress(args.address, state.store.address)
+      ? args.address.trim()
+      : undefined;
+  const existingValidAddress =
+    targetOrder.deliveryMode === 'entrega' &&
+    isValidCustomerDeliveryAddress(targetOrder.address, state.store.address)
+      ? targetOrder.address.trim()
+      : undefined;
+
+  const targetAddressForQuote =
+    deliveryMode === 'entrega'
+      ? argValidAddress ||
+        (args.useSavedAddress && savedValidAddress
+          ? savedValidAddress
+          : existingValidAddress || savedValidAddress)
+      : undefined;
+  const targetNeighborhoodForQuote =
+    deliveryMode === 'entrega'
+      ? args.neighborhood?.trim() ||
+        targetOrder.neighborhood ||
+        crmCustomer?.neighborhood ||
+        undefined
+      : undefined;
+
+  if (deliveryMode === 'entrega' && !targetAddressForQuote) {
+    return {
+      ok: false,
+      updatedExistingOrder: true,
       stockMovements: [],
       error:
-        offDayRejectedNames.length > 0
-          ? `Os itens solicitados não estão no cardápio de hoje: ${offDayRejectedNames.join('; ')}.`
-          : 'Nenhum prato disponível foi identificado no pedido.',
+        'Para entrega, informe o endereço real do cliente (rua, número e bairro).',
     };
+  }
+
+  const effectiveDistanceKm =
+    typeof distanceKm === 'number' && Number.isFinite(distanceKm)
+      ? distanceKm
+      : targetOrder.distanceKm ?? null;
+
+  const botDeliveryQuote = calculateDeliveryQuote({
+    store: state.store,
+    subtotal,
+    deliveryMode,
+    neighborhood: targetNeighborhoodForQuote,
+    distanceKm: effectiveDistanceKm,
+    destinationAddress: targetAddressForQuote,
+  });
+
+  if (deliveryMode === 'entrega' && botDeliveryQuote.cityBlocked) {
+    return {
+      ok: false,
+      updatedExistingOrder: true,
+      stockMovements: [],
+      error:
+        botDeliveryQuote.cityBlockedReason ||
+        'Infelizmente não realizamos entregas fora da cidade atendida.',
+    };
+  }
+  if (deliveryMode === 'entrega' && botDeliveryQuote.outOfRange) {
+    return {
+      ok: false,
+      updatedExistingOrder: true,
+      stockMovements: [],
+      error: `Este endereço ficou fora da nossa área máxima de entrega (${botDeliveryQuote.matchedRuleLabel}).`,
+    };
+  }
+
+  let deliveryFee = botDeliveryQuote.deliveryFee;
+  let discount = targetOrder.discount;
+  let appliedCoupon = targetOrder.couponCode;
+
+  if (args.couponCode?.trim()) {
+    const normalized = args.couponCode.trim().toUpperCase();
+    const coupon = state.coupons.find(
+      (c) => c.code.toUpperCase() === normalized && c.active,
+    );
+    if (coupon && subtotal >= coupon.minOrderValue) {
+      discount =
+        coupon.type === 'percent'
+          ? Number(((subtotal * coupon.value) / 100).toFixed(2))
+          : Math.min(subtotal, coupon.value);
+      appliedCoupon = coupon.code;
+    }
+  } else if (appliedCoupon) {
+    const coupon = state.coupons.find(
+      (c) => c.code.toUpperCase() === appliedCoupon!.toUpperCase() && c.active,
+    );
+    if (coupon && subtotal >= coupon.minOrderValue) {
+      discount =
+        coupon.type === 'percent'
+          ? Number(((subtotal * coupon.value) / 100).toFixed(2))
+          : Math.min(subtotal, coupon.value);
+    }
+  }
+
+  if (targetOrder.loyaltyRewardId) {
+    const reward = (state.loyaltyRewards ?? []).find(
+      (r) => r.id === targetOrder.loyaltyRewardId,
+    );
+    if (reward) {
+      const rewardEffect = computeRewardDiscountOnOrder({
+        reward,
+        subtotal,
+        deliveryFee,
+      });
+      if (rewardEffect.freeDelivery) {
+        deliveryFee = 0;
+      }
+    }
+  }
+
+  const enabledPaymentConfigs = getEnabledPaymentMethods(state.store);
+  const acceptedPayments = enabledPaymentConfigs.map((m) => m.id);
+  const recurringBilling = isRecurringBillingCustomer(crmCustomer);
+  let chosenPayment: PaymentMethod = targetOrder.paymentMethod;
+  if (args.paymentMethod) {
+    const matchedPm = findPaymentMethodConfig(state.store, args.paymentMethod);
+    const candidateId = matchedPm?.id ?? args.paymentMethod;
+    if (candidateId && acceptedPayments.includes(candidateId)) {
+      chosenPayment = candidateId;
+    }
+  }
+  const chosenPaymentConfig = findPaymentMethodConfig(state.store, chosenPayment);
+
+  const baseOrderTotal = Math.max(
+    0,
+    Number((subtotal + deliveryFee - discount).toFixed(2)),
+  );
+  const paymentFeeCalc = computePaymentFee(baseOrderTotal, chosenPaymentConfig);
+  const totalWithFee = Number(
+    (baseOrderTotal + paymentFeeCalc.customerSurcharge).toFixed(2),
+  );
+  const resolvedPaymentLabel = getPaymentMethodLabel(
+    chosenPayment,
+    state.store,
+    chosenPaymentConfig?.name,
+  );
+
+  const etaBreakdown = computeOrderEstimatedMinutes({
+    itemsPrepMinutes,
+    deliveryMode,
+    deliveryTravelMinutes: botDeliveryQuote.estimatedMinutes,
+    storeDefaultMinutes: state.store.estimatedMinutes,
+  });
+
+  const cleanTableNumber =
+    deliveryMode === 'salao'
+      ? args.tableNumber?.trim().slice(0, 40) || targetOrder.tableNumber
+      : undefined;
+
+  const resolvedAddress =
+    deliveryMode === 'retirada'
+      ? 'Retirada no Balcão'
+      : deliveryMode === 'salao'
+        ? cleanTableNumber
+          ? `Salão · ${cleanTableNumber}`
+          : 'Almoço no Salão'
+        : targetAddressForQuote || targetOrder.address;
+
+  const resolvedNeighborhood =
+    deliveryMode === 'retirada' || deliveryMode === 'salao'
+      ? state.store.neighborhood
+      : targetNeighborhoodForQuote || targetOrder.neighborhood;
+
+  const existingNotes = (targetOrder.notes || '')
+    .replace(/^Pedido fechado pelo Atendimento Virtual IA$/i, '')
+    .trim();
+  const incomingNote = args.notes?.trim() || '';
+  const mergedNotes = incomingNote
+    ? existingNotes &&
+      !normalizeForMatch(existingNotes).includes(normalizeForMatch(incomingNote))
+      ? `${existingNotes} · ${incomingNote}`
+      : incomingNote
+    : targetOrder.notes;
+
+  const allMovements: StockMovement[] = [];
+  let stockDeducted = Boolean(targetOrder.stockDeducted);
+
+  if (itemsChanged && targetOrder.stockDeducted) {
+    const rev = reverseOrderStockDeduction({
+      order: targetOrder,
+      ingredients: state.ingredients,
+      stockMovements: state.stockMovements,
+      nowIso: now,
+    });
+    if (rev.reversed) {
+      state.ingredients = rev.ingredients;
+      state.stockMovements = [...rev.newMovements, ...state.stockMovements];
+      allMovements.push(...rev.newMovements);
+      stockDeducted = false;
+    }
+  }
+
+  const updatedOrder: Order = {
+    ...targetOrder,
+    address: resolvedAddress,
+    neighborhood: resolvedNeighborhood,
+    deliveryMode,
+    tableNumber: cleanTableNumber,
+    paymentMethod: chosenPayment,
+    paymentMethodLabel: resolvedPaymentLabel,
+    paymentFeePercent: paymentFeeCalc.feePercent || undefined,
+    paymentFeeFixed: paymentFeeCalc.feeFixed || undefined,
+    paymentFeeAmount: paymentFeeCalc.feeAmount || undefined,
+    paymentFeePassedToCustomer: paymentFeeCalc.passedToCustomer || undefined,
+    netTotal: paymentFeeCalc.netTotal,
+    changeFor: recurringBilling
+      ? undefined
+      : args.changeFor !== undefined
+        ? args.changeFor
+        : targetOrder.changeFor,
+    couponCode: appliedCoupon,
+    subtotal,
+    deliveryFee,
+    distanceKm:
+      deliveryMode === 'entrega' &&
+      typeof effectiveDistanceKm === 'number' &&
+      Number.isFinite(effectiveDistanceKm)
+        ? Number(effectiveDistanceKm.toFixed(2))
+        : targetOrder.distanceKm,
+    discount,
+    total: totalWithFee,
+    notes: mergedNotes,
+    items: nextItems,
+    stockDeducted,
+    updatedAt: now,
+  };
+
+  if (itemsChanged) {
+    const ded = applyOrderStockDeduction({
+      order: { ...updatedOrder, stockDeducted: false },
+      menuItems: state.menuItems,
+      ingredients: state.ingredients,
+      nowIso: now,
+    });
+    if (ded.deducted) {
+      updatedOrder.stockDeducted = true;
+      state.ingredients = ded.ingredients;
+      state.stockMovements = [...ded.newMovements, ...state.stockMovements];
+      allMovements.push(...ded.newMovements);
+    }
+  }
+
+  // Adjust CRM customer totalSpent delta without double-counting ordersCount or points
+  const totalDelta = Number((updatedOrder.total - targetOrder.total).toFixed(2));
+  if (Math.abs(totalDelta) > 0.001 && crmCustomer) {
+    state.customers = (state.customers ?? []).map((c) =>
+      c.id === crmCustomer.id
+        ? {
+            ...c,
+            totalSpent: Math.max(
+              0,
+              Number((c.totalSpent + totalDelta).toFixed(2)),
+            ),
+            updatedAt: now,
+          }
+        : c,
+    );
+  }
+
+  state.orders = state.orders.map((o) =>
+    o.id === targetOrder.id ? updatedOrder : o,
+  );
+
+  return {
+    ok: true,
+    order: updatedOrder,
+    updatedExistingOrder: true,
+    stockMovements: allMovements,
+    deliveryRuleLabel: botDeliveryQuote.matchedRuleLabel,
+    prepMinutes: etaBreakdown.prepMinutes,
+    deliveryMinutes: etaBreakdown.deliveryMinutes,
+    estimatedMinutes: etaBreakdown.totalEstimatedMinutes,
+  };
+}
+
+function createOrderFromBot(params: {
+  state: DeliveryStoreState;
+  customerPhone: string;
+  customerName: string;
+  args: CreateWhatsappOrderArgs;
+  distanceKm?: number | null;
+  forceAutoAccept?: boolean;
+}): {
+  ok: boolean;
+  order?: Order;
+  updatedExistingOrder?: boolean;
+  stockMovements: StockMovement[];
+  pointsEarned?: number;
+  newPointsBalance?: number;
+  deliveryRuleLabel?: string;
+  prepMinutes?: number;
+  deliveryMinutes?: number;
+  estimatedMinutes?: number;
+  error?: string;
+} {
+  const { state, customerPhone, customerName, args, distanceKm } = params;
+
+  const availability = getStoreAvailability(state.store);
+  if (!availability.isOpen) {
+    return {
+      ok: false,
+      stockMovements: [],
+      error:
+        availability.closedReason ||
+        `A loja está fechada no momento. Horário: ${state.store.openingHours}.`,
+    };
+  }
+
+  // Server-side anti-duplication guard: if this customer already has a recent active
+  // order (pendente/preparo within 25 min), update it in-place instead of creating a duplicate
+  // unless the customer explicitly requested a separate second order (confirmAdditionalOrder).
+  const existingRecentOrder = findRecentActiveWhatsappOrder(state, customerPhone);
+  if (existingRecentOrder && !args.confirmAdditionalOrder) {
+    return updateOrderFromBot({
+      state,
+      customerPhone,
+      targetOrder: existingRecentOrder,
+      args: {
+        orderNumber: existingRecentOrder.orderNumber,
+        items: args.items,
+        deliveryMode: args.deliveryMode,
+        tableNumber: args.tableNumber,
+        address: args.address,
+        neighborhood: args.neighborhood,
+        useSavedAddress: args.useSavedAddress,
+        paymentMethod: args.paymentMethod,
+        changeFor: args.changeFor,
+        couponCode: args.couponCode,
+        notes: args.notes,
+      },
+      distanceKm,
+    });
+  }
+
+  const crmCustomer = findCustomerByPhone(state.customers, customerPhone);
+  const resolvedName = crmCustomer?.name || customerName.trim() || 'Cliente WhatsApp';
+
+  const resolvedItemsResult = resolveBotOrderItems({
+    state,
+    reqItems: args.items,
+    orderNotes: args.notes,
+    currentDayIndex: availability.currentDayIndex,
+    toolName: 'create_whatsapp_order',
+  });
+  if (!resolvedItemsResult.ok) {
+    return {
+      ok: false,
+      stockMovements: [],
+      error: resolvedItemsResult.error,
+    };
+  }
+
+  const { orderItems, itemsPrepMinutes } = resolvedItemsResult;
+
+  // Hard rapid-duplicate guard (even if confirmAdditionalOrder was set):
+  // never create an identical order for the same phone within 60 seconds.
+  if (existingRecentOrder) {
+    const ageMs = Date.now() - new Date(existingRecentOrder.createdAt).getTime();
+    const sameSignature =
+      ageMs >= 0 &&
+      ageMs < 60_000 &&
+      existingRecentOrder.items.length === orderItems.length &&
+      existingRecentOrder.items.every(
+        (it, idx) =>
+          it.menuItemId === orderItems[idx]?.menuItemId &&
+          it.quantity === orderItems[idx]?.quantity,
+      );
+    if (sameSignature) {
+      return updateOrderFromBot({
+        state,
+        customerPhone,
+        targetOrder: existingRecentOrder,
+        args: {
+          orderNumber: existingRecentOrder.orderNumber,
+          items: args.items,
+          notes: args.notes,
+        },
+        distanceKm,
+      });
+    }
   }
 
   const subtotal = Number(
@@ -1279,14 +1948,21 @@ function buildStoreContextPrompt(
     )
     .join('\n');
 
+  const activeRecentOrder = findRecentActiveWhatsappOrder(state, customerPhone);
+
   const ordersSummary =
     customerOrders.length > 0
       ? customerOrders
           .map((o) => {
-            const itemsDesc = o.items
-              .map((i) => `${i.quantity}x ${i.name}`)
-              .join(', ');
-            return `- Pedido #${o.orderNumber} (${ORDER_STATUS_META[o.status].label}): ${itemsDesc} — Total ${formatCurrencyBRL(o.total)}, ${o.deliveryMode}.`;
+            const itemsDesc = formatOrderItemsSummary(o.items);
+            const minsAgo = Math.max(
+              0,
+              Math.round((Date.now() - new Date(o.createdAt).getTime()) / 60_000),
+            );
+            const ageTag =
+              minsAgo < 180 ? ` · há ${minsAgo} min` : '';
+            const notesTag = o.notes?.trim() ? ` · Obs: ${o.notes.trim()}` : '';
+            return `- Pedido #${o.orderNumber} (${ORDER_STATUS_META[o.status].label}${ageTag}): ${itemsDesc} — Subtotal ${formatCurrencyBRL(o.subtotal)}, Frete ${formatCurrencyBRL(o.deliveryFee)}, Total ${formatCurrencyBRL(o.total)}, ${o.deliveryMode}${notesTag}.`;
           })
           .join('\n')
       : 'Nenhum pedido recente encontrado para este telefone.';
@@ -1405,9 +2081,18 @@ function buildStoreContextPrompt(
         : 'CONVERSA EM ANDAMENTO (você já cumprimentou ou atendeu este cliente anteriormente neste atendimento — não repita saudação nem avisos de primeiro contato).'
     }`,
     `12. CONTINUIDADE APÓS ATENDIMENTO HUMANO: Se no histórico aparecerem mensagens marcadas com "[Mensagem enviada por um atendente humano da loja]:", significa que um atendente humano da equipe conversou com o cliente recentemente e depois devolveu o atendimento para você. Leia TODAS essas mensagens e as respostas do cliente com atenção máxima, respeite tudo o que o humano já combinou, confirmou ou respondeu (itens, tamanhos, alterações, endereço, frete, pagamento ou combinados especiais) e continue exatamente de onde pararam — NUNCA recomece o pedido do zero nem pergunte de novo algo já definido com o atendente humano!`,
+    `13. REGRA CRÍTICA ANTI-DUPLICIDADE DE PEDIDO: Antes de chamar "create_whatsapp_order", confira SEMPRE se o cliente JÁ tem um pedido ativo recente (Pendente ou Em Preparo nos últimos 25 minutos). Se ele JÁ tiver pedido ativo e mandar uma observação (ex.: "sem fritas", "trocar por legumes", "sem cebola", "nos dois", "manda talher"), corrigir tamanho/item, confirmar algo ou mandar comprovante Pix, É TERMINANTEMENTE PROIBIDO chamar "create_whatsapp_order"! Use "update_whatsapp_order" para atualizar o pedido existente (mantendo o MESMO número #orderNumber) ou apenas confirme que anotou. Só crie um segundo pedido (com confirmAdditionalOrder: true) se o cliente pedir EXPLICITAMENTE um novo pedido separado além do anterior. Além disso, ao confirmar um pedido criado/atualizado, SEMPRE liste exatamente os itens retornados em "itemsSummary" pela ferramenta — nunca informe um item que não esteja em "itemsSummary".`,
     evo.customInstructions
-      ? `13. INSTRUÇÕES OBRIGATÓRIAS DA LOJA (siga rigorosamente inclusive na saudação): ${evo.customInstructions}`
+      ? `14. INSTRUÇÕES OBRIGATÓRIAS DA LOJA (siga rigorosamente inclusive na saudação): ${evo.customInstructions}`
       : ``,
+    ...(activeRecentOrder
+      ? [
+          ``,
+          `⚠️ ATENÇÃO MÁXIMA — PEDIDO ATIVO RECENTE DESTE CLIENTE (NÃO DUPLICAR!):`,
+          `- Pedido #${activeRecentOrder.orderNumber} (${ORDER_STATUS_META[activeRecentOrder.status].label} · criado há ${Math.max(0, Math.round((Date.now() - new Date(activeRecentOrder.createdAt).getTime()) / 60_000))} min): ${formatOrderItemsSummary(activeRecentOrder.items)} — Subtotal ${formatCurrencyBRL(activeRecentOrder.subtotal)} | Frete ${formatCurrencyBRL(activeRecentOrder.deliveryFee)} | Total ${formatCurrencyBRL(activeRecentOrder.total)} | Pagamento: ${getOrderPaymentLabel(activeRecentOrder, state.store)}${activeRecentOrder.notes ? ` | Obs: ${activeRecentOrder.notes}` : ''}.`,
+          `- Se o cliente enviar observação, alteração de acompanhamento/item/tamanho ou confirmação sobre o pedido #${activeRecentOrder.orderNumber}, use EXCLUSIVAMENTE "update_whatsapp_order" (com orderNumber: ${activeRecentOrder.orderNumber}) e NUNCA crie um novo pedido!`,
+        ]
+      : []),
     ``,
     `Dados atuais da loja (hoje é ${todayLabel}):`,
     `- Nome: ${state.store.name}`,
@@ -2751,6 +3436,7 @@ export async function generateBrendiBotReply(params: {
   reply: string;
   engine: 'openai' | 'assistente_local';
   createdOrder?: Order;
+  updatedOrder?: Order;
   stockMovements?: StockMovement[];
   handoffTriggered?: boolean;
   pausedForHuman?: boolean;
@@ -2830,6 +3516,15 @@ export async function generateBrendiBotReply(params: {
     cleanPhone.length >= 8 &&
     handoffList.some((p) => p.replace(/\D/g, '').endsWith(cleanPhone.slice(-8)))
   ) {
+    return {
+      reply: '',
+      engine: 'assistente_local',
+      pausedForHuman: true,
+    };
+  }
+
+  // Automatic 15-minute cooldown when a human attendant replied directly from the store's WhatsApp phone
+  if (isPausedByRecentHumanPhoneReply(state, cleanPhone)) {
     return {
       reply: '',
       engine: 'assistente_local',
@@ -2933,6 +3628,7 @@ export async function generateBrendiBotReply(params: {
   let reply = '';
   let engine: 'openai' | 'assistente_local' = 'assistente_local';
   let createdOrder: Order | undefined;
+  let updatedOrder: Order | undefined;
   let stockMovements: StockMovement[] | undefined;
   let handoffTriggered = false;
 
@@ -2940,6 +3636,7 @@ export async function generateBrendiBotReply(params: {
 
   if (openAiCfg.isConfigured) {
     try {
+      const activeOrderForTools = findRecentActiveWhatsappOrder(state, phone);
       const tools = [
         ...(storeAvailability.isOpen &&
         state.store.evolution.allowAiOrderCreation !== false
@@ -2949,7 +3646,7 @@ export async function generateBrendiBotReply(params: {
                 function: {
                   name: 'create_whatsapp_order',
                   description:
-                    'Cria um pedido real na cozinha quando o cliente informou pratos (com tamanho/opções escolhidas), entrega/retirada e forma de pagamento. Pode usar o endereço salvo do CRM e resgatar prêmios de fidelidade.',
+                    'Cria um NOVO pedido real na cozinha quando o cliente informou pratos (usando o [ID: ...] exato do cardápio e selectedAddons com tamanho/opções), entrega/retirada e forma de pagamento. NÃO use esta função se o cliente já tiver um pedido ativo recente e estiver mandando observação ou ajuste — nesse caso use "update_whatsapp_order".',
                   parameters: {
                     type: 'object',
                     properties: {
@@ -2958,13 +3655,17 @@ export async function generateBrendiBotReply(params: {
                         items: {
                           type: 'object',
                           properties: {
-                            menuItemId: { type: 'string' },
+                            menuItemId: {
+                              type: 'string',
+                              description:
+                                'Use o ID exato do prato informado em [ID: ...] no cardápio.',
+                            },
                             quantity: { type: 'number' },
                             selectedAddons: {
                               type: 'array',
                               items: { type: 'string' },
                               description:
-                                'Nomes exatos das opções escolhidas para o prato (ex.: ["Tamanho M (750g)"]).',
+                                'Nomes exatos das opções escolhidas para o prato (ex.: ["P"], ["Tamanho M (750g)"]).',
                             },
                             notes: { type: 'string' },
                           },
@@ -2999,6 +3700,11 @@ export async function generateBrendiBotReply(params: {
                           'ID de um prêmio elegível da Ficha CRM caso o cliente peça ou aceite resgatar neste pedido.',
                       },
                       notes: { type: 'string' },
+                      confirmAdditionalOrder: {
+                        type: 'boolean',
+                        description:
+                          'Defina como true SOMENTE se o cliente já tiver um pedido ativo recente e pedir EXPLICITAMENTE um SEGUNDO pedido separado além do primeiro.',
+                      },
                     },
                     required: isRecurringBillingCustomer(crmCustomer)
                       ? ['items', 'deliveryMode']
@@ -3006,6 +3712,65 @@ export async function generateBrendiBotReply(params: {
                   },
                 },
               },
+              ...(activeOrderForTools
+                ? [
+                    {
+                      type: 'function',
+                      function: {
+                        name: 'update_whatsapp_order',
+                        description:
+                          'Atualiza um pedido ativo recente do cliente (Pendente ou Em Preparo) SEM duplicar nem criar um novo número de pedido. Use SEMPRE que o cliente mandar observações ("sem fritas", "com legumes", "nos dois"), alterar acompanhamentos, corrigir tamanho/itens, endereço ou pagamento de um pedido já criado.',
+                        parameters: {
+                          type: 'object',
+                          properties: {
+                            orderNumber: {
+                              type: 'number',
+                              description:
+                                'Número do pedido ativo a atualizar (ex.: 1070).',
+                            },
+                            notes: {
+                              type: 'string',
+                              description:
+                                'Observação a adicionar/atualizar no pedido (ex.: "Sem fritas, trocar por legumes nos dois pratos").',
+                            },
+                            items: {
+                              type: 'array',
+                              description:
+                                'Envie a lista COMPLETA atualizada de itens SOMENTE se estiver alterando/adicionando/removendo pratos ou tamanhos. Se for apenas uma observação geral, omita "items" e envie só "notes".',
+                              items: {
+                                type: 'object',
+                                properties: {
+                                  menuItemId: { type: 'string' },
+                                  quantity: { type: 'number' },
+                                  selectedAddons: {
+                                    type: 'array',
+                                    items: { type: 'string' },
+                                  },
+                                  notes: { type: 'string' },
+                                },
+                                required: ['menuItemId', 'quantity'],
+                              },
+                            },
+                            deliveryMode: {
+                              type: 'string',
+                              enum: ['entrega', 'retirada', 'salao'],
+                            },
+                            tableNumber: { type: 'string' },
+                            address: { type: 'string' },
+                            neighborhood: { type: 'string' },
+                            useSavedAddress: { type: 'boolean' },
+                            paymentMethod: {
+                              type: 'string',
+                              enum: getAcceptedPaymentMethods(state.store),
+                            },
+                            changeFor: { type: 'number' },
+                            couponCode: { type: 'string' },
+                          },
+                        },
+                      },
+                    },
+                  ]
+                : []),
             ]
           : []),
         ...(storeAvailability.isOpen
@@ -3075,7 +3840,11 @@ export async function generateBrendiBotReply(params: {
 
       for (let round = 0; round < 3; round++) {
         const allowToolsThisRound =
-          round < 2 && tools.length > 0 && !createdOrder && !handoffTriggered;
+          round < 2 &&
+          tools.length > 0 &&
+          !createdOrder &&
+          !updatedOrder &&
+          !handoffTriggered;
 
         const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
           method: 'POST',
@@ -3282,7 +4051,11 @@ export async function generateBrendiBotReply(params: {
               distanceKm: resolvedDistanceKm,
             });
             if (result.ok && result.order) {
-              createdOrder = result.order;
+              if (result.updatedExistingOrder) {
+                updatedOrder = result.order;
+              } else {
+                createdOrder = result.order;
+              }
               stockMovements = result.stockMovements;
               const isRecurring = isRecurringBillingCustomer(crmForOrder);
               const orderPmConfig = findPaymentMethodConfig(
@@ -3297,7 +4070,10 @@ export async function generateBrendiBotReply(params: {
                 tool_call_id: tc.id,
                 content: JSON.stringify({
                   ok: true,
+                  updatedExistingOrder: Boolean(result.updatedExistingOrder),
                   orderNumber: result.order.orderNumber,
+                  itemsSummary: formatOrderItemsSummary(result.order.items),
+                  notes: result.order.notes ?? null,
                   status: result.order.status,
                   autoAccepted: result.order.status === 'preparo',
                   recurringBilling: isRecurring,
@@ -3369,6 +4145,108 @@ export async function generateBrendiBotReply(params: {
                 content: JSON.stringify({ ok: false, error: result.error }),
               });
             }
+          } else if (tc.function.name === 'update_whatsapp_order') {
+            const updateArgs = JSON.parse(
+              tc.function.arguments || '{}',
+            ) as UpdateWhatsappOrderArgs;
+            const targetOrder =
+              (typeof updateArgs.orderNumber === 'number'
+                ? state.orders.find(
+                    (o) =>
+                      o.orderNumber === updateArgs.orderNumber &&
+                      phonesMatch(o.customerPhone, phone),
+                  )
+                : undefined) ?? findRecentActiveWhatsappOrder(state, phone);
+
+            if (!targetOrder) {
+              toolResults.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: JSON.stringify({
+                  ok: false,
+                  error:
+                    'Nenhum pedido ativo recente encontrado para atualizar.',
+                }),
+              });
+              continue;
+            }
+
+            const crmForUpdate = findCustomerByPhone(state.customers, phone);
+            let resolvedDistanceKm: number | null = null;
+            if (
+              (updateArgs.address?.trim() ||
+                updateArgs.deliveryMode === 'entrega') &&
+              (state.store.deliveryFeeMode ?? 'fixa') === 'distancia'
+            ) {
+              const targetAddr =
+                updateArgs.address?.trim() ||
+                (targetOrder.deliveryMode === 'entrega'
+                  ? targetOrder.address
+                  : crmForUpdate?.address);
+              if (
+                targetAddr &&
+                isValidCustomerDeliveryAddress(targetAddr, state.store.address)
+              ) {
+                const distanceRes = await resolveServerDeliveryQuote({
+                  store: state.store,
+                  subtotal: 0,
+                  deliveryMode: 'entrega',
+                  destinationAddress: targetAddr,
+                  neighborhood:
+                    updateArgs.neighborhood?.trim() ||
+                    targetOrder.neighborhood ||
+                    crmForUpdate?.neighborhood,
+                });
+                resolvedDistanceKm = distanceRes.distanceKm;
+              }
+            }
+
+            const result = updateOrderFromBot({
+              state,
+              customerPhone: phone,
+              targetOrder,
+              args: updateArgs,
+              distanceKm: resolvedDistanceKm,
+            });
+
+            if (result.ok && result.order) {
+              updatedOrder = result.order;
+              stockMovements = result.stockMovements;
+              toolResults.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: JSON.stringify({
+                  ok: true,
+                  updatedExistingOrder: true,
+                  orderNumber: result.order.orderNumber,
+                  itemsSummary: formatOrderItemsSummary(result.order.items),
+                  notes: result.order.notes ?? null,
+                  status: result.order.status,
+                  subtotal: result.order.subtotal,
+                  formattedSubtotal: formatCurrencyBRL(result.order.subtotal),
+                  deliveryFee: result.order.deliveryFee,
+                  formattedDeliveryFee:
+                    result.order.deliveryMode === 'entrega'
+                      ? result.order.deliveryFee > 0
+                        ? formatCurrencyBRL(result.order.deliveryFee)
+                        : 'Frete grátis'
+                      : 'Sem taxa',
+                  total: result.order.total,
+                  formattedTotal: formatCurrencyBRL(result.order.total),
+                  address: result.order.address,
+                  deliveryMode: result.order.deliveryMode,
+                  paymentMethod: getOrderPaymentLabel(result.order, state.store),
+                  estimatedMinutes:
+                    result.estimatedMinutes ?? state.store.estimatedMinutes,
+                }),
+              });
+            } else {
+              toolResults.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: JSON.stringify({ ok: false, error: result.error }),
+              });
+            }
           } else if (tc.function.name === 'request_human_handoff') {
             handoffTriggered = true;
             const currentList = state.store.evolution.humanHandoffPhones ?? [];
@@ -3430,7 +4308,9 @@ export async function generateBrendiBotReply(params: {
 
   const shouldAutoFinalizeAfterSilence =
     !createdOrder &&
+    !updatedOrder &&
     !handoffTriggered &&
+    !findRecentActiveWhatsappOrder(state, phone) &&
     storeAvailability.isOpen &&
     state.store.evolution.allowAiOrderCreation !== false &&
     shouldSchedulePostPaymentAutoFinalize({
@@ -3445,6 +4325,7 @@ export async function generateBrendiBotReply(params: {
     reply,
     engine,
     createdOrder,
+    updatedOrder,
     stockMovements,
     handoffTriggered,
     shouldAutoFinalizeAfterSilence,
@@ -3576,15 +4457,12 @@ export async function autoFinalizePendingWhatsappOrder(params: {
     return { ok: false };
   }
 
-  // Prevent duplicate orders if an order was already created for this phone in the last 3 minutes
-  const threeMinAgo = Date.now() - 3 * 60 * 1000;
-  const recentOrderExists = state.orders.some((o) => {
-    if (o.status === 'cancelado') return false;
-    if (!phonesMatch(o.customerPhone, cleanPhone)) return false;
-    const ts = new Date(o.createdAt).getTime();
-    return Number.isFinite(ts) && ts >= threeMinAgo;
-  });
-  if (recentOrderExists) {
+  if (isPausedByRecentHumanPhoneReply(state, cleanPhone)) {
+    return { ok: false };
+  }
+
+  // Prevent duplicate orders if an active order already exists for this phone in the last 25 minutes
+  if (findRecentActiveWhatsappOrder(state, cleanPhone)) {
     return { ok: false };
   }
 
